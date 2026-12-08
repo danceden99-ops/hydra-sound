@@ -15,3 +15,6 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local docs
+docs/RPI sound optimizations.docx
