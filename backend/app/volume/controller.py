@@ -33,6 +33,7 @@ class VolumeController:
         self.on_hardware_error = on_hardware_error
         self._lock = asyncio.Lock()
         self.hardware_error: Optional[str] = None
+        self._unity_reset_device: Optional[str] = None
 
     def clamp_volume(self, value: int, cfg: VolumeConfig) -> int:
         max_allowed = get_effective_max_volume(cfg)
@@ -115,11 +116,17 @@ class VolumeController:
                     "USB DAC speaker protection active: muting output until Volume=Disabled is confirmed."
                 )
                 await self.camilla.set_volume_db(-80.0, muted=True)
+            elif self._unity_reset_device != audio_cfg.device_id:
+                await asyncio.to_thread(
+                    self._reset_hardware_mixer_unity, audio_cfg.device_id, vol_cfg
+                )
+                self._unity_reset_device = audio_cfg.device_id
             return
 
         vol_cfg.current_volume = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
 
         if vol_cfg.mode == "hardware":
+            self._unity_reset_device = None
             await asyncio.to_thread(
                 self._apply_hardware_alsa, audio_cfg.device_id, vol_cfg
             )
@@ -131,6 +138,11 @@ class VolumeController:
             max_db = percent_to_db(max_allowed, vol_cfg.curve)
             db = min(percent_to_db(vol_cfg.current_volume, vol_cfg.curve), max_db)
             await self.camilla.set_volume_db(db, muted=vol_cfg.muted)
+            if self._unity_reset_device != audio_cfg.device_id:
+                await asyncio.to_thread(
+                    self._reset_hardware_mixer_unity, audio_cfg.device_id, vol_cfg
+                )
+                self._unity_reset_device = audio_cfg.device_id
 
         if notify_client and self.on_volume_changed:
             self.on_volume_changed(vol_cfg.current_volume, vol_cfg.muted)
@@ -161,12 +173,17 @@ class VolumeController:
         except Exception:
             return False, False
 
-    def _apply_hardware_alsa(self, device_id: str, vol_cfg: VolumeConfig) -> None:
-        card = "0"
+    @staticmethod
+    def _extract_card(device_id: str) -> str:
         if ":" in device_id:
-            card = device_id.split(":", 1)[1].split(",", 1)[0]
-        mixer = vol_cfg.hardware_mixer_name or "PCM"
-        supports_db = False
+            return device_id.split(":", 1)[1].split(",", 1)[0]
+        return "0"
+
+    def _resolve_playback_mixer(
+        self, card: str, device_id: str, preferred_mixer: str
+    ) -> tuple[Optional[str], bool, Optional[str]]:
+        """Find a usable ALSA playback mixer and whether it supports dB scaling."""
+        mixer = preferred_mixer or "PCM"
         try:
             available = list_mixers(int(card))
             non_vol_keywords = (
@@ -195,12 +212,13 @@ class VolumeController:
                     mixer = playback_mixers[0]
                     _, supports_db = self._mixer_info(card, mixer)
                 elif not has_pvol:
-                    self.hardware_error = (
-                        f"Mixer '{mixer}' on {device_id} has no playback volume capability."
+                    return (
+                        None,
+                        False,
+                        f"Mixer '{mixer}' on {device_id} has no playback volume capability.",
                     )
-                    logger.warning(self.hardware_error)
-                    return
-            elif playback_mixers:
+                return mixer, supports_db, None
+            if playback_mixers:
                 logger.info(
                     "ALSA mixer '%s' not found on card %s; using '%s'.",
                     mixer,
@@ -209,14 +227,51 @@ class VolumeController:
                 )
                 mixer = playback_mixers[0]
                 _, supports_db = self._mixer_info(card, mixer)
-            else:
-                self.hardware_error = (
-                    f"No usable hardware mixer on {device_id}; hardware volume limit is NOT active."
-                )
-                logger.warning(self.hardware_error)
-                return
+                return mixer, supports_db, None
+            return (
+                None,
+                False,
+                f"No usable hardware mixer on {device_id}; hardware volume limit is NOT active.",
+            )
         except Exception as exc:
-            self.hardware_error = f"Unable to query ALSA mixers on {device_id}: {exc}"
+            return None, False, f"Unable to query ALSA mixers on {device_id}: {exc}"
+
+    def _reset_hardware_mixer_unity(
+        self, device_id: str, vol_cfg: VolumeConfig
+    ) -> None:
+        """Reset ALSA hardware mixer to 0 dB / 100% so software/disabled modes don't inherit old attenuation."""
+        card = self._extract_card(device_id)
+        mixer, supports_db, _ = self._resolve_playback_mixer(
+            card, device_id, vol_cfg.hardware_mixer_name
+        )
+        if not mixer:
+            return
+        target = "0.00dB" if supports_db else "100%"
+        cmd = (
+            ["amixer", "-c", card, "sset", mixer, "--", target]
+            if supports_db
+            else ["amixer", "-M", "-c", card, "sset", mixer, target]
+        )
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            if res.returncode == 0:
+                logger.info(
+                    "Reset ALSA hardware mixer '%s' on card %s to %s for %s volume mode.",
+                    mixer,
+                    card,
+                    target,
+                    vol_cfg.mode,
+                )
+        except Exception:
+            pass
+
+    def _apply_hardware_alsa(self, device_id: str, vol_cfg: VolumeConfig) -> None:
+        card = self._extract_card(device_id)
+        mixer, supports_db, err_msg = self._resolve_playback_mixer(
+            card, device_id, vol_cfg.hardware_mixer_name
+        )
+        if err_msg or not mixer:
+            self.hardware_error = err_msg
             logger.warning(self.hardware_error)
             return
         safe_level = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
