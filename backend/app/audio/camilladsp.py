@@ -17,6 +17,7 @@ import yaml
 from app.audio.alsa import select_best_pcm_format
 from app.audio.eq import compute_max_boost_db
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
+from app.system.os_tuning import CAMILLA_LOG_PATH, ensure_runtime_dirs
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +398,7 @@ class CamillaDSPManager:
         except Exception:
             pass
 
+        ensure_runtime_dirs()
         asound_body = (
             'defaults.pcm.rate_converter "speexrate_best"\n\n'
             "pcm.camilladsp {\n"
@@ -407,7 +409,7 @@ class CamillaDSPManager:
             "    channels 2\n"
             "    rates = [ 44100 48000 88200 96000 176400 192000 352800 384000 ]\n"
             f'    cargs [ -p "{CAMILLA_WS_PORT}" -a "127.0.0.1" '
-            f'-s "{self.statefile_path}" -o "/var/log/hydrasound-camilladsp.log" ]\n'
+            f'-s "{self.statefile_path}" -o "{CAMILLA_LOG_PATH}" ]\n'
             "}\n"
         )
         try:
@@ -460,12 +462,13 @@ class CamillaDSPManager:
 
         self.stop()
         _atomic_write_text(self.config_path, new_yaml)
+        ensure_runtime_dirs()
         cmd = [
             "camilladsp",
             "-p",
             str(CAMILLA_WS_PORT),
             "-o",
-            "/var/log/hydrasound-camilladsp.log",
+            str(CAMILLA_LOG_PATH),
         ]
         if volume_cfg.mode == "software" or (
             volume_cfg.mode == "disabled" and not volume_cfg.usb_disabled_confirmed
@@ -527,7 +530,7 @@ class CamillaDSPManager:
                 except Exception:
                     pass
             if not tail:
-                log_path = Path("/var/log/hydrasound-camilladsp.log")
+                log_path = CAMILLA_LOG_PATH
                 if log_path.is_file():
                     try:
                         lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()

@@ -11,7 +11,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from app.audio.camilladsp import get_effective_max_volume, get_hard_max_volume
+from app.audio.camilladsp import (
+    CAMILLA_WS_PORT,
+    get_effective_max_volume,
+    get_hard_max_volume,
+)
+from app.system.diagnostics import XRUNS, CamillaLogWatcher, get_camilla_runtime, get_throttled
+from app.system.health import evaluate_health
+from app.system.os_tuning import CAMILLA_LOG_PATH
 
 from app.audio.alsa import (
     format_named_alsa_device,
@@ -46,6 +53,7 @@ from app.config import (
 )
 from app.system.monitor import (
     check_all_module_updates,
+    get_cpu_temperature_c,
     get_app_version_info,
     get_system_metrics,
     install_github_release,
@@ -55,6 +63,8 @@ from app.system.monitor import (
 )
 
 router = APIRouter(prefix="/api")
+
+_camilla_log_watcher = CamillaLogWatcher(CAMILLA_LOG_PATH)
 
 
 class VolumeSetRequest(BaseModel):
@@ -115,7 +125,43 @@ async def get_status(request: Request) -> dict:
         "hardware_volume_error": state.volume_controller.hardware_error,
         "test_tone_active": _is_test_tone_running(state),
         "renderers": state.orchestrator.get_renderers_status(cfg),
+        "audio_health": await get_audio_health(state, cfg),
     }
+
+
+_camilla_runtime_cache: dict = {"at": 0.0, "value": {"state": "not_running"}}
+
+
+async def get_audio_health(state=None, cfg: Optional[HydraConfig] = None) -> dict:
+    """XRUN tally, CamillaDSP load, Pi throttling flags and the overall green/yellow/red grade."""
+    import time
+
+    _camilla_log_watcher.poll()
+    # Shared across /api/status and every open /ws/status tab: query CamillaDSP at most ~1/s.
+    now = time.monotonic()
+    if now - _camilla_runtime_cache["at"] >= 0.9:
+        _camilla_runtime_cache["at"] = now
+        _camilla_runtime_cache["value"] = await get_camilla_runtime(CAMILLA_WS_PORT)
+    health = {
+        "xruns": XRUNS.snapshot(),
+        "camilladsp": _camilla_runtime_cache["value"],
+        "throttled": await asyncio.to_thread(get_throttled),
+    }
+    if state is not None and cfg is not None:
+        health["overall"] = evaluate_health(
+            health,
+            {"temperature_c": get_cpu_temperature_c()},
+            state.orchestrator.get_renderers_status(cfg),
+            state.volume_controller.hardware_error,
+        )
+    return health
+
+
+@router.post("/diagnostics/xruns/reset")
+async def reset_xrun_counter() -> dict:
+    _camilla_log_watcher.poll()
+    XRUNS.reset()
+    return {"ok": True}
 
 
 @router.get("/config")
@@ -523,7 +569,7 @@ async def get_system_version(request: Request) -> dict:
 def _read_camilladsp_log_lines(limit: int = 100) -> list[str]:
     from pathlib import Path
 
-    cam_log = Path("/var/log/hydrasound-camilladsp.log")
+    cam_log = CAMILLA_LOG_PATH
     if not cam_log.is_file():
         return []
     try:
@@ -564,7 +610,7 @@ async def clear_system_logs(request: Request) -> dict:
     handler = getattr(request.app.state, "log_handler", None)
     if handler:
         handler.clear()
-    cam_log = Path("/var/log/hydrasound-camilladsp.log")
+    cam_log = CAMILLA_LOG_PATH
     if cam_log.is_file():
         try:
             cam_log.write_text("", encoding="utf-8")

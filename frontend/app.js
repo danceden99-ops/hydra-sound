@@ -33,12 +33,95 @@ function formatStream(rate, bits, fmt) {
   return [b, r, fmt].filter(Boolean).join(" / ");
 }
 
+const THROTTLE_LABELS = {
+  undervoltage_now: "undervoltage NOW",
+  freq_capped_now: "ARM frequency capped NOW",
+  throttled_now: "throttled NOW",
+  soft_temp_limit_now: "soft temperature limit NOW",
+  undervoltage_occurred: "undervoltage since boot",
+  freq_capped_occurred: "frequency capping since boot",
+  throttled_occurred: "throttling since boot",
+  soft_temp_limit_occurred: "soft temperature limit since boot",
+};
+
+const HEALTH_CLASS = { green: "tele-good", yellow: "tele-warn", red: "tele-bad" };
+const HEALTH_RANK = { green: 0, yellow: 1, red: 2 };
+const READOUT_IDS = { dsp: "dsp-load", xrun: "xrun-count", power: "power-status", temp: "cpu-temp" };
+
+function updateAudioHealth(health) {
+  if (!health) return;
+  const overall = health.overall || { level: "green", issues: [] };
+
+  // Worst level per readout, from the backend's grading.
+  const readoutLevel = {};
+  overall.issues.forEach((i) => {
+    if ((HEALTH_RANK[i.level] || 0) > (HEALTH_RANK[readoutLevel[i.readout]] || 0)) readoutLevel[i.readout] = i.level;
+  });
+  const issueText = (readout) => overall.issues.filter((i) => i.readout === readout).map((i) => i.message);
+
+  const cam = health.camilladsp || {};
+  const loadEl = $("dsp-load");
+  if (typeof cam.processing_load === "number") {
+    loadEl.textContent = `${cam.processing_load.toFixed(1)}%`;
+    const clipped = cam.clipped_samples ? `, ${cam.clipped_samples} clipped samples` : "";
+    loadEl.parentElement.title = `CamillaDSP ${cam.state || ""}${clipped}`;
+  } else {
+    loadEl.textContent = "idle";
+    loadEl.parentElement.title = "CamillaDSP not running (starts with playback in DSP mode)";
+  }
+
+  const x = health.xruns || {};
+  $("xrun-count").textContent = String(x.total ?? 0);
+  const parts = Object.entries(x.by_source || {}).map(([k, v]) => `${k}: ${v}`);
+  const last = x.last_at ? ` — last ${new Date(x.last_at * 1000).toLocaleTimeString()}` : "";
+  $("xrun-wrap").title = `Audio dropouts since ${new Date((x.since || 0) * 1000).toLocaleString()}`
+    + (parts.length ? ` (${parts.join(", ")})${last}` : "") + ". Click to reset.";
+
+  const t = health.throttled || {};
+  const pEl = $("power-status");
+  if (!t.available) {
+    pEl.textContent = "N/A";
+    $("power-wrap").title = "vcgencmd get_throttled not available";
+  } else {
+    const issues = Object.keys(THROTTLE_LABELS).filter((k) => t[k]).map((k) => THROTTLE_LABELS[k]);
+    pEl.textContent = t.active_problem ? "PROBLEM" : issues.length ? "WARN" : "OK";
+    $("power-wrap").title = `get_throttled=${t.raw}` + (issues.length ? `: ${issues.join(", ")}` : " (no issues)");
+  }
+
+  Object.entries(READOUT_IDS).forEach(([readout, id]) => {
+    const el = $(id);
+    if (el) el.className = HEALTH_CLASS[readoutLevel[readout]] && readoutLevel[readout] !== "green" ? HEALTH_CLASS[readoutLevel[readout]] : "";
+  });
+  const tempIssues = issueText("temp");
+  if (tempIssues.length) $("cpu-temp").parentElement.title = tempIssues.join("; ");
+
+  const bar = $("telemetry-bar");
+  bar.classList.remove("health-green", "health-yellow", "health-red");
+  bar.classList.add(`health-${overall.level}`);
+  const hEl = $("health-status");
+  hEl.textContent = { green: "GOOD", yellow: "DEGRADED", red: "PROBLEM" }[overall.level] || "--";
+  hEl.className = HEALTH_CLASS[overall.level] || "";
+  $("health-wrap").title = overall.issues.length
+    ? overall.issues.map((i) => `${i.level.toUpperCase()}: ${i.message}`).join("\n")
+    : "All readouts healthy";
+}
+
+$("xrun-wrap").addEventListener("click", async () => {
+  try {
+    await api("/api/diagnostics/xruns/reset", "POST");
+    $("xrun-count").textContent = "0";
+    $("xrun-count").className = "";
+  } catch {}
+});
+
 function updateLiveUI(data) {
   const { stream, volume, system, dsp_active } = data;
   $("cpu-load").textContent = `${system.cpu_percent}%`;
   $("cpu-temp").textContent = system.temperature_c !== null
     ? `${((system.temperature_c * 9) / 5 + 32).toFixed(1)}°F`
     : "N/A";
+
+  updateAudioHealth(data.audio_health);
 
   const badge = $("pipeline-badge");
   badge.textContent = dsp_active ? "DSP (32-BIT+)" : "BIT-PERFECT";

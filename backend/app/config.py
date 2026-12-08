@@ -109,6 +109,8 @@ class RenderersConfig(BaseModel):
 class SystemConfig(BaseModel):
     github_repo: str = "danceden99-ops/hydra-sound"
     logging_enabled: bool = False
+    # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
+    volatile_journal: bool = True
 
 
 class EQBand(BaseModel):

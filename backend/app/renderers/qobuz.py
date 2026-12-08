@@ -15,6 +15,7 @@ from typing import Callable, Optional
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
+from app.system.os_tuning import PIBUZ_CACHE_HOME, PIBUZ_DISK_CACHE_MB, ensure_runtime_dirs
 
 _STREAM_INFO_RE = re.compile(r"(\d+)Hz,\s*\d+\s*(?:ch|channels?),\s*(\d+)-bit")
 _VOLUME_RE = re.compile(r"Renderer updated:.*?volume=Some\((\d+)\)")
@@ -200,6 +201,10 @@ class QobuzRenderer(RendererAdapter):
                 self._last_reported_vol = vol
                 self._on_client_volume(vol)
 
+    def extra_env(self, cfg: HydraConfig) -> dict[str, str]:
+        ensure_runtime_dirs()
+        return {"XDG_CACHE_HOME": str(PIBUZ_CACHE_HOME)}
+
     def build_command(self, cfg: HydraConfig, alsa_device: str) -> list[str]:
         qc = cfg.renderers.qobuz
         if alsa_device == "camilladsp":
@@ -220,5 +225,8 @@ class QobuzRenderer(RendererAdapter):
             ("audio.backend", "alsa"),
             ("audio.alsa_plugin", alsa_plugin),
             ("audio.device", target_device),
+            # Smaller L2 cache, kept in RAM via XDG_CACHE_HOME (see extra_env); its files
+            # don't survive a pibuz restart anyway, so the SD card gains nothing from them.
+            ("audio.disk_cache_mb", str(PIBUZ_DISK_CACHE_MB)),
         ]
         return ["pibuz", "run"]

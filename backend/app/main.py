@@ -9,10 +9,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
+import psutil
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import router
+from app.api.routes import get_audio_health, router
 from app.audio.alsa import get_usb_device_identity
 from app.audio.camilladsp import (
     CamillaDSPManager,
@@ -20,6 +21,8 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
 )
 from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
+from app.system.os_tuning import apply_journald_policy, ensure_runtime_dirs
+from app.system.health import HealthMonitor
 from app.audio.pipeline import AudioPipelineManager
 from app.config import ConfigStore
 from app.ir.controller import IRManager
@@ -27,6 +30,7 @@ from app.network.manager import NetworkManager
 from app.orchestrator.manager import StreamOrchestrator
 from app.system.logger import Rolling500FileHandler
 from app.system.monitor import (
+    get_cpu_temperature_c,
     get_app_version_info,
     get_installed_module_versions,
     get_system_metrics,
@@ -83,6 +87,8 @@ async def lifespan(app: FastAPI):
     hotplug_monitor = USBHotplugMonitor()
 
     reconcile_audio_device_identity(cfg)
+    ensure_runtime_dirs()
+    await asyncio.to_thread(apply_journald_policy, cfg.system.volatile_journal)
 
     app.state.config_store = config_store
     app.state.log_handler = log_handler
@@ -244,9 +250,50 @@ async def lifespan(app: FastAPI):
 
     idle_watchdog_task = asyncio.create_task(_idle_volume_watchdog())
 
+    health_monitor = HealthMonitor(is_log_enabled=log_handler.is_enabled)
+
+    async def _health_watch() -> None:
+        """Grade health every 2 s and log yellow/red events, even with no browser open."""
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                cur_cfg = config_store.get()
+                health = await get_audio_health(app.state, cur_cfg)
+                context = {
+                    "stream": asdict(orchestrator.stream),
+                    "pipeline": {
+                        "dsp_active": pipeline.requires_dsp(cur_cfg.audio, cur_cfg.volume, cur_cfg.eq),
+                        "device_id": cur_cfg.audio.device_id,
+                        "device_name": cur_cfg.audio.device_name,
+                        "volume_mode": cur_cfg.volume.mode,
+                        "resample": (
+                            f"{cur_cfg.audio.resample_rate}Hz/{cur_cfg.audio.resample_bit_depth}bit "
+                            f"{cur_cfg.audio.resample_algorithm}"
+                            if cur_cfg.audio.resample_enabled
+                            else "off"
+                        ),
+                        "eq_active": cur_cfg.eq.has_active_processing(),
+                    },
+                    "audio_health": health,
+                    # Not get_system_metrics(): its cpu_percent() would shorten the GUI's sampling window.
+                    "system": {
+                        "memory_percent": psutil.virtual_memory().percent,
+                        "temperature_c": get_cpu_temperature_c(),
+                    },
+                    "renderers": orchestrator.get_renderers_status(cur_cfg),
+                }
+                await asyncio.to_thread(health_monitor.process, health["overall"], context)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Health watch tick failed: %s", exc)
+
+    health_task = asyncio.create_task(_health_watch())
+
     yield
 
     idle_watchdog_task.cancel()
+    health_task.cancel()
     hotplug_monitor.stop()
     ir_manager.stop_listener()
     proc = getattr(app.state, "test_tone_proc", None)
@@ -296,6 +343,7 @@ async def ws_status(websocket: WebSocket) -> None:
                         and state.test_tone_proc.poll() is None
                     ),
                     "renderers": state.orchestrator.get_renderers_status(cfg),
+                    "audio_health": await get_audio_health(state, cfg),
                 }
             )
             await asyncio.sleep(1.0)

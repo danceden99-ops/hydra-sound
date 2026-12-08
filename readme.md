@@ -45,10 +45,12 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
   - **GPIO IR Receiver** with Web GUI-selectable BCM GPIO pin (`dtoverlay=gpio-ir`), automatic kernel IR protocol activation (`nec`, `rc-5`, `rc-6`, `sony`, `jvc`, etc.), native Web GUI scancode learning (with 2-frame consensus filtering, repeat draining, and duplicate-button protection), and a live **IR Activity Log**.
 - **Live Telemetry, Networking & Web GUI:**
   - Real-time WebSocket status for **Now Playing** metadata, live renderer connection badges (`Connected`, `Ready`, `Error`, `Stopped`), incoming vs. outgoing bit depth/sample rate/format, CPU load, and Raspberry Pi temperature.
+  - **Color-coded audio health status bar** (green / yellow / red) with CamillaDSP processing load, an XRUN (dropout) counter, and Raspberry Pi power/throttling flags — see [Status Bar & Audio Health Monitoring](#status-bar--audio-health-monitoring).
   - Zero-config mDNS access at `http://hydrasound.local:8000` with live interface/IP summary, **DHCP / Static IP**, and **Wi-Fi** scan/country/connect (`nmcli`).
 - **System Updater, Power Control & SD-Safe Logging:**
   - **Web GUI Release & Branch Updater:** Check GitHub Releases (or `main`) and install updates + restart `hydrasound.service` directly from the **System** tab without SSH, plus per-module upstream updates in the **Renderers** tab.
   - **SD-Safe File Logging:** Bounded 2,000-entry rolling log (`hydrasound.log`) using batched appends and periodic compaction, with View, Download, and Clear controls — **Off by default** to prevent SD card wear, toggleable live in the **System** tab.
+  - **Reduced SD-Card Writes During Playback:** The systemd journal is kept in RAM (`Storage=volatile`, capped at 64 MB; set `system.volatile_journal: false` in `config.json` to keep it on disk), the CamillaDSP log lives in `/run/hydrasound/`, and the Qobuz (`pibuz`) playback cache is reduced to 256 MB in RAM (`/dev/shm/hydrasound-cache`). RAM-only logs are cleared on reboot.
   - Safe **Reboot** and **Shutdown** buttons for headless operation.
 
 ---
@@ -77,6 +79,64 @@ Every stage of the Hydra Sound pipeline is engineered to preserve bit-perfect in
 - **Oversampling Headroom (`Limiter`) & `Dither` (Including 24-bit S/PDIF Dither):** When resampling is enabled, CamillaDSP inserts a `-0.1 dB` `Limiter` to prevent inter-sample clipping; whenever Software Volume or Resampling targets 16-bit or 24-bit output, `Flat` TPDF `Dither` is applied before integer truncation, paired with `enable_rate_adjust: true` for smooth clock-drift tracking. Enabling **24-bit S/PDIF Dither** in the Web GUI also applies 24-bit `Flat` TPDF `Dither` when outputting `S32_LE` to 32-bit USB-to-S/PDIF bridges (such as XMOS/SMSL interfaces) feeding 24-bit S/PDIF processors.
 - **Bit-Transparent Renderer Settings:** `go-librespot` runs with `external_volume: true` (zero digital sample attenuation inside Spotify), `librespot` fallback uses `select_best_pcm_format()` to pass `--format S32 --dither none` or `--format S24_3 --dither none --volume-ctrl fixed` on >16-bit DACs, `pibuz` binds its control API to `127.0.0.1:8182` and applies `external` / `locked` volume mode + `alsa` output after startup, `shairport-sync` uses `ignore_volume_control = "yes"` and `output_rate = 44100`, and `gmediarender` initializes at `0 dB`.
 - **Fail-Closed Binary Verification:** Release tarballs and module updates verify `.sha256` checksums before extracting binaries onto the Pi.
+
+---
+
+## Status Bar & Audio Health Monitoring
+
+The status bar at the top of the Web GUI shows how well the Pi is delivering audio **right now**. It updates every second and is graded by the backend into one overall level, so the bar and the program log always agree:
+
+| Bar color | Health readout | Meaning |
+| :--- | :--- | :--- |
+| 🟢 Green | `GOOD` | Every readout is healthy. Audio is reaching the DAC intact and on time. |
+| 🟡 Yellow | `DEGRADED` | Something has happened recently or is close to a limit. Playback is probably fine now, but the margin is reduced and it is worth investigating. |
+| 🔴 Red | `PROBLEM` | A condition that causes, or is very likely to cause, audible faults is happening now. |
+
+The overall color is the worst level of any readout. Readouts with a problem are also colored individually; hover over **Health** for the list of current issues, or over any readout for its details.
+
+### What the readouts measure
+
+**Why this matters for sound:** with a USB DAC, the Pi only has to deliver the right samples on time. If it does, the sound is the same whether the Pi is idle or busy. The faults these readouts catch are the ones that *are* audible: clicks, pops, dropouts, gaps, and distortion from clipping.
+
+| Readout | What it measures | 🟡 Yellow | 🔴 Red | Impact on audio |
+| :--- | :--- | :--- | :--- | :--- |
+| **XRUNs** | Count of audio buffer underruns/overruns since start (or last reset), taken from renderer output (e.g. `XRUN OCCURRED`) and CamillaDSP's own playback-underrun messages. | A dropout in the last 10 minutes | A dropout in the last 60 seconds | An XRUN means the audio buffer ran empty before new samples arrived. It is heard as a click, pop, or short gap. This is the most direct measure of audible glitches. |
+| **DSP** | CamillaDSP processing load: the share of each audio period spent on DSP (resampling, EQ, FIR, volume). Shows `idle` when CamillaDSP isn't running. | Load ≥ 50%, or any clipped samples | Load ≥ 80% | High load leaves little time to absorb other system activity, so dropouts become likely. **Clipped samples** mean the signal exceeded 0 dBFS inside DSP (usually EQ boost) and was flattened, which is heard as harsh distortion. Lower the preamp/EQ gain if this appears. |
+| **Power** | `vcgencmd get_throttled` firmware flags: undervoltage, ARM frequency capping, throttling, and soft temperature limit. | Any of these happened since boot (flags stay set until reboot) | Any of these is happening now | Undervoltage can cause USB resets that drop the DAC, or brown-out noise on bus-powered DACs. Throttling slows the CPU mid-stream and can cause dropouts under DSP load. Use the official 27 W (5.1 V / 5 A) supply and adequate cooling. |
+| **Temp** | SoC temperature. | ≥ 75 °C | ≥ 82 °C | Heat itself doesn't affect audio, but the Pi 5 firmware starts throttling around 85 °C, which leads to the risks above. Fit the active cooler or a heatsink. |
+| **Health** (system) | Renderer processes reporting errors, and hardware-volume (mixer) failures. | Any renderer in an error state, or a hardware-volume error | — | A renderer in error may not stream at all. A hardware-volume error means volume changes aren't reaching the DAC. |
+| **CPU** | Overall CPU use. Informational only; not graded. | — | — | — |
+
+Notes:
+
+- **XRUN status recovers on its own:** the bar returns to green 10 minutes after the last dropout. The XRUN **count** stays visible until you click it to reset.
+- **The count is per log line, not per audible event:** one dropout can produce several XRUN lines in a short burst, so treat the count as "how often", not an exact tally of clicks.
+- **Power flags clear only on reboot.** A yellow Power readout after a single brief undervoltage stays yellow until the next reboot, by design, so a weak power supply isn't missed.
+- **What isn't covered:** faults inside the DAC itself, network stalls that pause a stream without an XRUN (for example a renderer re-buffering), and analog problems such as ground-loop hum.
+
+### Health events in the program log
+
+When **SD-Safe File Logging** is enabled (**System** tab), Hydra Sound records yellow and red events in `hydrasound.log`. Nothing is written while logging is off. A background check runs every 2 seconds, so events are captured even when no browser is open.
+
+An event is logged when a new problem appears, when an existing one gets worse, or when new XRUNs occur. A problem that simply continues is not logged repeatedly, and a single `Recovered` line is written when everything returns to green. Each event is numbered (`[health#N]`) and logged at `WARNING` (yellow) or `ERROR` (red), followed by a snapshot of what was running at that moment:
+
+- **stream:** active source, play state, and incoming → outgoing bit depth / sample rate / format
+- **pipeline:** DSP or bit-perfect, output device, volume mode, resampling, EQ
+- **camilladsp:** state, processing load, clipped samples
+- **xruns:** total and per-source counts
+- **system:** memory, temperature, throttle flags, load average
+- **renderers:** status of each enabled renderer
+- **top processes:** the busiest processes by CPU, with memory and scheduling class (e.g. `OTHER`, `FIFO/5`)
+
+To limit log volume, a full snapshot is written at most every 30 seconds unless the status gets worse. Example:
+
+```
+[ERROR] app.health: [health#4] Status RED (+3 new XRUNs) — RED: Audio dropout (XRUN) from airplay 2s ago; YELLOW: Since boot: undervoltage
+[ERROR] app.health: [health#4] stream: source=airplay state=playing in=16bit/44100Hz out=32bit/96000Hz
+[ERROR] app.health: [health#4] camilladsp: state=Running load=12.4 clipped=0
+[ERROR] app.health: [health#4] top processes:
+...
+```
 
 ---
 

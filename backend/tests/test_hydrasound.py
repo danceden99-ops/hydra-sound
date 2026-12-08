@@ -671,3 +671,174 @@ def test_hardware_mode_falls_back_to_software_on_missing_mixer(monkeypatch) -> N
 
 
 
+
+
+# --- Audio health diagnostics -------------------------------------------------
+
+
+def test_xrun_line_detection():
+    from app.system.diagnostics import is_xrun_line
+
+    assert is_xrun_line("CDSP Plugin ERROR: XRUN OCCURRED!")
+    assert is_xrun_line("WARN  PB: Prepare playback after buffer underrun")
+    assert not is_xrun_line("INFO  qbz_player::player Audio thread ready")
+    assert not is_xrun_line("Overrunning")
+
+
+def test_xrun_counter_and_camilla_log_watcher(tmp_path):
+    from app.system.diagnostics import XRUNS, CamillaLogWatcher
+
+    XRUNS.reset()
+    log = tmp_path / "camilladsp.log"
+    log.write_text("old underrun before app start\n", encoding="utf-8")
+    watcher = CamillaLogWatcher(log)
+    watcher.poll()  # first poll skips existing history
+    assert XRUNS.snapshot()["total"] == 0
+
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write("INFO Playback started\nWARN PB: Prepare playback after buffer underrun\n")
+    watcher.poll()
+    XRUNS.record("airplay")
+    snap = XRUNS.snapshot()
+    assert snap["by_source"] == {"camilladsp": 1, "airplay": 1}
+    assert snap["total"] == 2
+
+    # New camilladsp spawn recreates a shorter file: rescan from the start.
+    log.write_text("buffer underrun\n", encoding="utf-8")
+    watcher.poll()
+    assert XRUNS.snapshot()["by_source"]["camilladsp"] == 2
+
+    XRUNS.reset()
+    assert XRUNS.snapshot()["total"] == 0
+
+
+def test_decode_throttled_flags():
+    from app.system.diagnostics import decode_throttled
+
+    ok = decode_throttled(0x0)
+    assert ok["ok"] and not ok["active_problem"]
+
+    past = decode_throttled(0x50000)
+    assert past["undervoltage_occurred"] and past["throttled_occurred"]
+    assert not past["ok"] and not past["active_problem"]
+
+    now = decode_throttled(0x50005)
+    assert now["undervoltage_now"] and now["throttled_now"] and now["active_problem"]
+
+
+def test_status_includes_audio_health():
+    with TestClient(app) as client:
+        data = client.get("/api/status").json()
+        health = data["audio_health"]
+        assert "total" in health["xruns"]
+        assert health["camilladsp"]["state"] == "not_running"
+        assert "available" in health["throttled"]
+        assert client.post("/api/diagnostics/xruns/reset").json() == {"ok": True}
+
+
+def test_pibuz_cache_settings_and_env():
+    from app.renderers.qobuz import QobuzRenderer
+    from app.system.os_tuning import PIBUZ_CACHE_HOME, PIBUZ_DISK_CACHE_MB
+
+    r = QobuzRenderer()
+    cfg = HydraConfig()
+    r.build_command(cfg, "camilladsp")
+    assert ("audio.disk_cache_mb", str(PIBUZ_DISK_CACHE_MB)) in r._pending_settings
+    assert r.extra_env(cfg) == {"XDG_CACHE_HOME": str(PIBUZ_CACHE_HOME)}
+
+
+def test_journald_policy_skipped_without_systemd(monkeypatch, tmp_path):
+    from app.system import os_tuning
+
+    dropin = tmp_path / "90-hydrasound.conf"
+    monkeypatch.setattr(os_tuning, "JOURNALD_DROPIN", dropin)
+    real_path = os_tuning.Path
+
+    class FakePath(type(real_path())):
+        def is_dir(self):
+            if str(self) == "/run/systemd/system":
+                return False
+            return super().is_dir()
+
+    monkeypatch.setattr(os_tuning, "Path", FakePath)
+    os_tuning.apply_journald_policy(True)
+    assert not dropin.exists()
+
+
+# --- Overall health grading and event logging -----------------------------------
+
+
+def _ah(**kw):
+    base = {
+        "xruns": {"total": 0, "by_source": {}, "last_at": None, "last_source": None},
+        "camilladsp": {"state": "not_running"},
+        "throttled": {"available": True, "raw": "0x0"},
+    }
+    base.update(kw)
+    return base
+
+
+def test_evaluate_health_levels():
+    from app.system.health import evaluate_health
+
+    now = 1_000_000.0
+    assert evaluate_health(_ah(), {"temperature_c": 55.0}, now=now)["level"] == "green"
+
+    # Past throttling -> yellow; active undervoltage -> red.
+    past = _ah(throttled={"available": True, "undervoltage_occurred": True})
+    assert evaluate_health(past, {}, now=now)["level"] == "yellow"
+    active = _ah(throttled={"available": True, "undervoltage_now": True})
+    assert evaluate_health(active, {}, now=now)["level"] == "red"
+
+    # XRUN: red within a minute, yellow within 10 minutes, then green again.
+    def xr(age):
+        return _ah(xruns={"total": 1, "by_source": {"airplay": 1}, "last_at": now - age, "last_source": "airplay"})
+
+    assert evaluate_health(xr(5), {}, now=now)["level"] == "red"
+    assert evaluate_health(xr(300), {}, now=now)["level"] == "yellow"
+    assert evaluate_health(xr(900), {}, now=now)["level"] == "green"
+
+    # DSP load / clipping / temperature / renderer error.
+    assert evaluate_health(_ah(camilladsp={"processing_load": 60.0}), {}, now=now)["level"] == "yellow"
+    assert evaluate_health(_ah(camilladsp={"processing_load": 90.0}), {}, now=now)["level"] == "red"
+    assert evaluate_health(_ah(camilladsp={"clipped_samples": 3}), {}, now=now)["level"] == "yellow"
+    assert evaluate_health(_ah(), {"temperature_c": 84.0}, now=now)["level"] == "red"
+    rend = {"airplay": {"enabled": True, "status": "error", "display_name": "AirPlay", "detail": "boom"}}
+    rep = evaluate_health(_ah(), {}, rend, now=now)
+    assert rep["level"] == "yellow" and rep["issues"][0]["readout"] == "system"
+
+
+def test_health_monitor_logs_only_when_enabled(caplog):
+    import logging
+    from app.system import health as h
+
+    enabled = {"on": False}
+    mon = h.HealthMonitor(is_log_enabled=lambda: enabled["on"])
+    red = {"level": "red", "issues": [{"key": "xrun", "readout": "xrun", "level": "red", "message": "dropout"}]}
+    ctx = {"audio_health": {"xruns": {"total": 1}}, "stream": {}, "pipeline": {}, "system": {}, "renderers": {}}
+
+    with caplog.at_level(logging.INFO, logger="app.health"):
+        assert mon.process(red, ctx) is None  # log disabled: nothing written
+        assert not caplog.records
+
+        enabled["on"] = True
+        ctx2 = dict(ctx, audio_health={"xruns": {"total": 2}})
+        seq = mon.process(red, ctx2)  # one new XRUN while red -> event + snapshot
+        assert seq == 1
+        text = "\n".join(r.getMessage() for r in caplog.records)
+        assert "[health#1] Status RED" in text
+        assert "stream:" in text and "top processes:" in text
+
+        caplog.clear()
+        assert mon.process(red, ctx2) is None  # unchanged: no repeat
+        assert not caplog.records
+
+        mon.process({"level": "green", "issues": []}, ctx2)
+        assert "Recovered" in caplog.records[-1].getMessage()
+
+
+def test_status_includes_overall_health():
+    with TestClient(app) as client:
+        overall = client.get("/api/status").json()["audio_health"]["overall"]
+        assert overall["level"] in ("green", "yellow", "red")
+        assert isinstance(overall["issues"], list)

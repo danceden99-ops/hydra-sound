@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hydra Sound — Audiophile Renderer</title>
-  <link rel="stylesheet" href="/styles.css?v=2" />
+  <link rel="stylesheet" href="/styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -13,9 +13,13 @@
       <h1>Hydra Sound</h1>
       <span id="pipeline-badge" class="badge badge-accent">BIT-PERFECT</span>
     </div>
-    <div class="telemetry">
+    <div class="telemetry" id="telemetry-bar">
+      <span id="health-wrap" title="Overall audio health">Health: <strong id="health-status">--</strong></span>
       <span>CPU: <strong id="cpu-load">--%</strong></span>
       <span>Temp: <strong id="cpu-temp">--°F</strong></span>
+      <span title="CamillaDSP processing load (shown while DSP is running)">DSP: <strong id="dsp-load">--</strong></span>
+      <span id="xrun-wrap" title="Audio dropouts (XRUNs/underruns) since start. Click to reset." style="cursor:pointer">XRUNs: <strong id="xrun-count">0</strong></span>
+      <span id="power-wrap" title="vcgencmd get_throttled">Power: <strong id="power-status">--</strong></span>
       <span id="net-host">hydrasound.local</span>
     </div>
   </header>
@@ -579,6 +583,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=2"></script>
+  <script src="/app.js?v=4"></script>
 </body>
 </html>

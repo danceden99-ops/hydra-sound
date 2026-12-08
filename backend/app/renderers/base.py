@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.config import HydraConfig
+from app.system.diagnostics import XRUNS, is_xrun_line
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,7 @@ class RendererAdapter(ABC):
         env = os.environ.copy()
         env.setdefault("HOME", "/root")
         env.setdefault("XDG_CONFIG_HOME", "/etc/hydrasound")
+        env.update(self.extra_env(cfg))
         try:
             self._proc = subprocess.Popen(
                 cmd,
@@ -95,7 +97,10 @@ class RendererAdapter(ABC):
             for line in stream:
                 clean = line.strip()
                 if clean:
-                    self._update_connection_state(clean)
+                    if is_xrun_line(clean):
+                        XRUNS.record(self.meta.id)
+                    else:
+                        self._update_connection_state(clean)
                     if self._should_log_line(clean):
                         logger.warning("[%s] %s", self.meta.id, clean)
         except Exception:
@@ -110,6 +115,10 @@ class RendererAdapter(ABC):
     def _should_log_line(self, line: str) -> bool:
         """Return False to suppress noisy INFO-level trace lines from renderer output."""
         return True
+
+    def extra_env(self, cfg: HydraConfig) -> dict[str, str]:
+        """Extra environment variables for this renderer's process."""
+        return {}
 
     def _update_connection_state(self, line: str) -> None:
         """Infer live login/pairing/error state from renderer output."""
