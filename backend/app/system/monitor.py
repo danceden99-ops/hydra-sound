@@ -177,7 +177,9 @@ def run_script_update(script_rel_path: str) -> Dict[str, object]:
     """Execute a module update script relative to repository root."""
     script_path = Path(__file__).resolve().parents[3] / script_rel_path
     if not script_path.exists():
+        logger.error("Module update script not found: %s", script_path)
         return {"ok": False, "error": f"Update script not found: {script_path}"}
+    logger.info("Running module update script: %s", script_rel_path)
     try:
         res = subprocess.run(
             ["bash", str(script_path)],
@@ -185,12 +187,23 @@ def run_script_update(script_rel_path: str) -> Dict[str, object]:
             text=True,
             timeout=1200,
         )
+        if res.returncode != 0:
+            logger.error(
+                "Module update %s failed (exit=%s): %s",
+                script_rel_path,
+                res.returncode,
+                (res.stderr or res.stdout)[-500:],
+            )
+        else:
+            last_line = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "ok"
+            logger.info("Module update %s succeeded: %s", script_rel_path, last_line)
         return {
             "ok": res.returncode == 0,
             "stdout": res.stdout[-2000:],
             "stderr": res.stderr[-2000:],
         }
     except Exception as exc:
+        logger.exception("Module update %s raised exception", script_rel_path)
         return {"ok": False, "error": str(exc)}
 
 
