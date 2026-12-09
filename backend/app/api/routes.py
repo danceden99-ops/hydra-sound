@@ -8,7 +8,7 @@ from dataclasses import asdict
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
 from app.audio.camilladsp import (
@@ -51,6 +51,13 @@ from app.config import (
     SystemConfig,
     VolumeConfig,
 )
+from app.system.backup import (
+    create_backup_bytes,
+    list_server_backups,
+    resolve_server_backup,
+    restore_backup_bytes,
+    save_backup_to_server,
+)
 from app.system.monitor import (
     check_all_module_updates,
     get_cpu_temperature_c,
@@ -58,11 +65,14 @@ from app.system.monitor import (
     get_os_package_update_status,
     get_pi_firmware_info,
     get_pi_hardware_info,
+    get_ssh_status,
     get_system_metrics,
     install_github_release,
     list_github_releases,
     run_module_update,
     run_script_update,
+    set_ssh_credentials,
+    set_ssh_enabled,
     start_os_package_update,
     update_pi_firmware,
 )
@@ -709,6 +719,167 @@ async def update_system_os() -> dict:
 @router.get("/system/os-update/status")
 async def get_system_os_update_status() -> dict:
     return get_os_package_update_status()
+
+
+class SshToggleRequest(BaseModel):
+    enabled: bool
+
+
+class SshCredentialsRequest(BaseModel):
+    username: str
+    password: str
+
+
+@router.get("/system/ssh")
+async def get_system_ssh() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_ssh_status)
+
+
+@router.post("/system/ssh/toggle")
+async def toggle_system_ssh(payload: SshToggleRequest) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(set_ssh_enabled, payload.enabled)
+
+
+@router.post("/system/ssh/credentials")
+async def set_system_ssh_credentials(payload: SshCredentialsRequest) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(set_ssh_credentials, payload.username, payload.password)
+
+
+class BackupRestoreRequest(BaseModel):
+    force: bool = False
+
+
+class BackupUploadRestoreRequest(BaseModel):
+    filename: str = "backup.zip"
+    content_b64: str
+    force: bool = False
+
+
+async def _apply_restored_config(state, restored_cfg: HydraConfig) -> None:
+    handler = getattr(state, "log_handler", None)
+    if handler:
+        handler.set_enabled(restored_cfg.system.logging_enabled)
+    state.orchestrator.start_enabled_renderers(restored_cfg)
+    await state.volume_controller.apply(restored_cfg.audio, restored_cfg.volume)
+
+
+@router.get("/system/backups")
+async def get_system_backups(request: Request) -> list[dict]:
+    return list_server_backups(request.app.state.config_store)
+
+
+@router.post("/system/backups/create")
+async def create_system_backup(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
+    return save_backup_to_server(
+        state.config_store,
+        app_version=str(ver.get("app_version") or "unknown"),
+        git_tag=str(ver.get("git_tag") or ""),
+    )
+
+
+@router.get("/system/backups/download")
+async def download_current_system_backup(request: Request) -> Response:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
+    filename, data = create_backup_bytes(
+        state.config_store,
+        app_version=str(ver.get("app_version") or "unknown"),
+        git_tag=str(ver.get("git_tag") or ""),
+    )
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/system/backups/{filename}/download")
+async def download_server_system_backup(filename: str, request: Request) -> Response:
+    try:
+        target = resolve_server_backup(request.app.state.config_store, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=target.read_bytes(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{target.name}"'},
+    )
+
+
+@router.delete("/system/backups/{filename}")
+async def delete_server_system_backup(filename: str, request: Request) -> dict:
+    try:
+        target = resolve_server_backup(request.app.state.config_store, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    target.unlink()
+    return {"ok": True, "filename": target.name}
+
+
+@router.post("/system/backups/{filename}/restore")
+async def restore_server_system_backup(
+    filename: str, payload: BackupRestoreRequest, request: Request
+) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    try:
+        target = resolve_server_backup(state.config_store, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
+    res = restore_backup_bytes(
+        target.read_bytes(),
+        state.config_store,
+        current_version=str(ver.get("app_version") or "unknown"),
+        force=payload.force,
+    )
+    if res.get("ok"):
+        restored_cfg = res.pop("config")
+        await _apply_restored_config(state, restored_cfg)
+    return res
+
+
+@router.post("/system/backups/restore-upload")
+async def restore_uploaded_system_backup(
+    payload: BackupUploadRestoreRequest, request: Request
+) -> dict:
+    import base64
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    try:
+        raw_bytes = base64.b64decode(payload.content_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 backup payload") from exc
+
+    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
+    res = restore_backup_bytes(
+        raw_bytes,
+        state.config_store,
+        current_version=str(ver.get("app_version") or "unknown"),
+        force=payload.force,
+    )
+    if res.get("ok"):
+        restored_cfg = res.pop("config")
+        await _apply_restored_config(state, restored_cfg)
+    return res
 
 
 @router.post("/system/power")

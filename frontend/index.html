@@ -583,6 +583,55 @@
           <pre id="sys-os-output" class="log-box" style="height: 200px; margin-top: 8px;">Ready. Click "Update OS Packages" to run apt-get update &amp;&amp; apt-get upgrade -y.</pre>
         </div>
         <div class="service-item">
+          <div class="card-header">
+            <strong>SSH Remote Access</strong>
+            <span class="badge" id="sys-ssh-badge" hidden></span>
+          </div>
+          <div id="sys-ssh-info" class="hint">Checking SSH status…</div>
+          <div class="form-grid compact" style="margin-top: 10px;">
+            <label>
+              SSH Login Username
+              <input type="text" id="ssh-username" placeholder="pi" />
+            </label>
+            <label>
+              SSH Password
+              <input type="password" id="ssh-password" placeholder="Enter new password" />
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-outline" id="btn-ssh-toggle" disabled>Enable SSH</button>
+            <button class="btn btn-primary" id="btn-ssh-creds" disabled>Set Login / Password</button>
+          </div>
+          <p id="sys-ssh-msg" class="hint"></p>
+        </div>
+        <div class="service-item">
+          <strong>Backup &amp; Restore Settings (Includes Room EQ)</strong>
+          <p class="hint">Back up all Hydra Sound settings and uploaded Room EQ FIR/PEQ configurations. Backup filenames include the app version.</p>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-primary" id="btn-backup-server">Save Backup to Server</button>
+            <a class="btn btn-outline" id="btn-backup-download" href="/api/system/backups/download" style="text-decoration: none;">Download Backup File</a>
+          </div>
+          <div class="form-grid compact" style="margin-top: 12px;">
+            <label>
+              Server-Stored Backups
+              <select id="sys-backup-select">
+                <option value="">-- No server backups yet --</option>
+              </select>
+            </label>
+            <label>
+              Restore from Local / Network Drive (.zip)
+              <input type="file" id="sys-backup-file" accept=".zip" />
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-outline" id="btn-backup-restore-server" disabled>Restore Selected Server Backup</button>
+            <a class="btn btn-outline" id="btn-backup-download-selected" href="#" hidden style="text-decoration: none;">Download Selected</a>
+            <button class="btn btn-danger" id="btn-backup-delete-server" disabled>Delete Selected</button>
+            <button class="btn btn-primary" id="btn-backup-restore-file" disabled>Upload &amp; Restore File</button>
+          </div>
+          <p id="sys-backup-msg" class="hint"></p>
+        </div>
+        <div class="service-item">
           <strong>Power Control</strong>
           <p class="hint">Safely reboot or shut down the Raspberry Pi.</p>
           <div class="row-actions" style="margin-top: 10px;">

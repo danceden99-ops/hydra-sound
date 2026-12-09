@@ -403,6 +403,8 @@ async function loadInitialConfig() {
     `${verInfo.git_tag} (${verInfo.git_commit})${latestTag} — Python ${verInfo.python_version}`;
   loadHardwareInfo();
   loadFirmwareInfo(false);
+  loadSshStatus();
+  loadServerBackups();
   pollOsUpdateStatus();
 }
 
@@ -988,6 +990,266 @@ $("btn-os-update")?.addEventListener("click", async () => {
     return;
   }
   await pollOsUpdateStatus();
+});
+
+let sshCurrentlyEnabled = false;
+
+async function loadSshStatus() {
+  const infoEl = $("sys-ssh-info");
+  const badge = $("sys-ssh-badge");
+  const btnToggle = $("btn-ssh-toggle");
+  const btnCreds = $("btn-ssh-creds");
+  if (!infoEl) return;
+  try {
+    const st = await api("/api/system/ssh");
+    if (!st.supported) {
+      infoEl.textContent = st.message || "SSH management not available on this host.";
+      if (badge) badge.hidden = true;
+      if (btnToggle) btnToggle.disabled = true;
+      if (btnCreds) btnCreds.disabled = true;
+      return;
+    }
+    sshCurrentlyEnabled = Boolean(st.enabled || st.active);
+    const usersText = (st.users && st.users.length) ? ` | Available logins: ${st.users.join(", ")}` : "";
+    infoEl.textContent = `Service (${st.unit || "ssh"}): ${st.active ? "Running" : "Stopped"} (${st.enabled ? "Enabled at boot" : "Disabled at boot"})${usersText}`;
+    if (badge) {
+      if (st.active && st.enabled) {
+        badge.textContent = "Enabled (Active)";
+        badge.className = "badge badge-success";
+      } else if (st.active || st.enabled) {
+        badge.textContent = st.active ? "Active" : "Enabled";
+        badge.className = "badge badge-accent";
+      } else {
+        badge.textContent = "Disabled";
+        badge.className = "badge";
+      }
+      badge.hidden = false;
+    }
+    if (btnToggle) {
+      btnToggle.disabled = false;
+      btnToggle.textContent = sshCurrentlyEnabled ? "Disable SSH" : "Enable SSH";
+    }
+    if (btnCreds) btnCreds.disabled = false;
+    const userInput = $("ssh-username");
+    if (userInput && !userInput.value && st.default_user) {
+      userInput.value = st.default_user;
+    }
+  } catch {
+    infoEl.textContent = "Unable to query SSH status.";
+    if (btnToggle) btnToggle.disabled = true;
+    if (btnCreds) btnCreds.disabled = true;
+  }
+}
+
+$("btn-ssh-toggle")?.addEventListener("click", async () => {
+  const nextEnabled = !sshCurrentlyEnabled;
+  const actionLabel = nextEnabled ? "Enable" : "Disable";
+  if (!confirm(`${actionLabel} SSH remote access on this Raspberry Pi?`)) return;
+  const btn = $("btn-ssh-toggle");
+  btn.disabled = true;
+  $("sys-ssh-msg").textContent = `${nextEnabled ? "Enabling" : "Disabling"} SSH…`;
+  try {
+    const res = await api("/api/system/ssh/toggle", "POST", { enabled: nextEnabled });
+    if (res.ok) {
+      $("sys-ssh-msg").textContent = `SSH ${nextEnabled ? "enabled and started" : "disabled and stopped"}.`;
+      showToast(`SSH ${nextEnabled ? "enabled" : "disabled"}`);
+      await loadSshStatus();
+    } else {
+      $("sys-ssh-msg").textContent = res.error || "Failed to update SSH state.";
+      showToast("SSH update failed");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-ssh-creds")?.addEventListener("click", async () => {
+  const username = $("ssh-username").value.trim();
+  const password = $("ssh-password").value;
+  if (!username || !password) {
+    showToast("Enter both SSH username and password");
+    return;
+  }
+  const btn = $("btn-ssh-creds");
+  btn.disabled = true;
+  $("sys-ssh-msg").textContent = `Updating credentials for ${username}…`;
+  try {
+    const res = await api("/api/system/ssh/credentials", "POST", { username, password });
+    if (res.ok) {
+      $("ssh-password").value = "";
+      $("sys-ssh-msg").textContent = res.created
+        ? `Created user '${res.username}' (with sudo) and set SSH password.`
+        : `Updated SSH password for '${res.username}'.`;
+      showToast(`SSH password set for ${res.username}`);
+      await loadSshStatus();
+    } else {
+      $("sys-ssh-msg").textContent = res.error || "Failed to update SSH credentials.";
+      showToast("Failed to set SSH credentials");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function formatBytes(bytes) {
+  if (typeof bytes !== "number") return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function updateSelectedBackupButtons() {
+  const sel = $("sys-backup-select");
+  const val = sel ? sel.value : "";
+  const btnRestore = $("btn-backup-restore-server");
+  const btnDel = $("btn-backup-delete-server");
+  const linkDl = $("btn-backup-download-selected");
+  if (btnRestore) btnRestore.disabled = !val;
+  if (btnDel) btnDel.disabled = !val;
+  if (linkDl) {
+    if (val) {
+      linkDl.href = `/api/system/backups/${encodeURIComponent(val)}/download`;
+      linkDl.hidden = false;
+    } else {
+      linkDl.hidden = true;
+    }
+  }
+}
+
+async function loadServerBackups() {
+  const sel = $("sys-backup-select");
+  if (!sel) return;
+  try {
+    const items = await api("/api/system/backups");
+    sel.innerHTML = "";
+    if (!items.length) {
+      sel.innerHTML = '<option value="">-- No server backups yet --</option>';
+    } else {
+      items.forEach((b) => {
+        const opt = document.createElement("option");
+        opt.value = b.filename;
+        const ver = b.app_version ? `v${b.app_version.replace(/^v/, "")} | ` : "";
+        opt.textContent = `${b.filename} (${ver}${formatBytes(b.size_bytes)})`;
+        sel.appendChild(opt);
+      });
+    }
+  } catch {
+    sel.innerHTML = '<option value="">-- Unable to load backups --</option>';
+  }
+  updateSelectedBackupButtons();
+}
+
+$("sys-backup-select")?.addEventListener("change", updateSelectedBackupButtons);
+
+$("sys-backup-file")?.addEventListener("change", (e) => {
+  const btn = $("btn-backup-restore-file");
+  if (btn) btn.disabled = !(e.target.files && e.target.files.length > 0);
+});
+
+$("btn-backup-server")?.addEventListener("click", async () => {
+  const btn = $("btn-backup-server");
+  btn.disabled = true;
+  $("sys-backup-msg").textContent = "Creating backup on server…";
+  try {
+    const res = await api("/api/system/backups/create", "POST");
+    if (res.ok) {
+      $("sys-backup-msg").textContent = `Saved backup: ${res.filename} (${formatBytes(res.size_bytes)})`;
+      showToast(`Backup saved: ${res.filename}`);
+      await loadServerBackups();
+    } else {
+      $("sys-backup-msg").textContent = res.error || "Backup failed.";
+      showToast("Backup failed");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function handleRestoreResponse(res, retryFn) {
+  if (res.version_mismatch && !res.ok) {
+    const okProceed = confirm(
+      `${res.warning}\n\nRestoring a backup from a different Hydra Sound version may have incompatible settings. Restore anyway?`
+    );
+    if (!okProceed) {
+      $("sys-backup-msg").textContent = `Restore cancelled (${res.warning})`;
+      return;
+    }
+    const forced = await retryFn();
+    return handleRestoreResponse(forced, retryFn);
+  }
+  if (res.ok) {
+    const impNote = res.restored_impulses ? ` (${res.restored_impulses} Room EQ impulse file(s) restored)` : "";
+    const verNote = res.version_mismatch ? ` [restored from ${res.backup_version} onto ${res.current_version}]` : "";
+    $("sys-backup-msg").textContent = `Settings restored successfully${impNote}${verNote}.`;
+    showToast("Settings restored");
+    await loadConfig();
+  } else {
+    $("sys-backup-msg").textContent = res.detail || res.error || "Restore failed.";
+    showToast("Restore failed");
+  }
+}
+
+$("btn-backup-restore-server")?.addEventListener("click", async () => {
+  const filename = $("sys-backup-select").value;
+  if (!filename) return;
+  if (!confirm(`Restore Hydra Sound settings and Room EQ from '${filename}'? Current settings will be overwritten.`)) return;
+  const btn = $("btn-backup-restore-server");
+  btn.disabled = true;
+  $("sys-backup-msg").textContent = `Restoring ${filename}…`;
+  try {
+    const res = await api(`/api/system/backups/${encodeURIComponent(filename)}/restore`, "POST", { force: false });
+    await handleRestoreResponse(res, () =>
+      api(`/api/system/backups/${encodeURIComponent(filename)}/restore`, "POST", { force: true })
+    );
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-backup-delete-server")?.addEventListener("click", async () => {
+  const filename = $("sys-backup-select").value;
+  if (!filename) return;
+  if (!confirm(`Delete server backup '${filename}'?`)) return;
+  const res = await api(`/api/system/backups/${encodeURIComponent(filename)}`, "DELETE");
+  if (res.ok) {
+    $("sys-backup-msg").textContent = `Deleted backup ${filename}.`;
+    showToast("Backup deleted");
+    await loadServerBackups();
+  }
+});
+
+$("btn-backup-restore-file")?.addEventListener("click", async () => {
+  const fileInput = $("sys-backup-file");
+  const file = fileInput?.files?.[0];
+  if (!file) return;
+  if (!confirm(`Upload and restore settings from '${file.name}'? Current settings will be overwritten.`)) return;
+  const btn = $("btn-backup-restore-file");
+  btn.disabled = true;
+  $("sys-backup-msg").textContent = `Uploading and restoring ${file.name}…`;
+  try {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const b64 = btoa(binary);
+    const res = await api("/api/system/backups/restore-upload", "POST", {
+      filename: file.name,
+      content_b64: b64,
+      force: false,
+    });
+    await handleRestoreResponse(res, () =>
+      api("/api/system/backups/restore-upload", "POST", {
+        filename: file.name,
+        content_b64: b64,
+        force: true,
+      })
+    );
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("btn-reboot").addEventListener("click", async () => {

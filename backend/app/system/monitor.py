@@ -717,3 +717,167 @@ def start_os_package_update() -> Dict[str, object]:
 
     threading.Thread(target=_runner, daemon=True, name="os-apt-upgrade").start()
     return {"ok": True, "running": True}
+
+
+_SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+
+def _list_login_users() -> List[str]:
+    users: List[str] = []
+    passwd_path = Path("/etc/passwd")
+    if not passwd_path.is_file():
+        return users
+    try:
+        for line in passwd_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split(":")
+            if len(parts) < 7:
+                continue
+            name, _, uid_s, _, _, _, shell = parts[:7]
+            if shell.endswith(("nologin", "false", "sync", "halt", "shutdown")):
+                continue
+            try:
+                uid = int(uid_s)
+            except ValueError:
+                continue
+            if uid == 0 or (1000 <= uid < 60000):
+                users.append(name)
+    except Exception:
+        pass
+    return users
+
+
+def get_ssh_status() -> Dict[str, object]:
+    """Return current SSH service status (enabled/active) and available login users."""
+    if not shutil.which("systemctl"):
+        return {
+            "supported": False,
+            "enabled": False,
+            "active": False,
+            "status": "unavailable",
+            "users": [],
+            "default_user": "",
+            "message": "systemctl is not available on this host.",
+        }
+
+    unit = "ssh"
+    enabled = False
+    active = False
+    try:
+        en_res = subprocess.run(
+            ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3
+        )
+        en_out = (en_res.stdout or "").strip().lower()
+        if en_res.returncode != 0 and "not-found" in ((en_res.stderr or "") + en_out).lower():
+            unit = "sshd"
+            en_res = subprocess.run(
+                ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3
+            )
+            en_out = (en_res.stdout or "").strip().lower()
+        enabled = en_out in ("enabled", "static", "alias")
+
+        ac_res = subprocess.run(
+            ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3
+        )
+        active = (ac_res.stdout or "").strip().lower() == "active"
+    except Exception as exc:
+        return {
+            "supported": False,
+            "enabled": False,
+            "active": False,
+            "status": "error",
+            "users": [],
+            "default_user": "",
+            "message": str(exc),
+        }
+
+    users = _list_login_users()
+    non_root = [u for u in users if u != "root"]
+    default_user = non_root[0] if non_root else ("root" if "root" in users else "pi")
+    return {
+        "supported": True,
+        "unit": unit,
+        "enabled": enabled,
+        "active": active,
+        "status": "active" if active else ("enabled" if enabled else "disabled"),
+        "users": users,
+        "default_user": default_user,
+    }
+
+
+def set_ssh_enabled(enabled: bool) -> Dict[str, object]:
+    """Enable or disable the OpenSSH daemon via systemctl."""
+    if not shutil.which("systemctl"):
+        return {"ok": False, "error": "systemctl is not available on this host."}
+    cur = get_ssh_status()
+    unit = str(cur.get("unit") or "ssh")
+    try:
+        if enabled:
+            if shutil.which("ssh-keygen"):
+                subprocess.run(["ssh-keygen", "-A"], capture_output=True, text=True, timeout=15)
+            res = subprocess.run(
+                ["systemctl", "enable", "--now", unit],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        else:
+            res = subprocess.run(
+                ["systemctl", "disable", "--now", unit],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip()
+            return {"ok": False, "error": err or f"systemctl exited {res.returncode}"}
+        logger.info("SSH service %s (%s).", "enabled" if enabled else "disabled", unit)
+        return {"ok": True, "ssh": get_ssh_status()}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def set_ssh_credentials(username: str, password: str) -> Dict[str, object]:
+    """Set password for an existing Linux user (or create the user if absent)."""
+    user = username.strip()
+    if not _SSH_USER_RE.match(user):
+        return {
+            "ok": False,
+            "error": "Invalid username. Use lowercase letters, digits, '-' or '_' (max 32 chars).",
+        }
+    if not password or "\n" in password or "\r" in password:
+        return {"ok": False, "error": "Password must be non-empty and single-line."}
+    if not shutil.which("chpasswd"):
+        return {"ok": False, "error": "chpasswd is not available on this host."}
+
+    created = False
+    try:
+        id_res = subprocess.run(["id", "-u", user], capture_output=True, text=True, timeout=3)
+        if id_res.returncode != 0:
+            if not shutil.which("useradd"):
+                return {"ok": False, "error": f"User '{user}' does not exist and useradd is unavailable."}
+            add_res = subprocess.run(
+                ["useradd", "-m", "-s", "/bin/bash", "-G", "sudo", user],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if add_res.returncode != 0:
+                err = (add_res.stderr or add_res.stdout).strip()
+                return {"ok": False, "error": err or f"Failed to create user '{user}'."}
+            created = True
+
+        pw_res = subprocess.run(
+            ["chpasswd"],
+            input=f"{user}:{password}\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if pw_res.returncode != 0:
+            err = (pw_res.stderr or pw_res.stdout).strip()
+            return {"ok": False, "error": err or f"chpasswd exited {pw_res.returncode}"}
+
+        logger.info("SSH credentials updated for user '%s' (created=%s).", user, created)
+        return {"ok": True, "username": user, "created": created, "ssh": get_ssh_status()}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
