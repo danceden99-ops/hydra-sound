@@ -16,8 +16,8 @@ apt-get update
 apt-get install -y \
   python3 python3-venv python3-pip \
   alsa-utils libasound2-dev libasound2-plugins avahi-daemon libnss-mdns network-manager \
-  shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good \
-  curl git build-essential pkg-config
+  shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+  curl git build-essential pkg-config iw
 
 # Use high-quality ALSA rate converter when ALSA plug is engaged (e.g. Loopback)
 if [[ ! -f /etc/asound.conf ]] || ! grep -q "rate_converter" /etc/asound.conf; then
@@ -58,16 +58,7 @@ python3 -m venv "$APP_DIR/venv"
 # Install FLIRC utility (optional USB IR)
 curl -sSL https://apt.flirc.tv/install.sh | bash || true
 
-# Install CamillaDSP (ARM64) if not already installed
-if ! command -v camilladsp >/dev/null 2>&1; then
-  CAMILLA_URL=$(curl -sSL https://api.github.com/repos/HEnquist/camilladsp/releases/latest \
-    | grep -o "https://[^\"]*linux-aarch64\\.tar\\.gz" | head -n 1 || true)
-  if [[ -n "$CAMILLA_URL" ]]; then
-    curl -sSL "$CAMILLA_URL" | tar -xz -C /usr/local/bin camilladsp || true
-  fi
-fi
-
-# Install Spotify Connect (librespot) & Qobuz Connect (pibuz)
+# Install Spotify Connect (librespot), Qobuz Connect (pibuz), & CamillaDSP + alsa_cdsp
 bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
 bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
 bash "$APP_DIR/scripts/modules/update_camilladsp.sh" || true
