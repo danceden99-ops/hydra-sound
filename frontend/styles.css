@@ -111,6 +111,9 @@ body {
 .form-grid.compact { margin-top: 10px; margin-bottom: 0; }
 
 label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); }
+.form-grid label:not(.checkbox-row) { justify-content: space-between; }
+.form-grid label:not(.checkbox-row) > input,
+.form-grid label:not(.checkbox-row) > select { width: 100%; min-width: 0; }
 input, select {
   background: var(--bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px;

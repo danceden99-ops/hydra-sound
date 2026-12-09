@@ -114,8 +114,42 @@ $("xrun-wrap").addEventListener("click", async () => {
   } catch {}
 });
 
+function renderNetworkSummary(netStatus, hostnameFallback = "hydrasound") {
+  if (!netStatus) return;
+  const host = netStatus.hostname || hostnameFallback;
+  const netModeLabel = (netStatus.mode || "dhcp").toUpperCase();
+  const netIpDisplay = netStatus.ip_address
+    ? `${netStatus.ip_address}/${netStatus.cidr || "24"}`
+    : "Unknown";
+  const wifiParts = [];
+  if (netStatus.wifi_ssid) wifiParts.push(netStatus.wifi_ssid);
+  if (typeof netStatus.wifi_signal === "number") {
+    const dbm = typeof netStatus.wifi_signal_dbm === "number" ? ` / ${netStatus.wifi_signal_dbm} dBm` : "";
+    wifiParts.push(`${netStatus.wifi_signal}%${dbm}`);
+  }
+  const wifiText = wifiParts.length ? ` | Wi-Fi: ${wifiParts.join(" — ")}` : "";
+  $("net-current-summary").textContent =
+    `Interface: ${netStatus.interface || "eth0"} | Mode: ${netModeLabel} | IP: ${netIpDisplay} | Gateway: ${netStatus.gateway || "—"} | DNS: ${netStatus.dns || "—"} | mDNS: ${host}.local${wifiText}`;
+
+  const badge = $("wifi-signal-badge");
+  if (badge) {
+    if (typeof netStatus.wifi_signal === "number") {
+      const dbm = typeof netStatus.wifi_signal_dbm === "number" ? ` (${netStatus.wifi_signal_dbm} dBm)` : "";
+      badge.textContent = `${netStatus.wifi_ssid ? `${netStatus.wifi_ssid}: ` : "Signal: "}${netStatus.wifi_signal}%${dbm}`;
+      badge.className = "badge " + (netStatus.wifi_signal >= 60 ? "badge-success" : netStatus.wifi_signal >= 35 ? "badge-accent" : "badge-danger");
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  }
+}
+
 function updateLiveUI(data) {
   const { stream, volume, system, dsp_active } = data;
+  if (data.network) {
+    latestNetStatus = data.network;
+    renderNetworkSummary(data.network, $("net-hostname")?.value || "hydrasound");
+  }
   $("cpu-load").textContent = `${system.cpu_percent}%`;
   $("cpu-temp").textContent = system.temperature_c !== null
     ? `${((system.temperature_c * 9) / 5 + 32).toFixed(1)}°F`
@@ -342,12 +376,7 @@ async function loadInitialConfig() {
   updateIrStatusText(irStatus);
 
   latestNetStatus = liveStatus.network || {};
-  const netModeLabel = (latestNetStatus.mode || cfg.network.mode || "dhcp").toUpperCase();
-  const netIpDisplay = latestNetStatus.ip_address
-    ? `${latestNetStatus.ip_address}/${latestNetStatus.cidr || "24"}`
-    : "Unknown";
-  $("net-current-summary").textContent =
-    `Interface: ${latestNetStatus.interface || cfg.network.interface} | Mode: ${netModeLabel} | IP: ${netIpDisplay} | Gateway: ${latestNetStatus.gateway || "—"} | DNS: ${latestNetStatus.dns || "—"} | mDNS: ${cfg.network.hostname}.local`;
+  renderNetworkSummary(latestNetStatus, cfg.network.hostname);
 
   $("net-hostname").value = cfg.network.hostname;
   $("net-iface").value = latestNetStatus.interface || cfg.network.interface;

@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import socket
 import subprocess
-from typing import Dict
+from pathlib import Path
+from typing import Dict, Optional
 
 from app.config import NetworkConfig
 
@@ -34,6 +35,8 @@ class NetworkManager:
             if nm_info.get("dns"):
                 dns = nm_info["dns"]
 
+        wifi_ssid, wifi_signal, wifi_signal_dbm = self._get_wifi_status(active_iface)
+
         return {
             "hostname": cfg.hostname,
             "mdns_url": f"http://{cfg.hostname}.local",
@@ -43,7 +46,70 @@ class NetworkManager:
             "dns": dns,
             "mode": live_mode,
             "interface": active_iface,
+            "wifi_ssid": wifi_ssid,
+            "wifi_signal": wifi_signal,
+            "wifi_signal_dbm": wifi_signal_dbm,
         }
+
+    @staticmethod
+    def _get_wifi_status(
+        iface: str,
+    ) -> tuple[Optional[str], Optional[int], Optional[int]]:
+        """Return (ssid, signal_percent, signal_dbm) for an active wireless interface."""
+        if not iface or (
+            not iface.startswith("wl")
+            and not Path(f"/sys/class/net/{iface}/wireless").exists()
+        ):
+            return None, None, None
+
+        ssid: Optional[str] = None
+        signal_pct: Optional[int] = None
+        signal_dbm: Optional[int] = None
+
+        wireless_proc = Path("/proc/net/wireless")
+        if wireless_proc.is_file():
+            try:
+                for line in wireless_proc.read_text(encoding="utf-8", errors="replace").splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith(f"{iface}:"):
+                        parts = stripped.split()
+                        if len(parts) >= 4:
+                            link_raw = float(parts[2].rstrip("."))
+                            level_raw = float(parts[3].rstrip("."))
+                            if level_raw < 0:
+                                signal_dbm = int(round(level_raw))
+                            if 0.0 <= link_raw <= 70.0:
+                                signal_pct = int(round(min(100.0, max(0.0, link_raw * 100.0 / 70.0))))
+                        break
+            except Exception:
+                pass
+
+        try:
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,DEVICE", "dev", "wifi", "list"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    parts = line.split(":")
+                    if len(parts) < 3 or parts[0].strip() != "*":
+                        continue
+                    dev = parts[-1].strip() if len(parts) >= 4 else ""
+                    if dev and dev != iface:
+                        continue
+                    sig_raw = parts[-2].strip() if len(parts) >= 4 else parts[-1].strip()
+                    ssid_raw = ":".join(parts[1:-2] if len(parts) >= 4 else parts[1:-1]).strip()
+                    if ssid_raw:
+                        ssid = ssid_raw
+                    if sig_raw.isdigit():
+                        signal_pct = max(0, min(100, int(sig_raw)))
+                    break
+        except Exception:
+            pass
+
+        return ssid, signal_pct, signal_dbm
 
     @staticmethod
     def _get_local_ip_and_cidr() -> tuple[str, str]:
