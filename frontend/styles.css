@@ -135,8 +135,21 @@ input, select {
 
 .service-list { display: grid; gap: 12px; margin-bottom: 16px; min-width: 0; }
 .service-item { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
-#sys-logs-output { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
-.hint { margin: 4px 0 0 0; font-size: 0.8rem; color: var(--muted); }
+#sys-logs-output, .log-box {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.hint { margin: 4px 0 0 0; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .flirc-box { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }

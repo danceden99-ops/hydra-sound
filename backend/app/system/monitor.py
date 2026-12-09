@@ -6,7 +6,9 @@ import logging
 import os
 import platform
 import re
+import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -413,3 +415,305 @@ def install_github_release(repo: str, tag: str) -> Dict[str, object]:
         return {"ok": True, "tag": clean_tag, "restart_required": True}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _read_pi_model() -> str:
+    model_path = Path("/proc/device-tree/model")
+    if model_path.is_file():
+        try:
+            return model_path.read_text(encoding="utf-8", errors="replace").replace("\x00", "").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _parse_rpi_eeprom_output(text: str) -> Dict[str, str]:
+    parsed: Dict[str, str] = {}
+    for line in text.splitlines():
+        s = line.strip()
+        for key in ("BOOTLOADER", "CURRENT", "LATEST", "RELEASE"):
+            prefix = f"{key}:"
+            if s.startswith(prefix):
+                parsed[key.lower()] = s[len(prefix):].strip()
+                break
+    return parsed
+
+
+def get_pi_firmware_info(refresh: bool = False) -> Dict[str, object]:
+    """Return Raspberry Pi 4/5 EEPROM bootloader firmware status."""
+    model = _read_pi_model()
+    if not shutil.which("rpi-eeprom-update"):
+        return {
+            "supported": False,
+            "model": model or platform.machine(),
+            "status": "unavailable",
+            "current": "Unknown",
+            "latest": "Unknown",
+            "release": "",
+            "update_available": False,
+            "reboot_required": False,
+            "message": "rpi-eeprom-update is only available on Raspberry Pi 4 / 5 running Raspberry Pi OS.",
+        }
+
+    if refresh and shutil.which("apt-get"):
+        try:
+            subprocess.run(
+                ["bash", "-c", "apt-get update -qq && apt-get install -y -qq --only-upgrade rpi-eeprom"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception as exc:
+            logger.debug("rpi-eeprom refresh failed: %s", exc)
+
+    try:
+        res = subprocess.run(
+            ["rpi-eeprom-update"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    except Exception as exc:
+        return {
+            "supported": False,
+            "model": model or "Raspberry Pi",
+            "status": "error",
+            "current": "Unknown",
+            "latest": "Unknown",
+            "release": "",
+            "update_available": False,
+            "reboot_required": False,
+            "message": str(exc),
+        }
+
+    parsed = _parse_rpi_eeprom_output(out)
+    status = parsed.get("bootloader", "unknown")
+    current = parsed.get("current", "")
+    latest = parsed.get("latest", "")
+    release = parsed.get("release", "")
+    supported = "not supported" not in status.lower() and bool(current or latest)
+    update_available = "update available" in status.lower()
+    reboot_required = "reboot" in status.lower() or "staged" in status.lower()
+
+    return {
+        "supported": supported,
+        "model": model or "Raspberry Pi",
+        "status": status,
+        "current": current or "Unknown",
+        "latest": latest or "Unknown",
+        "release": release,
+        "update_available": update_available,
+        "reboot_required": reboot_required,
+        "message": "" if supported else (out.splitlines()[0] if out else "Bootloader EEPROM not supported."),
+    }
+
+
+def update_pi_firmware() -> Dict[str, object]:
+    """Upgrade rpi-eeprom and stage the latest official Raspberry Pi 4/5 bootloader firmware."""
+    if not shutil.which("rpi-eeprom-update"):
+        return {"ok": False, "error": "rpi-eeprom-update is not available on this host (Pi 4 / 5 only)."}
+
+    logger.info("Starting Raspberry Pi EEPROM firmware update...")
+    if shutil.which("apt-get"):
+        try:
+            subprocess.run(
+                ["bash", "-c", "apt-get update -qq && apt-get install -y -qq rpi-eeprom"],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception as exc:
+            logger.warning("apt-get upgrade of rpi-eeprom failed (continuing with local archive): %s", exc)
+
+    try:
+        res = subprocess.run(
+            ["rpi-eeprom-update", "-a"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        if res.returncode != 0:
+            logger.error("rpi-eeprom-update -a failed (exit=%s): %s", res.returncode, out[-400:])
+            return {"ok": False, "error": out or f"rpi-eeprom-update exited {res.returncode}"}
+        logger.info("Raspberry Pi EEPROM firmware update staged: %s", out.splitlines()[-1] if out else "ok")
+        info = get_pi_firmware_info(refresh=False)
+        return {
+            "ok": True,
+            "reboot_required": True,
+            "output": out[-1000:],
+            "firmware": info,
+        }
+    except Exception as exc:
+        logger.exception("Raspberry Pi EEPROM firmware update failed")
+        return {"ok": False, "error": str(exc)}
+
+
+def get_pi_hardware_info() -> Dict[str, object]:
+    """Return summary hardware info for the host Raspberry Pi (model, RAM, storage, CPU, OS)."""
+    import time
+
+    model = _read_pi_model() or platform.node() or "Unknown"
+    revision = ""
+    serial = ""
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        try:
+            for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ":" not in line:
+                    continue
+                k, v = [p.strip() for p in line.split(":", 1)]
+                if k == "Revision" and not revision:
+                    revision = v
+                elif k == "Serial" and not serial:
+                    serial = v
+        except Exception:
+            pass
+
+    mem = psutil.virtual_memory()
+    ram_gb = round(mem.total / (1024 ** 3), 2)
+
+    disk_total_gb = None
+    disk_used_gb = None
+    disk_free_gb = None
+    try:
+        du = shutil.disk_usage("/")
+        disk_total_gb = round(du.total / (1024 ** 3), 1)
+        disk_used_gb = round(du.used / (1024 ** 3), 1)
+        disk_free_gb = round(du.free / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    cpu_max_mhz = None
+    max_freq_path = Path("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+    if max_freq_path.is_file():
+        try:
+            cpu_max_mhz = round(int(max_freq_path.read_text(encoding="utf-8").strip()) / 1000)
+        except Exception:
+            pass
+
+    os_pretty = platform.platform()
+    os_rel = Path("/etc/os-release")
+    if os_rel.is_file():
+        try:
+            for line in os_rel.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    os_pretty = line.split("=", 1)[1].strip().strip('"')
+                    break
+        except Exception:
+            pass
+
+    uptime_s = None
+    try:
+        uptime_s = max(0, int(time.time() - psutil.boot_time()))
+    except Exception:
+        pass
+
+    return {
+        "model": model,
+        "revision": revision,
+        "serial": serial,
+        "arch": platform.machine(),
+        "cpu_cores": os.cpu_count() or 1,
+        "cpu_max_mhz": cpu_max_mhz,
+        "ram_total_gb": ram_gb,
+        "ram_used_percent": round(mem.percent, 1),
+        "storage_total_gb": disk_total_gb,
+        "storage_used_gb": disk_used_gb,
+        "storage_free_gb": disk_free_gb,
+        "os": os_pretty,
+        "kernel": platform.release(),
+        "uptime_seconds": uptime_s,
+    }
+
+
+_os_update_lock = threading.Lock()
+_os_update_state: Dict[str, object] = {
+    "running": False,
+    "ok": None,
+    "reboot_required": False,
+    "lines": [],
+    "error": "",
+}
+
+
+def get_os_package_update_status() -> Dict[str, object]:
+    """Return live status and buffered console output for OS package updates."""
+    with _os_update_lock:
+        lines = list(_os_update_state["lines"])  # type: ignore[arg-type]
+        return {
+            "running": bool(_os_update_state["running"]),
+            "ok": _os_update_state["ok"],
+            "reboot_required": bool(_os_update_state["reboot_required"]),
+            "output": "\n".join(lines),
+            "line_count": len(lines),
+            "error": str(_os_update_state["error"] or ""),
+        }
+
+
+def start_os_package_update() -> Dict[str, object]:
+    """Start non-interactive `apt-get update && apt-get upgrade -y` in the background."""
+    if not shutil.which("apt-get"):
+        return {"ok": False, "error": "apt-get is not available on this host."}
+
+    with _os_update_lock:
+        if _os_update_state["running"]:
+            return {"ok": True, "already_running": True}
+        _os_update_state["running"] = True
+        _os_update_state["ok"] = None
+        _os_update_state["reboot_required"] = False
+        _os_update_state["lines"] = ["$ apt-get update && apt-get upgrade -y"]
+        _os_update_state["error"] = ""
+
+    cmd = (
+        "DEBIAN_FRONTEND=noninteractive apt-get update && "
+        "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y "
+        '-o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"'
+    )
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+        cmd = (
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get update && "
+            "sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y "
+            '-o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"'
+        )
+
+    def _runner() -> None:
+        logger.info("Starting OS package update (apt-get update && apt-get upgrade -y)...")
+        try:
+            proc = subprocess.Popen(
+                ["bash", "-c", cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            if proc.stdout:
+                for line in proc.stdout:
+                    clean = line.rstrip("\r\n")
+                    with _os_update_lock:
+                        buf = _os_update_state["lines"]  # type: ignore[assignment]
+                        buf.append(clean)
+                        if len(buf) > 500:
+                            del buf[: len(buf) - 500]
+            rc = proc.wait(timeout=1200)
+            reboot_req = Path("/var/run/reboot-required").exists()
+            with _os_update_lock:
+                _os_update_state["running"] = False
+                _os_update_state["ok"] = rc == 0
+                _os_update_state["reboot_required"] = reboot_req
+                if rc != 0:
+                    _os_update_state["error"] = f"apt-get exited with code {rc}"
+            if rc == 0:
+                logger.info("OS package update completed (reboot_required=%s).", reboot_req)
+            else:
+                logger.error("OS package update failed (exit=%s).", rc)
+        except Exception as exc:
+            logger.exception("OS package update failed")
+            with _os_update_lock:
+                _os_update_state["running"] = False
+                _os_update_state["ok"] = False
+                _os_update_state["error"] = str(exc)
+
+    threading.Thread(target=_runner, daemon=True, name="os-apt-upgrade").start()
+    return {"ok": True, "running": True}

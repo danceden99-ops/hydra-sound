@@ -401,6 +401,9 @@ async function loadInitialConfig() {
   const latestTag = verInfo.latest_github_tag ? ` | Latest GitHub Release: ${verInfo.latest_github_tag}` : "";
   $("sys-version-info").textContent =
     `${verInfo.git_tag} (${verInfo.git_commit})${latestTag} — Python ${verInfo.python_version}`;
+  loadHardwareInfo();
+  loadFirmwareInfo(false);
+  pollOsUpdateStatus();
 }
 
 // Event bindings
@@ -833,6 +836,158 @@ $("btn-install-release").addEventListener("click", async () => {
     $("sys-release-msg").textContent = res.detail || res.error || "Install failed";
     showToast("Release install failed");
   }
+});
+
+function formatUptime(secs) {
+  if (typeof secs !== "number" || secs < 0) return "";
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  return [d ? `${d}d` : "", h ? `${h}h` : "", `${m}m`].filter(Boolean).join(" ");
+}
+
+async function loadHardwareInfo() {
+  const el = $("sys-hw-info");
+  if (!el) return;
+  try {
+    const hw = await api("/api/system/hardware");
+    const lines = [
+      `Model: ${hw.model || "Unknown"}${hw.revision ? ` (Rev ${hw.revision})` : ""}${hw.serial ? ` | Serial: ${hw.serial}` : ""}`,
+      `CPU: ${hw.cpu_cores || "?"} cores (${hw.arch || "unknown"})${hw.cpu_max_mhz ? ` @ ${(hw.cpu_max_mhz / 1000).toFixed(2)} GHz max` : ""} | RAM: ${hw.ram_total_gb ?? "?"} GB (${hw.ram_used_percent ?? "?"}% used)`,
+      `Storage (/): ${hw.storage_total_gb ?? "?"} GB total (${hw.storage_used_gb ?? "?"} GB used, ${hw.storage_free_gb ?? "?"} GB free)`,
+      `OS: ${hw.os || "Unknown"} | Kernel: ${hw.kernel || "Unknown"}${typeof hw.uptime_seconds === "number" ? ` | Uptime: ${formatUptime(hw.uptime_seconds)}` : ""}`,
+    ];
+    el.innerHTML = lines.map((l) => `<div>${l}</div>`).join("");
+  } catch {
+    el.textContent = "Unable to load hardware info.";
+  }
+}
+
+async function loadFirmwareInfo(refresh = false) {
+  const infoEl = $("sys-fw-info");
+  const badge = $("sys-fw-badge");
+  const btnUpdate = $("btn-update-firmware");
+  if (!infoEl) return;
+  try {
+    const fw = await api(`/api/system/firmware${refresh ? "?refresh=true" : ""}`);
+    if (!fw.supported) {
+      infoEl.textContent = `${fw.model ? `${fw.model}: ` : ""}${fw.message || "Bootloader EEPROM not supported on this board."}`;
+      if (badge) badge.hidden = true;
+      if (btnUpdate) btnUpdate.disabled = true;
+      return;
+    }
+    const rel = fw.release ? ` | Release: ${fw.release}` : "";
+    infoEl.textContent = `Model: ${fw.model} | Current: ${fw.current} | Latest Official: ${fw.latest}${rel}`;
+    if (badge) {
+      if (fw.reboot_required) {
+        badge.textContent = "Reboot Required";
+        badge.className = "badge badge-accent";
+      } else if (fw.update_available) {
+        badge.textContent = "Update Available";
+        badge.className = "badge badge-accent";
+      } else {
+        badge.textContent = "Up to Date";
+        badge.className = "badge badge-success";
+      }
+      badge.hidden = false;
+    }
+    if (btnUpdate) {
+      btnUpdate.disabled = !fw.supported;
+      btnUpdate.textContent = fw.update_available ? "Update Firmware to Latest" : "Reinstall / Update Firmware";
+    }
+  } catch (err) {
+    infoEl.textContent = "Unable to query Raspberry Pi firmware status.";
+    if (btnUpdate) btnUpdate.disabled = true;
+  }
+}
+
+$("btn-check-firmware")?.addEventListener("click", async () => {
+  const btn = $("btn-check-firmware");
+  btn.disabled = true;
+  $("sys-fw-msg").textContent = "Refreshing official rpi-eeprom archive and checking firmware…";
+  try {
+    await loadFirmwareInfo(true);
+    $("sys-fw-msg").textContent = "Firmware check complete.";
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-update-firmware")?.addEventListener("click", async () => {
+  if (!confirm("Stage the latest official Raspberry Pi bootloader firmware update? A reboot will be required to finish.")) return;
+  const btn = $("btn-update-firmware");
+  btn.disabled = true;
+  $("sys-fw-msg").textContent = "Updating rpi-eeprom and staging official bootloader firmware…";
+  showToast("Updating Raspberry Pi firmware…");
+  try {
+    const res = await api("/api/system/firmware/update", "POST");
+    if (res.ok) {
+      $("sys-fw-msg").textContent = "Firmware update staged! Click 'Reboot Raspberry Pi' below to complete installation.";
+      showToast("Firmware staged; reboot required");
+      await loadFirmwareInfo(false);
+    } else {
+      $("sys-fw-msg").textContent = res.error || "Firmware update failed.";
+      showToast("Firmware update failed");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+let osUpdatePollTimer = null;
+
+async function pollOsUpdateStatus() {
+  const btn = $("btn-os-update");
+  const msgEl = $("sys-os-msg");
+  const outEl = $("sys-os-output");
+  if (!outEl || !msgEl) return;
+  try {
+    const st = await api("/api/system/os-update/status");
+    if (st.output) {
+      outEl.textContent = st.output;
+      outEl.scrollTop = outEl.scrollHeight;
+    }
+    if (st.running) {
+      if (btn) btn.disabled = true;
+      msgEl.textContent = "Running apt-get update && apt-get upgrade -y…";
+      if (!osUpdatePollTimer) {
+        osUpdatePollTimer = setInterval(pollOsUpdateStatus, 1000);
+      }
+    } else {
+      if (osUpdatePollTimer) {
+        clearInterval(osUpdatePollTimer);
+        osUpdatePollTimer = null;
+      }
+      if (btn) btn.disabled = false;
+      if (st.ok === true) {
+        msgEl.textContent = st.reboot_required
+          ? "OS packages updated! A reboot is recommended (click 'Reboot Raspberry Pi' below)."
+          : "OS packages updated successfully.";
+        loadHardwareInfo();
+      } else if (st.ok === false) {
+        msgEl.textContent = st.error || "OS package update failed.";
+      }
+    }
+  } catch {}
+}
+
+$("btn-os-update")?.addEventListener("click", async () => {
+  if (!confirm("Run apt-get update && apt-get upgrade -y to update Raspberry Pi OS packages? This may take several minutes.")) return;
+  const btn = $("btn-os-update");
+  const msgEl = $("sys-os-msg");
+  const outEl = $("sys-os-output");
+  btn.disabled = true;
+  msgEl.textContent = "Starting apt-get update && apt-get upgrade -y…";
+  if (outEl) outEl.textContent = "$ apt-get update && apt-get upgrade -y\n";
+  showToast("Updating OS packages…");
+  const res = await api("/api/system/os-update", "POST");
+  if (!res.ok) {
+    msgEl.textContent = res.error || "Failed to start OS package update.";
+    btn.disabled = false;
+    showToast("OS update failed");
+    return;
+  }
+  await pollOsUpdateStatus();
 });
 
 $("btn-reboot").addEventListener("click", async () => {

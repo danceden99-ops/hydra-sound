@@ -558,6 +558,31 @@
           <p id="sys-release-msg" class="hint"></p>
         </div>
         <div class="service-item">
+          <strong>Raspberry Pi Hardware Summary</strong>
+          <div id="sys-hw-info" class="hint">Loading hardware info…</div>
+        </div>
+        <div class="service-item">
+          <div class="card-header">
+            <strong>Raspberry Pi Bootloader Firmware (Pi 4 / Pi 5)</strong>
+            <span class="badge" id="sys-fw-badge" hidden></span>
+          </div>
+          <div id="sys-fw-info" class="hint">Checking bootloader firmware…</div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-outline" id="btn-check-firmware">Check Official Firmware</button>
+            <button class="btn btn-primary" id="btn-update-firmware" disabled>Update Firmware</button>
+          </div>
+          <p id="sys-fw-msg" class="hint"></p>
+        </div>
+        <div class="service-item">
+          <strong>Raspberry Pi OS Package Updates</strong>
+          <p class="hint">Run <code>apt-get update &amp;&amp; apt-get upgrade -y</code> to install the latest official OS and security updates.</p>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-primary" id="btn-os-update">Update OS Packages</button>
+          </div>
+          <p id="sys-os-msg" class="hint"></p>
+          <pre id="sys-os-output" class="log-box" style="height: 200px; margin-top: 8px;">Ready. Click "Update OS Packages" to run apt-get update &amp;&amp; apt-get upgrade -y.</pre>
+        </div>
+        <div class="service-item">
           <strong>Power Control</strong>
           <p class="hint">Safely reboot or shut down the Raspberry Pi.</p>
           <div class="row-actions" style="margin-top: 10px;">

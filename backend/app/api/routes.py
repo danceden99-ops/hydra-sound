@@ -55,11 +55,16 @@ from app.system.monitor import (
     check_all_module_updates,
     get_cpu_temperature_c,
     get_app_version_info,
+    get_os_package_update_status,
+    get_pi_firmware_info,
+    get_pi_hardware_info,
     get_system_metrics,
     install_github_release,
     list_github_releases,
     run_module_update,
     run_script_update,
+    start_os_package_update,
+    update_pi_firmware,
 )
 
 router = APIRouter(prefix="/api")
@@ -673,6 +678,37 @@ async def install_system_release(payload: InstallReleaseRequest, request: Reques
 
     asyncio.create_task(_delayed_restart())
     return res
+
+
+@router.get("/system/hardware")
+async def get_system_hardware() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_pi_hardware_info)
+
+
+@router.get("/system/firmware")
+async def get_system_firmware(refresh: bool = False) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_pi_firmware_info, refresh)
+
+
+@router.post("/system/firmware/update")
+async def update_system_firmware() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(update_pi_firmware)
+
+
+@router.post("/system/os-update")
+async def update_system_os() -> dict:
+    return start_os_package_update()
+
+
+@router.get("/system/os-update/status")
+async def get_system_os_update_status() -> dict:
+    return get_os_package_update_status()
 
 
 @router.post("/system/power")
