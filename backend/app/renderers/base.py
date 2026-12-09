@@ -39,6 +39,7 @@ class RendererAdapter(ABC):
         self._stopping: bool = False
         self._last_cfg: Optional[HydraConfig] = None
         self._last_alsa_device: str = "hw:0,0"
+        self._draining_until: float = 0.0
 
     @abstractmethod
     def is_enabled(self, cfg: HydraConfig) -> bool:
@@ -97,7 +98,24 @@ class RendererAdapter(ABC):
             for line in stream:
                 clean = line.strip()
                 if clean:
+                    low = clean.lower()
+                    if "end of stream reached" in low or "draining pcm" in low:
+                        self._draining_until = time.monotonic() + 2.0
+                    elif (
+                        "opening device:" in low
+                        or "streaming playback started" in low
+                        or "first source queued" in low
+                    ):
+                        self._draining_until = 0.0
+
                     if is_xrun_line(clean):
+                        if time.monotonic() <= self._draining_until:
+                            logger.info(
+                                "[%s] Benign end-of-track drain XRUN (not counted): %s",
+                                self.meta.id,
+                                clean,
+                            )
+                            continue
                         XRUNS.record(self.meta.id)
                     else:
                         self._update_connection_state(clean)

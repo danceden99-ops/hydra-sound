@@ -58,9 +58,10 @@ body {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 18px 20px;
+  min-width: 0;
 }
 
-.card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.card-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .card h2 { margin: 0 0 12px 0; font-size: 1.05rem; }
 .card-header h2 { margin: 0; }
 
@@ -110,7 +111,7 @@ body {
 }
 .form-grid.compact { margin-top: 10px; margin-bottom: 0; }
 
-label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); }
+label { display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; color: var(--muted); min-width: 0; }
 .form-grid label:not(.checkbox-row) { justify-content: space-between; }
 .form-grid label:not(.checkbox-row) > input,
 .form-grid label:not(.checkbox-row) > select { width: 100%; min-width: 0; }
@@ -132,8 +133,9 @@ input, select {
 .btn-outline { background: transparent; color: var(--text); border-color: var(--border); }
 .btn-danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 
-.service-list { display: grid; gap: 12px; margin-bottom: 16px; }
-.service-item { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.service-list { display: grid; gap: 12px; margin-bottom: 16px; min-width: 0; }
+.service-item { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; min-width: 0; }
+#sys-logs-output { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .hint { margin: 4px 0 0 0; font-size: 0.8rem; color: var(--muted); }
 
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
