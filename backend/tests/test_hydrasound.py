@@ -257,6 +257,15 @@ def test_spotify_go_librespot_and_fallback(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         sp_mod.shutil, "which", lambda name: "/usr/local/bin/go-librespot" if name == "go-librespot" else None
     )
+    # _has_go_librespot() also runs `go-librespot -h` to confirm the binary starts;
+    # fake a healthy run so the test does not depend on a real install.
+    class _OkRun:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(sp_mod.subprocess, "run", lambda *a, **k: _OkRun())
+    renderer._go_librespot_ok = None  # drop the cached "absent" result from the fallback check
     cmd_go = renderer.build_command(cfg, "hw:4,0")
     assert cmd_go[0] == "go-librespot"
     assert (tmp_path / "go-librespot" / "config.yml").is_file()
