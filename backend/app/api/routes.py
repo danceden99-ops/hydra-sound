@@ -58,6 +58,7 @@ from app.system.backup import (
     restore_backup_bytes,
     save_backup_to_server,
 )
+from app.system.speedtest import get_speed_test_status, list_test_interfaces, start_speed_test
 from app.system.monitor import (
     check_all_module_updates,
     get_cpu_temperature_c,
@@ -719,6 +720,25 @@ async def update_system_os() -> dict:
 @router.get("/system/os-update/status")
 async def get_system_os_update_status() -> dict:
     return get_os_package_update_status()
+
+
+class SpeedTestRequest(BaseModel):
+    interface: Optional[str] = None
+
+
+@router.get("/system/speedtest/interfaces")
+async def get_system_speedtest_interfaces() -> dict:
+    return list_test_interfaces()
+
+
+@router.post("/system/speedtest")
+async def run_system_speedtest(req: Optional[SpeedTestRequest] = None) -> dict:
+    return await start_speed_test(req.interface if req else None)
+
+
+@router.get("/system/speedtest/status")
+async def get_system_speedtest_status() -> dict:
+    return get_speed_test_status()
 
 
 class SshToggleRequest(BaseModel):

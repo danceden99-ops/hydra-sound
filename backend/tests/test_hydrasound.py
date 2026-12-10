@@ -842,3 +842,58 @@ def test_status_includes_overall_health():
         overall = client.get("/api/status").json()["audio_health"]["overall"]
         assert overall["level"] in ("green", "yellow", "red")
         assert isinstance(overall["issues"], list)
+
+
+def test_speedtest_stats_and_verdict() -> None:
+    from app.system.speedtest import build_verdict, latency_stats, throughput_stats
+
+    steady = latency_stats([20.0, 21.0, 20.5, 20.0, 21.5, 20.0])
+    assert steady["loss_pct"] == 0 and steady["jitter_ms"] < 2
+    lossy = latency_stats([20.0, None, 20.0, None])
+    assert lossy["loss_pct"] == 50.0
+
+    good = build_verdict(steady, throughput_stats([300.0] * 20), throughput_stats([50.0] * 20),
+                         latency_stats([25.0, 26.0, 25.0]), None)
+    assert good["grade"] == "Excellent"
+    assert all(f["status"] == "ok" for f in good["formats"])
+
+    bad = build_verdict(latency_stats([30.0, 150.0, None, 20.0, 200.0]), throughput_stats([3.0] * 20), None,
+                        latency_stats([400.0, 500.0]), {"interface": "wlan0", "signal_dbm": -82})
+    assert bad["grade"] == "Poor"
+    assert {f["id"]: f["status"] for f in bad["formats"]}["hires192"] == "fail"
+
+
+def test_speedtest_api_endpoints(monkeypatch) -> None:
+    import app.system.speedtest as st
+
+    async def fake_run(iface=None) -> None:
+        st._state["running"] = False
+
+    monkeypatch.setattr(st, "_run_test", fake_run)
+    with TestClient(app) as client:
+        assert client.post("/api/system/speedtest").json()["ok"] is True
+        status = client.get("/api/system/speedtest/status").json()
+        assert "running" in status and "phase" in status
+
+
+def test_speedtest_interface_listing_prefers_ethernet(monkeypatch) -> None:
+    import socket
+    from types import SimpleNamespace
+
+    import app.system.speedtest as st
+
+    def addr(ip):
+        return [SimpleNamespace(family=socket.AF_INET, address=ip)]
+
+    monkeypatch.setattr(st.psutil, "net_if_addrs", lambda: {
+        "lo": addr("127.0.0.1"), "wlan0": addr("192.168.1.20"), "eth0": addr("192.168.1.10"),
+        "eth1": addr("169.254.3.3")})
+    up = SimpleNamespace(isup=True, speed=1000)
+    monkeypatch.setattr(st.psutil, "net_if_stats", lambda: {"lo": up, "wlan0": up, "eth0": up, "eth1": up})
+    monkeypatch.setattr(st, "_is_wifi", lambda n: n.startswith("wl"))
+    info = st.list_test_interfaces()
+    assert [i["name"] for i in info["interfaces"]] == ["eth0", "wlan0"]
+    assert info["default"] == "eth0"
+    assert st._resolve_interface("wlan0")["type"] == "wifi"
+    with pytest.raises(ValueError):
+        st._resolve_interface("eth9")

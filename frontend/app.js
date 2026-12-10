@@ -992,6 +992,109 @@ $("btn-os-update")?.addEventListener("click", async () => {
   await pollOsUpdateStatus();
 });
 
+
+// Network speed & audio quality test
+let speedPollTimer = null;
+
+async function loadSpeedInterfaces() {
+  const sel = $("sys-speed-iface");
+  if (!sel) return;
+  try {
+    const info = await api("/api/system/speedtest/interfaces");
+    const prev = sel.value;
+    if (!info.interfaces.length) {
+      sel.innerHTML = '<option value="">No connected interface</option>';
+      return;
+    }
+    sel.innerHTML = info.interfaces
+      .map((i) => `<option value="${speedEsc(i.name)}">${i.type === "ethernet" ? "Ethernet" : "Wi-Fi"} (${speedEsc(i.name)}, ${speedEsc(i.ip)})</option>`)
+      .join("");
+    sel.value = info.interfaces.some((i) => i.name === prev) ? prev : info.default;
+  } catch {}
+}
+
+function speedEsc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function renderSpeedResult(r) {
+  const el = $("sys-speed-result");
+  const badge = $("sys-speed-badge");
+  if (!el || !r) return;
+  const v = r.verdict;
+  const icon = { good: "✔", warn: "⚠", bad: "✖", ok: "✔", marginal: "⚠", fail: "✖" };
+  const f = (x, unit) => (x === null || x === undefined ? "—" : `${x} ${unit}`);
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = v.grade;
+    badge.className = "badge " + (v.grade === "Excellent" || v.grade === "Good" ? "badge-success" : v.grade === "Fair" ? "badge-accent" : "badge-danger");
+  }
+  const rows = [
+    ["Interface tested", r.interface ? `${speedEsc(r.interface.name)} (${r.interface.type === "ethernet" ? "Ethernet" : "Wi-Fi"})` : "default route"],
+    ["Download (median / sustained)", `${f(r.download.median_mbps, "Mbps")} / ${f(r.download.p10_mbps, "Mbps")}`],
+    ["Upload (median)", r.upload ? f(r.upload.median_mbps, "Mbps") : "—"],
+    ["Latency (min / median / p95)", `${f(r.latency.min_ms, "ms")} / ${f(r.latency.median_ms, "ms")} / ${f(r.latency.p95_ms, "ms")}`],
+    ["Jitter", f(r.latency.jitter_ms, "ms")],
+    ["Packet loss", `${r.latency.loss_pct}%`],
+    ["Latency under load (median)", f(r.latency_under_load.median_ms, "ms")],
+  ];
+  if (r.wifi) rows.push(["Wi-Fi", `${speedEsc(r.wifi.ssid)} ${f(r.wifi.signal_dbm, "dBm")} @ ${f(r.wifi.link_mbps, "Mbps")}`]);
+  el.innerHTML =
+    `<p><strong>${speedEsc(v.summary)}</strong></p>` +
+    `<table style="width:100%; border-collapse: collapse; margin: 8px 0;">` +
+    rows.map(([k, val]) => `<tr><td style="padding:3px 8px 3px 0;">${k}</td><td><strong>${val}</strong></td></tr>`).join("") +
+    `</table>` +
+    `<div class="hint"><strong>Checks</strong><br>` +
+    v.checks.map((c) => `${icon[c.level]} ${speedEsc(c.name)}: ${speedEsc(c.detail)}`).join("<br>") +
+    `</div><div class="hint" style="margin-top:8px;"><strong>Streaming suitability</strong><br>` +
+    v.formats.map((x) => `${icon[x.status]} ${speedEsc(x.label)} (needs ~${x.needs_mbps} Mbps)`).join("<br>") +
+    `</div><div class="hint" style="margin-top:8px;"><strong>Recommendations</strong><br>` +
+    v.tips.map((t) => `• ${speedEsc(t)}`).join("<br>") +
+    `</div><div class="hint" style="margin-top:6px;">Server: ${speedEsc(r.server)}</div>`;
+  el.hidden = false;
+}
+
+async function pollSpeedTest() {
+  const btn = $("btn-speedtest");
+  const msg = $("sys-speed-msg");
+  const bar = $("sys-speed-progress");
+  try {
+    const st = await api("/api/system/speedtest/status");
+    if (st.running) {
+      if (btn) btn.disabled = true;
+      if (bar) { bar.hidden = false; bar.value = st.progress; }
+      if (msg) msg.textContent = st.message;
+      if (!speedPollTimer) speedPollTimer = setInterval(pollSpeedTest, 800);
+    } else {
+      if (speedPollTimer) { clearInterval(speedPollTimer); speedPollTimer = null; }
+      if (btn) btn.disabled = false;
+      if (bar) bar.hidden = true;
+      if (st.error) {
+        if (msg) msg.textContent = st.error;
+      } else if (st.result) {
+        if (msg) msg.textContent = "Test complete.";
+        renderSpeedResult(st.result);
+      }
+    }
+  } catch {}
+}
+
+$("btn-speedtest")?.addEventListener("click", async () => {
+  const btn = $("btn-speedtest");
+  btn.disabled = true;
+  $("sys-speed-result").hidden = true;
+  $("sys-speed-msg").textContent = "Starting network test…";
+  const res = await api("/api/system/speedtest", "POST", { interface: $("sys-speed-iface")?.value || null });
+  if (!res.ok) {
+    $("sys-speed-msg").textContent = res.error || "Could not start the test.";
+    btn.disabled = false;
+    return;
+  }
+  await pollSpeedTest();
+});
+loadSpeedInterfaces();
+pollSpeedTest();
+
 let sshCurrentlyEnabled = false;
 
 async function loadSshStatus() {

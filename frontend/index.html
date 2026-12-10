@@ -632,6 +632,26 @@
           <p id="sys-backup-msg" class="hint"></p>
         </div>
         <div class="service-item">
+          <div class="card-header">
+            <strong>Network Speed &amp; Audio Quality Test</strong>
+            <span class="badge" id="sys-speed-badge" hidden></span>
+          </div>
+          <p class="hint">Measures download/upload speed, latency, jitter, packet loss and latency under load from this device (via Cloudflare's speed-test servers), then rates whether your network can stream high-quality audio without glitches. Takes about 40 seconds. Playback may briefly stutter while the test saturates the link.</p>
+          <div class="form-grid compact" style="margin-top: 10px;">
+            <label>
+              Network Interface to Test
+              <select id="sys-speed-iface"><option value="">Detecting…</option></select>
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-primary" id="btn-speedtest">Run Network Test</button>
+            <a class="btn btn-outline" href="https://www.testmyspeed.com/" target="_blank" rel="noopener" style="text-decoration: none;">Open Browser Speed Test</a>
+          </div>
+          <progress id="sys-speed-progress" max="100" value="0" hidden style="width: 100%; margin-top: 10px;"></progress>
+          <p id="sys-speed-msg" class="hint"></p>
+          <div id="sys-speed-result" hidden></div>
+        </div>
+        <div class="service-item">
           <strong>Power Control</strong>
           <p class="hint">Safely reboot or shut down the Raspberry Pi.</p>
           <div class="row-actions" style="margin-top: 10px;">
@@ -660,6 +680,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=4"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>
