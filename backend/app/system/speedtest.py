@@ -27,6 +27,7 @@ import httpx
 import psutil
 
 logger = logging.getLogger("hydrasound.speedtest")
+logger.setLevel(logging.INFO)  # reach the file log (when enabled) regardless of root level
 
 CF_BASE = "https://speed.cloudflare.com"
 ALT_DOWNLOAD_URL = "https://proof.ovh.net/files/100Mb.dat"
@@ -140,7 +141,8 @@ def build_verdict(
     loss = idle.get("loss_pct", 100.0)
     add("Packet loss", _level(loss, 0.0, 2.0), f"{loss}% of probes failed")
     if local and local.get("avg_ms") is not None:
-        add("Router latency", _level(local["avg_ms"], 5, 20), f"{local['avg_ms']} ms to {local['gateway']}")
+        lat_good, lat_warn = (10, 25) if iface_type == "wifi" else (5, 20)  # Wi-Fi is inherently slower
+        add("Router latency", _level(local["avg_ms"], lat_good, lat_warn), f"{local['avg_ms']} ms to {local['gateway']}")
         add("Router jitter", _level(local["jitter_ms"], 3, 10), f"{local['jitter_ms']} ms variation to router")
         add("Router packet loss", _level(local["loss_pct"], 0.0, 2.0), f"{local['loss_pct']}% lost to router")
     p10 = down.get("p10_mbps", 0.0)
@@ -184,6 +186,8 @@ def build_verdict(
         formats.append({"id": prof["id"], "label": prof["label"], "needs_mbps": prof["mbps"], "status": status})
 
     tips: List[str] = []
+    if wifi and wifi.get("power_save") is True:
+        tips.append("Wi-Fi power saving is ON, which causes latency spikes. Turn it off in Network > Wi-Fi Network Settings.")
     if by.get("Wi-Fi signal") in ("warn", "bad"):
         tips.append("Wi-Fi signal is weak. Move the Pi or access point closer, or use Ethernet.")
     local_bad = any(by.get(k, "good") != "good" for k in ("Router latency", "Router jitter", "Router packet loss"))
@@ -283,8 +287,11 @@ def get_wifi_link_info(only_iface: Optional[str] = None) -> Optional[Dict[str, A
             sig = re.search(r"signal:\s*(-?\d+)\s*dBm", link)
             rate = re.search(r"tx bitrate:\s*([\d.]+)\s*MBit/s", link)
             ssid = re.search(r"SSID:\s*(.+)", link)
+            ps = subprocess.run(["iw", "dev", iface, "get", "power_save"], capture_output=True, text=True, timeout=3).stdout
+            ps_m = re.search(r"Power save:\s*(on|off)", ps, re.IGNORECASE)
             return {
                 "interface": iface,
+                "power_save": (ps_m.group(1).lower() == "on") if ps_m else None,
                 "ssid": ssid.group(1).strip() if ssid else "",
                 "signal_dbm": int(sig.group(1)) if sig else None,
                 "link_mbps": float(rate.group(1)) if rate else None,
@@ -428,8 +435,41 @@ async def _run_load(
     return {"throughput": throughput_stats(rates), "loaded": latency_stats(loaded_pings)}
 
 
+def log_result_summary(result: Dict[str, Any]) -> None:
+    """Write the test results to the program log (stored only if file logging is enabled)."""
+    def f(v: Any, unit: str = "") -> str:
+        return "n/a" if v is None else f"{v}{unit}"
+
+    iface = result.get("interface") or {}
+    lat, down, up = result["latency"], result["download"], result.get("upload")
+    loaded, local, wifi, verdict = result["latency_under_load"], result.get("local"), result.get("wifi"), result["verdict"]
+    parts = [
+        f"interface={iface.get('name', 'default')} ({iface.get('type', '?')})",
+        f"grade={verdict['grade']}",
+        f"download={f(down['median_mbps'], ' Mbps')} (sustained {f(down['p10_mbps'], ' Mbps')}, stability {int(down['stability'] * 100)}%)",
+        f"upload={f(up['median_mbps'], ' Mbps') if up else 'n/a'}",
+        f"latency={f(lat['median_ms'], ' ms')} (min {f(lat['min_ms'])}, p95 {f(lat['p95_ms'])})",
+        f"jitter={f(lat['jitter_ms'], ' ms')}",
+        f"loss={f(lat['loss_pct'], '%')}",
+        f"loaded_latency={f(loaded.get('median_ms'), ' ms')}",
+    ]
+    if local:
+        parts.append(f"router={f(local.get('avg_ms'), ' ms')} jitter {f(local.get('jitter_ms'), ' ms')} loss {f(local.get('loss_pct'), '%')}")
+    if wifi:
+        ps = wifi.get("power_save")
+        parts.append(f"wifi={f(wifi.get('signal_dbm'), ' dBm')} {f(wifi.get('link_mbps'), ' Mbps')} power_save={'on' if ps else 'off' if ps is not None else 'unknown'}")
+    logger.info("Network test complete: %s", "; ".join(parts))
+    for c in verdict["checks"]:
+        if c["level"] != "good":
+            logger.warning("Network test %s: %s - %s", c["level"].upper(), c["name"], c["detail"])
+    for fmt in verdict["formats"]:
+        if fmt["status"] != "ok":
+            logger.warning("Network test: %s is %s for streaming", fmt["label"], fmt["status"])
+
+
 async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
     try:
+        logger.info("Network test started on %s", iface["name"] if iface else "default route")
         _set("latency", 2, f"Measuring latency and jitter on {iface['name']}…" if iface else "Measuring latency and jitter…")
         try:
             target_ip: Optional[str] = await asyncio.to_thread(socket.gethostbyname, "speed.cloudflare.com")
@@ -477,10 +517,9 @@ async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
         }
         _state["error"] = ""
         _set("done", 100, "Test complete.")
-        logger.info("Speed test done: %s, down %.1f Mbps, jitter %s ms", verdict["grade"],
-                    down_res["throughput"]["median_mbps"], idle.get("jitter_ms"))
+        log_result_summary(_state["result"])
     except Exception as exc:  # pragma: no cover - defensive
-        logger.exception("Speed test failed")
+        logger.exception("Network test failed")
         _state["error"] = f"Speed test failed: {exc}"
         _set("error", 0, _state["error"])
     finally:

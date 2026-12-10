@@ -543,6 +543,7 @@ async def update_network_config(payload: NetworkConfig, request: Request) -> dic
     cfg: HydraConfig = state.config_store.get()
     if payload.wifi_password == "********":
         payload.wifi_password = cfg.network.wifi_password
+    payload.wifi_power_save = cfg.network.wifi_power_save  # only changed via its own endpoint
     cfg.network = payload
     state.config_store.save(cfg)
     res = state.network_manager.apply(cfg.network)
@@ -554,6 +555,28 @@ async def scan_wifi_networks(request: Request, country: str = "") -> list[dict]:
     cfg: HydraConfig = request.app.state.config_store.get()
     cc = (country or cfg.network.wifi_country or "US").strip().upper()
     return request.app.state.network_manager.scan_wifi(country=cc)
+
+
+class WifiPowerSaveRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/network/wifi/power-save")
+async def get_wifi_power_save(request: Request) -> dict:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    return await asyncio.to_thread(request.app.state.network_manager.get_wifi_power_save, cfg.network)
+
+
+@router.post("/network/wifi/power-save")
+async def set_wifi_power_save(payload: WifiPowerSaveRequest, request: Request) -> dict:
+    state = request.app.state
+    res = await asyncio.to_thread(state.network_manager.set_wifi_power_save, payload.enabled)
+    if res.get("ok"):
+        cfg: HydraConfig = state.config_store.get()
+        cfg.network.wifi_power_save = "on" if payload.enabled else "off"
+        state.config_store.save(cfg)
+        res["status"] = await asyncio.to_thread(state.network_manager.get_wifi_power_save, cfg.network)
+    return res
 
 
 @router.post("/network/wifi/connect")

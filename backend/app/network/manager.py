@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -326,6 +329,100 @@ class NetworkManager:
             subprocess.run(["iw", "reg", "set", cc], capture_output=True, timeout=3)
         except Exception:
             pass
+
+    # ------------------------------------------------------------------
+    # Wi-Fi power saving (a common cause of latency spikes / audio glitches)
+    # ------------------------------------------------------------------
+    NM_POWERSAVE_CONF = Path("/etc/NetworkManager/conf.d/99-hydrasound-wifi-powersave.conf")
+
+    @staticmethod
+    def _priv(cmd: list[str]) -> list[str]:
+        if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+            return ["sudo", "-n", *cmd]
+        return cmd
+
+    @staticmethod
+    def find_wifi_interface() -> Optional[str]:
+        base = Path("/sys/class/net")
+        try:
+            names = sorted(p.name for p in base.iterdir() if (p / "wireless").exists())
+        except Exception:
+            return None
+        if not names:
+            return None
+        default = NetworkManager._get_default_interface()
+        return default if default in names else names[0]
+
+    def get_wifi_power_save(self, cfg: NetworkConfig) -> Dict[str, object]:
+        """Current live Wi-Fi power-save state plus what is persisted."""
+        iface = self.find_wifi_interface()
+        result: Dict[str, object] = {
+            "available": False,
+            "interface": iface,
+            "enabled": None,  # live state: True = power saving ON
+            "persisted": cfg.wifi_power_save,
+            "persist_file": self.NM_POWERSAVE_CONF.is_file(),
+        }
+        if not iface or not shutil.which("iw"):
+            return result
+        try:
+            out = subprocess.run(["iw", "dev", iface, "get", "power_save"],
+                                 capture_output=True, text=True, timeout=3).stdout
+            m = re.search(r"Power save:\s*(on|off)", out, re.IGNORECASE)
+            if m:
+                result["available"] = True
+                result["enabled"] = m.group(1).lower() == "on"
+        except Exception:
+            logger.debug("iw get power_save failed", exc_info=True)
+        return result
+
+    def set_wifi_power_save(self, enabled: bool) -> Dict[str, object]:
+        """Apply now (iw) and persist across reboots (NetworkManager config)."""
+        iface = self.find_wifi_interface()
+        if not iface:
+            return {"ok": False, "error": "No Wi-Fi interface found."}
+        if not shutil.which("iw"):
+            return {"ok": False, "error": "The 'iw' tool is not installed (sudo apt install iw)."}
+        value = "on" if enabled else "off"
+        try:
+            res = subprocess.run(self._priv(["iw", "dev", iface, "set", "power_save", value]),
+                                 capture_output=True, text=True, timeout=5)
+            if res.returncode != 0:
+                return {"ok": False, "error": (res.stderr or res.stdout or "iw failed").strip()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        persisted_nm = False
+        # NetworkManager re-applies this on every connection/boot (2 = disable, 3 = enable).
+        nm_value = 3 if enabled else 2
+        if shutil.which("nmcli"):
+            try:
+                self.NM_POWERSAVE_CONF.parent.mkdir(parents=True, exist_ok=True)
+                self.NM_POWERSAVE_CONF.write_text(
+                    f"# Managed by Hydra Sound\n[connection]\nwifi.powersave = {nm_value}\n",
+                    encoding="utf-8",
+                )
+                persisted_nm = True
+            except Exception:
+                logger.debug("Writing NM power-save drop-in failed", exc_info=True)
+            try:
+                subprocess.run(self._priv(["nmcli", "general", "reload", "conf"]),
+                               capture_output=True, timeout=5)
+                con = self._find_nm_connection(iface)
+                if con:  # profile-level override wins over the global default
+                    subprocess.run(self._priv(["nmcli", "connection", "modify", con,
+                                               "802-11-wireless.powersave", str(nm_value)]),
+                                   capture_output=True, timeout=5)
+            except Exception:
+                logger.debug("nmcli powersave update failed", exc_info=True)
+        logger.info("Wi-Fi power saving on %s set to %s (NM persisted=%s)", iface, value, persisted_nm)
+        return {"ok": True, "interface": iface, "enabled": enabled, "persisted_nm": persisted_nm}
+
+    def apply_saved_wifi_power_save(self, cfg: NetworkConfig) -> None:
+        """Re-apply the saved preference at app start (covers non-NetworkManager setups)."""
+        if cfg.wifi_power_save == "unset":
+            return
+        self.set_wifi_power_save(cfg.wifi_power_save == "on")
 
     def connect_wifi(self, ssid: str, password: str = "", country: str = "") -> Dict[str, object]:
         """Connect `wlan0` to a Wi-Fi SSID using NetworkManager."""

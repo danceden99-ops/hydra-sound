@@ -100,6 +100,16 @@ async def lifespan(app: FastAPI):
     app.state.network_manager = network_manager
     app.state.hotplug_monitor = hotplug_monitor
 
+    async def _apply_wifi_power_save() -> None:
+        for _ in range(12):  # interface can appear late during boot
+            if await asyncio.to_thread(network_manager.find_wifi_interface):
+                await asyncio.to_thread(network_manager.apply_saved_wifi_power_save, cfg.network)
+                return
+            await asyncio.sleep(5)
+
+    if cfg.network.wifi_power_save != "unset":
+        asyncio.create_task(_apply_wifi_power_save())
+
     if cfg.volume.mode != "disabled":
         cfg.volume.power_on_volume = volume_controller.clamp_volume(
             cfg.volume.power_on_volume, cfg.volume

@@ -60,6 +60,8 @@ class NetworkConfig(BaseModel):
     wifi_ssid: str = ""
     wifi_password: str = ""
     wifi_country: str = "US"
+    # Wi-Fi power saving: "unset" leaves the OS default; "on"/"off" are enforced at boot.
+    wifi_power_save: Literal["unset", "on", "off"] = "unset"
 
 
 class SpotifyConfig(BaseModel):

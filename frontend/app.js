@@ -782,6 +782,55 @@ $("btn-connect-wifi").addEventListener("click", async () => {
   showToast(res.ok ? `Connected to ${ssid}` : "Wi-Fi connection failed");
 });
 
+
+// Wi-Fi power saving
+let wifiPowerSaveOn = null;
+
+async function loadWifiPowerSave() {
+  const info = $("wifi-ps-info"), badge = $("wifi-ps-badge"), btn = $("btn-wifi-ps-toggle");
+  if (!info || !btn) return;
+  try {
+    const st = await api("/api/network/wifi/power-save");
+    renderWifiPowerSave(st);
+  } catch {
+    info.textContent = "Could not read Wi-Fi power-save status.";
+  }
+}
+
+function renderWifiPowerSave(st) {
+  const info = $("wifi-ps-info"), badge = $("wifi-ps-badge"), btn = $("btn-wifi-ps-toggle");
+  if (!st.available) {
+    wifiPowerSaveOn = null;
+    badge.hidden = false;
+    badge.textContent = "Unavailable";
+    badge.className = "badge";
+    info.textContent = st.interface ? `Power-save status is not readable on ${st.interface} (is 'iw' installed?).` : "No Wi-Fi interface detected.";
+    btn.disabled = true;
+    return;
+  }
+  wifiPowerSaveOn = !!st.enabled;
+  badge.hidden = false;
+  badge.textContent = st.enabled ? "Power saving ON" : "Power saving OFF";
+  badge.className = "badge " + (st.enabled ? "badge-accent" : "badge-success");
+  const saved = st.persisted === "unset" ? "no saved preference (OS default)" : `saved preference: ${st.persisted.toUpperCase()}`;
+  info.textContent = `Interface ${st.interface}: currently ${st.enabled ? "ON" : "OFF"}; ${saved}.`;
+  btn.textContent = st.enabled ? "Turn Power Saving Off" : "Turn Power Saving On";
+  btn.disabled = false;
+}
+
+$("btn-wifi-ps-toggle")?.addEventListener("click", async () => {
+  if (wifiPowerSaveOn === null) return;
+  const btn = $("btn-wifi-ps-toggle");
+  btn.disabled = true;
+  const res = await api("/api/network/wifi/power-save", "POST", { enabled: !wifiPowerSaveOn });
+  $("wifi-ps-msg").textContent = res.ok
+    ? (res.persisted_nm ? "Applied and saved for future boots." : "Applied now and will be re-applied by Hydra Sound at startup.")
+    : (res.error || "Failed to change Wi-Fi power saving.");
+  if (res.ok && res.status) renderWifiPowerSave(res.status); else await loadWifiPowerSave();
+  showToast(res.ok ? "Wi-Fi power saving updated" : "Wi-Fi power saving change failed");
+});
+loadWifiPowerSave();
+
 $("btn-save-repo").addEventListener("click", async () => {
   const repo = $("sys-github-repo").value.trim();
   const loggingEnabled = $("sys-logging-enabled").checked;

@@ -929,3 +929,95 @@ async def test_speedtest_tcp_rtt_local_listener() -> None:
     assert rtt is not None and 0 <= rtt < 100
     # Nothing listening: returns None instead of raising.
     assert await st._tcp_rtt("127.0.0.1", None, port) is None
+
+
+def test_wifi_power_save_get_set_and_persist(tmp_path: Path, monkeypatch) -> None:
+    import app.network.manager as nm
+    from app.config import NetworkConfig
+
+    mgr = nm.NetworkManager()
+    state = {"ps": "on"}
+    calls: list[list[str]] = []
+
+    class R:
+        def __init__(self, out: str = "", rc: int = 0) -> None:
+            self.stdout, self.stderr, self.returncode = out, "", rc
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        c = [x for x in cmd if x != "sudo" and x != "-n"]
+        if c[:2] == ["iw", "dev"] and "get" in c:
+            return R(f"Power save: {state['ps']}\n")
+        if c[:2] == ["iw", "dev"] and "set" in c:
+            state["ps"] = c[-1]
+            return R()
+        return R()
+
+    monkeypatch.setattr(nm.subprocess, "run", fake_run)
+    monkeypatch.setattr(nm.shutil, "which", lambda n: f"/usr/bin/{n}")
+    monkeypatch.setattr(nm.NetworkManager, "find_wifi_interface", staticmethod(lambda: "wlan0"))
+    monkeypatch.setattr(nm.NetworkManager, "_find_nm_connection", staticmethod(lambda i: "borgnet2"))
+    monkeypatch.setattr(nm.NetworkManager, "NM_POWERSAVE_CONF", tmp_path / "99-hydrasound-wifi-powersave.conf")
+
+    cfg = NetworkConfig()
+    st = mgr.get_wifi_power_save(cfg)
+    assert st["available"] and st["enabled"] is True and st["persisted"] == "unset"
+
+    res = mgr.set_wifi_power_save(False)
+    assert res["ok"] and res["persisted_nm"]
+    assert "wifi.powersave = 2" in (tmp_path / "99-hydrasound-wifi-powersave.conf").read_text()
+    assert mgr.get_wifi_power_save(cfg)["enabled"] is False
+    assert any("802-11-wireless.powersave" in c for c in calls)
+
+    # Saved preference is re-applied at startup.
+    state["ps"] = "on"
+    cfg.wifi_power_save = "off"
+    mgr.apply_saved_wifi_power_save(cfg)
+    assert state["ps"] == "off"
+    cfg.wifi_power_save = "unset"
+    state["ps"] = "on"
+    mgr.apply_saved_wifi_power_save(cfg)
+    assert state["ps"] == "on"  # untouched when no preference saved
+
+
+def test_wifi_router_latency_limit_is_looser_on_wifi() -> None:
+    from app.system.speedtest import build_verdict, latency_stats, throughput_stats
+
+    idle = latency_stats([10.0, 11.0, 10.5, 10.0])
+    down = throughput_stats([90.0] * 20)
+    local = {"gateway": "192.168.1.1", "loss_pct": 0.0, "avg_ms": 6.0, "jitter_ms": 1.5}
+    wifi_v = build_verdict(idle, down, None, latency_stats([12.0, 13.0]), None, local, "wifi")
+    eth_v = build_verdict(idle, down, None, latency_stats([12.0, 13.0]), None, local, "ethernet")
+    level = lambda v: next(c["level"] for c in v["checks"] if c["name"] == "Router latency")
+    assert level(wifi_v) == "good" and level(eth_v) == "warn"
+    ps = build_verdict(idle, down, None, latency_stats([12.0, 13.0]),
+                       {"interface": "wlan0", "signal_dbm": -50, "power_save": True}, local, "wifi")
+    assert any("power saving" in t for t in ps["tips"])
+
+
+def test_speedtest_results_written_to_log(tmp_path: Path) -> None:
+    import logging
+
+    from app.system.logger import Rolling500FileHandler
+    from app.system.speedtest import build_verdict, latency_stats, log_result_summary, throughput_stats
+
+    handler = Rolling500FileHandler(log_path=tmp_path / "hydrasound.log", max_entries=50, enabled=True)
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        idle = latency_stats([6.0, 6.5, 6.2, 7.0])
+        down, up = throughput_stats([300.0] * 20), throughput_stats([120.0] * 20)
+        loaded = latency_stats([15.0, 16.0])
+        wifi = {"interface": "wlan0", "signal_dbm": -46, "link_mbps": 433.3, "power_save": True}
+        local = {"gateway": "192.168.1.1", "loss_pct": 0.0, "avg_ms": 5.0, "jitter_ms": 1.7}
+        verdict = build_verdict(idle, down, up, loaded, wifi, local, "wifi")
+        log_result_summary({"interface": {"name": "wlan0", "type": "wifi"}, "latency": idle, "download": down,
+                            "upload": up, "latency_under_load": loaded, "local": local, "wifi": wifi,
+                            "verdict": verdict})
+        handler.flush()
+        text = "\n".join(handler.get_lines())
+        assert "Network test complete" in text and "interface=wlan0" in text and "power_save=on" in text
+    finally:
+        root.removeHandler(handler)
+        handler.close()

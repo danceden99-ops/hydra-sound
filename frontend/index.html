@@ -528,6 +528,18 @@
         </div>
         <button class="btn btn-primary" id="btn-connect-wifi">Save &amp; Connect Wi-Fi</button>
         <p id="wifi-status-msg" class="hint"></p>
+        <div class="service-item" style="margin-top: 12px;">
+          <div class="card-header">
+            <strong>Wi-Fi Power Saving</strong>
+            <span class="badge" id="wifi-ps-badge" hidden></span>
+          </div>
+          <p class="hint">Wi-Fi power saving can cause latency spikes and audio glitches. Turning it off is recommended for streaming. The setting is saved and re-applied after every reboot.</p>
+          <div id="wifi-ps-info" class="hint">Checking…</div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-outline" id="btn-wifi-ps-toggle" disabled>Turn Power Saving Off</button>
+          </div>
+          <p id="wifi-ps-msg" class="hint"></p>
+        </div>
       </div>
     </section>
 
@@ -680,6 +692,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>
