@@ -897,3 +897,35 @@ def test_speedtest_interface_listing_prefers_ethernet(monkeypatch) -> None:
     assert st._resolve_interface("wlan0")["type"] == "wifi"
     with pytest.raises(ValueError):
         st._resolve_interface("eth9")
+
+
+def test_speedtest_verdict_weights_internet_latency_lightly() -> None:
+    from app.system.speedtest import build_verdict, latency_stats, throughput_stats
+
+    steady = throughput_stats([300.0] * 20)
+    # Far-away server (50 ms, 14 ms jitter) on a clean wired link is still Excellent.
+    far = latency_stats([40.0, 50.0, 62.0, 45.0, 55.0, 48.0])
+    local = {"gateway": "192.168.1.1", "loss_pct": 0.0, "avg_ms": 1.2, "jitter_ms": 0.4}
+    v = build_verdict(far, steady, throughput_stats([200.0] * 20), latency_stats([55.0, 60.0]), None, local, "ethernet")
+    assert v["grade"] == "Excellent"
+    # Very high internet latency only lowers the grade to Fair.
+    v = build_verdict(latency_stats([300.0, 320.0, 310.0]), steady, None, latency_stats([310.0, 320.0]), None, local, "ethernet")
+    assert v["grade"] == "Fair"
+    # A flaky wired link to the router gives wired-specific advice, not "use Ethernet".
+    bad_local = {"gateway": "192.168.1.1", "loss_pct": 5.0, "avg_ms": 30.0, "jitter_ms": 25.0}
+    v = build_verdict(latency_stats([10.0, 11.0, 10.0]), steady, None, latency_stats([12.0, 11.0]), None, bad_local, "ethernet")
+    assert v["grade"] == "Poor"
+    assert any("cable" in t for t in v["tips"])
+
+
+@pytest.mark.asyncio
+async def test_speedtest_tcp_rtt_local_listener() -> None:
+    import app.system.speedtest as st
+
+    server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    rtt = await st._tcp_rtt("127.0.0.1", None, port)
+    server.close()
+    assert rtt is not None and 0 <= rtt < 100
+    # Nothing listening: returns None instead of raising.
+    assert await st._tcp_rtt("127.0.0.1", None, port) is None

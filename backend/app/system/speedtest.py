@@ -122,18 +122,27 @@ def build_verdict(
     up: Optional[Dict[str, Any]],
     loaded: Dict[str, Any],
     wifi: Optional[Dict[str, Any]],
+    local: Optional[Dict[str, Any]] = None,
+    iface_type: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """Grade the link. 'core' checks drive the grade; 'minor' ones (internet
+    distance latency/jitter) barely matter for buffered streaming and only
+    lower the grade when they are clearly bad."""
     checks: List[Dict[str, str]] = []
 
-    def add(name: str, level: str, detail: str) -> None:
-        checks.append({"name": name, "level": level, "detail": detail})
+    def add(name: str, level: str, detail: str, weight: str = "core") -> None:
+        checks.append({"name": name, "level": level, "detail": detail, "weight": weight})
 
     med = idle.get("median_ms")
-    add("Latency", _level(med, 40, 100), f"{med} ms median" if med is not None else "no response")
+    add("Internet latency", _level(med, 75, 150), f"{med} ms to speed-test server" if med is not None else "no response", "minor")
     jit = idle.get("jitter_ms")
-    add("Jitter", _level(jit, 5, 15), f"{jit} ms average variation" if jit is not None else "n/a")
+    add("Internet jitter", _level(jit, 10, 30), f"{jit} ms average variation" if jit is not None else "n/a", "minor")
     loss = idle.get("loss_pct", 100.0)
     add("Packet loss", _level(loss, 0.0, 2.0), f"{loss}% of probes failed")
+    if local and local.get("avg_ms") is not None:
+        add("Router latency", _level(local["avg_ms"], 5, 20), f"{local['avg_ms']} ms to {local['gateway']}")
+        add("Router jitter", _level(local["jitter_ms"], 3, 10), f"{local['jitter_ms']} ms variation to router")
+        add("Router packet loss", _level(local["loss_pct"], 0.0, 2.0), f"{local['loss_pct']}% lost to router")
     p10 = down.get("p10_mbps", 0.0)
     add("Sustained download", _level(p10, 40, 15, True), f"{p10} Mbps held 90% of the time")
     stab = down.get("stability", 0.0)
@@ -142,23 +151,28 @@ def build_verdict(
         bloat = round(max(0.0, loaded["median_ms"] - med), 1)
         add("Latency under load", _level(bloat, 50, 150), f"+{bloat} ms when the link is busy")
     if up is not None:
-        add("Upload", _level(up.get("p10_mbps", 0.0), 5, 1, True), f"{up.get('median_mbps', 0)} Mbps median")
+        add("Upload", _level(up.get("p10_mbps", 0.0), 5, 1, True), f"{up.get('median_mbps', 0)} Mbps median", "minor")
     if wifi and wifi.get("signal_dbm") is not None:
         add("Wi-Fi signal", _level(wifi["signal_dbm"], -67, -75, True), f"{wifi['signal_dbm']} dBm on {wifi['interface']}")
 
-    bad = sum(1 for c in checks if c["level"] == "bad")
-    warn = sum(1 for c in checks if c["level"] == "warn")
-    if bad:
+    core_bad = sum(1 for c in checks if c["level"] == "bad" and c["weight"] == "core")
+    minor_bad = sum(1 for c in checks if c["level"] == "bad" and c["weight"] == "minor")
+    core_warn = sum(1 for c in checks if c["level"] == "warn" and c["weight"] == "core")
+    if core_bad:
         grade = "Poor"
-    elif warn >= 2:
+    elif minor_bad or core_warn >= 2:
         grade = "Fair"
-    elif warn == 1:
+    elif core_warn == 1:
         grade = "Good"
     else:
         grade = "Excellent"
 
+    by = {c["name"]: c["level"] for c in checks}
     formats = []
-    realtime_risky = (jit is None or jit > 15) or loss > 2 or (stab < 0.35)
+    realtime_risky = (
+        loss > 2 or stab < 0.35
+        or by.get("Router jitter") == "bad" or by.get("Router packet loss") == "bad"
+    )
     for prof in AUDIO_PROFILES:
         needed = prof["mbps"] * HEADROOM
         if p10 >= needed and not realtime_risky:
@@ -170,11 +184,16 @@ def build_verdict(
         formats.append({"id": prof["id"], "label": prof["label"], "needs_mbps": prof["mbps"], "status": status})
 
     tips: List[str] = []
-    by = {c["name"]: c["level"] for c in checks}
     if by.get("Wi-Fi signal") in ("warn", "bad"):
         tips.append("Wi-Fi signal is weak. Move the Pi or access point closer, or use Ethernet.")
-    if by.get("Jitter") != "good" or by.get("Packet loss") != "good":
-        tips.append("Unstable timing/loss: prefer a wired Ethernet connection and avoid congested 2.4 GHz Wi-Fi.")
+    local_bad = any(by.get(k, "good") != "good" for k in ("Router latency", "Router jitter", "Router packet loss"))
+    if local_bad:
+        if iface_type == "wifi":
+            tips.append("Unstable link to your router: use wired Ethernet or move to a less congested Wi-Fi channel/5 GHz band.")
+        else:
+            tips.append("Unstable link to your router: check the Ethernet cable, switch or powerline adapter between the Pi and router.")
+    if by.get("Packet loss") != "good":
+        tips.append("Packets are being lost on the way to the internet. Check your router and ISP connection.")
     if by.get("Latency under load") in ("warn", "bad"):
         tips.append("Latency spikes when the link is busy (bufferbloat). Enable SQM/Smart Queue on your router.")
     if by.get("Sustained download") != "good" or by.get("Throughput stability") != "good":
@@ -189,7 +208,6 @@ def build_verdict(
         "Poor": "Poor: expect dropouts or glitches with high-quality streams.",
     }
     return {"grade": grade, "summary": summaries[grade], "checks": checks, "formats": formats, "tips": tips}
-
 
 
 # --------------------------------------------------------------------------
@@ -283,28 +301,63 @@ def _set(phase: str, progress: int, message: str) -> None:
     _state.update(phase=phase, progress=progress, message=message)
 
 
-async def _probe(client: httpx.AsyncClient, url: str) -> Optional[float]:
-    t0 = time.perf_counter()
+async def _tcp_rtt(target_ip: str, iface: Optional[Dict[str, Any]], port: int = 443) -> Optional[float]:
+    """Pure network round-trip: time for a TCP handshake (no HTTP/server time)."""
+    loop = asyncio.get_running_loop()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setblocking(False)
     try:
-        r = await client.get(url)
-        r.raise_for_status()
+        if iface:
+            if hasattr(os, "geteuid") and os.geteuid() == 0 and hasattr(socket, "SO_BINDTODEVICE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface["name"].encode())
+            sock.bind((iface["ip"], 0))
+        t0 = time.perf_counter()
+        await asyncio.wait_for(loop.sock_connect(sock, (target_ip, port)), timeout=4.0)
+        return (time.perf_counter() - t0) * 1000.0
     except Exception:
         return None
-    return (time.perf_counter() - t0) * 1000.0
+    finally:
+        sock.close()
 
 
-async def _ping_series(client: httpx.AsyncClient, count: int, gap: float) -> List[Optional[float]]:
-    url = f"{CF_BASE}/__down?bytes=0"
-    await _probe(client, url)  # warm-up: TCP + TLS handshake is not network latency
+async def _tcp_series(target_ip: str, iface: Optional[Dict[str, Any]], count: int, gap: float) -> List[Optional[float]]:
     out: List[Optional[float]] = []
     for _ in range(count):
-        out.append(await _probe(client, url))
+        out.append(await _tcp_rtt(target_ip, iface))
         await asyncio.sleep(gap)
     return out
 
 
+def get_gateway_ping(iface_name: str, count: int = 10) -> Optional[Dict[str, Any]]:
+    """ICMP ping to the default gateway on the chosen interface (local-network quality)."""
+    if not shutil.which("ping") or not shutil.which("ip"):
+        return None
+    try:
+        route = subprocess.run(["ip", "-4", "route", "show", "default", "dev", iface_name],
+                               capture_output=True, text=True, timeout=3).stdout
+        m = re.search(r"default via (\S+)", route)
+        if not m:
+            return None
+        gw = m.group(1)
+        out = subprocess.run(["ping", "-c", str(count), "-i", "0.2", "-W", "1", "-I", iface_name, gw],
+                             capture_output=True, text=True, timeout=count * 1.5 + 6).stdout
+        loss = re.search(r"([\d.]+)% packet loss", out)
+        rtt = re.search(r"=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)\s*ms", out)
+        if not loss:
+            return None
+        res: Dict[str, Any] = {"gateway": gw, "loss_pct": float(loss.group(1)), "min_ms": None,
+                               "avg_ms": None, "max_ms": None, "jitter_ms": None}
+        if rtt:
+            res.update(min_ms=float(rtt.group(1)), avg_ms=float(rtt.group(2)),
+                       max_ms=float(rtt.group(3)), jitter_ms=float(rtt.group(4)))
+        return res
+    except Exception:
+        logger.debug("Gateway ping failed", exc_info=True)
+        return None
+
+
 async def _run_load(
-    kind: str, seconds: float, streams: int, ping_client: httpx.AsyncClient, use_alt: bool,
+    kind: str, seconds: float, streams: int, target_ip: Optional[str], use_alt: bool,
     iface: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     counter = {"bytes": 0}
@@ -348,7 +401,9 @@ async def _run_load(
 
     async def pinger() -> None:
         while time.perf_counter() < stop_at:
-            loaded_pings.append(await _probe(ping_client, f"{CF_BASE}/__down?bytes=0"))
+            if not target_ip:
+                return
+            loaded_pings.append(await _tcp_rtt(target_ip, iface))
             await asyncio.sleep(0.3)
 
     async def sampler() -> None:
@@ -376,19 +431,27 @@ async def _run_load(
 async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
     try:
         _set("latency", 2, f"Measuring latency and jitter on {iface['name']}…" if iface else "Measuring latency and jitter…")
-        timeout = httpx.Timeout(8.0)
-        async with _make_client(iface, timeout=timeout) as ping_client:
-            idle_samples = await _ping_series(ping_client, IDLE_PROBES, 0.1)
-            idle = latency_stats(idle_samples)
-            use_alt = idle["median_ms"] is None  # Cloudflare unreachable
-            if use_alt:
-                logger.warning("Cloudflare speed endpoint unreachable; using alternate download host")
-            _set("download", 20, "Measuring download speed…")
-            down_res = await _run_load("down", LOAD_SECONDS_DOWN, 4, ping_client, use_alt, iface)
-            up_res = None
-            if not use_alt:
-                _set("upload", 65, "Measuring upload speed…")
-                up_res = await _run_load("up", LOAD_SECONDS_UP, 3, ping_client, False, iface)
+        try:
+            target_ip: Optional[str] = await asyncio.to_thread(socket.gethostbyname, "speed.cloudflare.com")
+        except OSError:
+            target_ip = None
+        idle_samples = await _tcp_series(target_ip, iface, IDLE_PROBES, 0.1) if target_ip else [None] * IDLE_PROBES
+        idle = latency_stats(idle_samples)
+        use_alt = idle["median_ms"] is None  # Cloudflare unreachable
+        if use_alt:
+            logger.warning("Cloudflare speed endpoint unreachable; using alternate download host")
+
+        local = None
+        if iface:
+            _set("local", 12, "Pinging local router…")
+            local = await asyncio.to_thread(get_gateway_ping, iface["name"])
+
+        _set("download", 20, "Measuring download speed…")
+        down_res = await _run_load("down", LOAD_SECONDS_DOWN, 4, target_ip, use_alt, iface)
+        up_res = None
+        if not use_alt:
+            _set("upload", 65, "Measuring upload speed…")
+            up_res = await _run_load("up", LOAD_SECONDS_UP, 3, target_ip, False, iface)
 
         if down_res["throughput"]["median_mbps"] <= 0 and idle["median_ms"] is None:
             raise RuntimeError("could not reach any speed-test server. Check the internet connection/DNS.")
@@ -398,7 +461,8 @@ async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
         if iface is None or iface["type"] == "wifi":
             wifi = await asyncio.to_thread(get_wifi_link_info, iface["name"] if iface else None)
         loaded = down_res["loaded"]
-        verdict = build_verdict(idle, down_res["throughput"], up_res["throughput"] if up_res else None, loaded, wifi)
+        verdict = build_verdict(idle, down_res["throughput"], up_res["throughput"] if up_res else None, loaded, wifi,
+                                local, iface["type"] if iface else None)
         _state["result"] = {
             "server": "alternate download host" if use_alt else "Cloudflare (speed.cloudflare.com)",
             "interface": iface,
@@ -406,6 +470,7 @@ async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
             "download": down_res["throughput"],
             "upload": up_res["throughput"] if up_res else None,
             "latency_under_load": loaded,
+            "local": local,
             "wifi": wifi,
             "verdict": verdict,
             "timestamp": time.time(),

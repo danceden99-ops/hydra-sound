@@ -1033,11 +1033,12 @@ function renderSpeedResult(r) {
     ["Interface tested", r.interface ? `${speedEsc(r.interface.name)} (${r.interface.type === "ethernet" ? "Ethernet" : "Wi-Fi"})` : "default route"],
     ["Download (median / sustained)", `${f(r.download.median_mbps, "Mbps")} / ${f(r.download.p10_mbps, "Mbps")}`],
     ["Upload (median)", r.upload ? f(r.upload.median_mbps, "Mbps") : "—"],
-    ["Latency (min / median / p95)", `${f(r.latency.min_ms, "ms")} / ${f(r.latency.median_ms, "ms")} / ${f(r.latency.p95_ms, "ms")}`],
-    ["Jitter", f(r.latency.jitter_ms, "ms")],
+    ["Internet latency (min / median / p95)", `${f(r.latency.min_ms, "ms")} / ${f(r.latency.median_ms, "ms")} / ${f(r.latency.p95_ms, "ms")}`],
+    ["Internet jitter", f(r.latency.jitter_ms, "ms")],
     ["Packet loss", `${r.latency.loss_pct}%`],
     ["Latency under load (median)", f(r.latency_under_load.median_ms, "ms")],
   ];
+  if (r.local && r.local.avg_ms !== null) rows.push(["Router " + speedEsc(r.local.gateway) + " (latency / jitter / loss)", `${f(r.local.avg_ms, "ms")} / ${f(r.local.jitter_ms, "ms")} / ${r.local.loss_pct}%`]);
   if (r.wifi) rows.push(["Wi-Fi", `${speedEsc(r.wifi.ssid)} ${f(r.wifi.signal_dbm, "dBm")} @ ${f(r.wifi.link_mbps, "Mbps")}`]);
   el.innerHTML =
     `<p><strong>${speedEsc(v.summary)}</strong></p>` +
