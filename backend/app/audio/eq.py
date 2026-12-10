@@ -467,6 +467,73 @@ def _write_float32_wav(path: Path, taps: "np.ndarray", sample_rate: int) -> None
     path.write_bytes(header + pcm_bytes)
 
 
+class ImpulseFormatError(ValueError):
+    """A FIR impulse file problem with a stable code and a user-facing fix."""
+
+    def __init__(self, code: str, message: str, fix: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.fix = fix
+
+
+def _parse_text_taps(raw: bytes) -> "np.ndarray":
+    """Parse a one-tap-per-line text impulse (rePhase / DecayCore / miniDSP style).
+
+    Raises ImpulseFormatError with a readable message instead of a bare float() error.
+    """
+    import numpy as np
+
+    text = raw.decode("utf-8", errors="replace")
+    rows: List[List[str]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        s = line.strip()
+        if not s or s.startswith("*") or s.startswith("#"):
+            continue
+        low = s.lower()
+        if re.match(r"filter\s+\d+\s*:", low) or "biquad" in low or re.search(r"\bb0\s*=", low):
+            raise ImpulseFormatError(
+                "not_fir_text",
+                f"Line {lineno} looks like EQ filter text (REW filters or miniDSP biquads), not FIR taps.",
+                "Use Path A for REW EQ filter text. For FIR import, choose the FIR .wav file from "
+                "the DecayCore / rePhase export, or its FIR .txt (one coefficient per line), "
+                "not the PEQ / biquad text.",
+            )
+        toks = [t for t in re.split(r"[\s,;]+", s) if t]
+        rows.append(toks)
+
+    if not rows:
+        raise ImpulseFormatError(
+            "empty_text", "The text file contains no numbers.",
+            "Export the FIR as text again; it should hold one filter coefficient per line.",
+        )
+
+    widths = {len(r) for r in rows}
+    if len(rows) > 1 and widths != {1}:
+        raise ImpulseFormatError(
+            "multi_column_text",
+            f"The text file has {min(widths)}"
+            + (f"-{max(widths)}" if len(widths) > 1 else "")
+            + " values per line. A FIR impulse needs exactly one tap per line.",
+            "This looks like a measurement (frequency / SPL / phase columns) or a table. "
+            "Use Path B for REW measurements, or re-export the FIR impulse as a single-column "
+            "text file or, better, as a mono WAV.",
+        )
+
+    vals: List[float] = []
+    for r in rows:
+        for tok in r:
+            try:
+                vals.append(float(tok))
+            except ValueError:
+                raise ImpulseFormatError(
+                    "bad_text_token",
+                    f"Could not read '{tok[:24]}' as a number.",
+                    "The file must contain only numbers (one per line); comment lines may start "
+                    "with * or #. Check that you picked the FIR export and not a report or log.",
+                ) from None
+    return np.asarray(vals, dtype=np.float64)
+
+
 def import_rephase_impulse(
     raw: bytes,
     filename: str,
@@ -476,7 +543,7 @@ def import_rephase_impulse(
     channel_idx: int = 0,
     impulses_dir: Optional[Path] = None,
 ) -> Tuple[Path, int, int, float]:
-    """Validate and save a rePhase FIR impulse (.wav/.txt/.bin) as mono 32-bit float WAV.
+    """Validate and save a rePhase / DecayCore FIR impulse (.wav/.txt/.bin) as mono 32-bit float WAV.
 
     Returns (saved_path, sample_rate, tap_count, peak_gain_db).
     """
@@ -492,16 +559,7 @@ def import_rephase_impulse(
         taps, detected_rate = _parse_wav_bytes(raw, channel_idx=channel_idx)
         sr = detected_rate
     elif ext == ".txt":
-        text = raw.decode("utf-8", errors="replace")
-        vals: List[float] = []
-        for line in text.splitlines():
-            s = line.strip()
-            if not s or s.startswith("*") or s.startswith("#"):
-                continue
-            for tok in re.split(r"[\s,;]+", s):
-                if tok:
-                    vals.append(float(tok))
-        taps = np.asarray(vals, dtype=np.float64)
+        taps = _parse_text_taps(raw)
         sr = sample_rate
     elif ext == ".bin":
         if len(raw) % 4 != 0:
@@ -527,3 +585,294 @@ def import_rephase_impulse(
     out_path = out_dir / f"{preset_id}_{safe_side}.wav"
     _write_float32_wav(out_path, taps, sr)
     return out_path, sr, int(len(taps)), peak_gain_db
+
+
+# ---------------------------------------------------------------------------
+# FIR impulse compatibility analysis (rePhase / DecayCore / other FIR tools)
+# ---------------------------------------------------------------------------
+
+IMPULSE_MAX_TAPS = 65536
+IMPULSE_COMMON_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
+_LEVEL_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
+def _wav_info(raw: bytes) -> Optional[dict]:
+    """Lenient WAV header walk used for diagnostics. Returns None if not RIFF/WAVE."""
+    if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        return None
+    info: dict = {
+        "has_fmt": False, "fmt_tag": None, "channels": None, "rate": None,
+        "bits": None, "data_len": None, "truncated": False,
+    }
+    pos = 12
+    while pos + 8 <= len(raw):
+        cid = raw[pos : pos + 4]
+        size = struct.unpack_from("<I", raw, pos + 4)[0]
+        body = pos + 8
+        if cid == b"fmt " and size >= 16 and body + 16 <= len(raw):
+            tag, ch, rate, _, _, bits = struct.unpack_from("<HHIIHH", raw, body)
+            if tag == 0xFFFE and size >= 26 and body + 26 <= len(raw):
+                tag = struct.unpack_from("<H", raw, body + 24)[0]
+            info.update(has_fmt=True, fmt_tag=tag, channels=ch, rate=rate, bits=bits)
+        elif cid == b"data":
+            avail = len(raw) - body
+            info["data_len"] = min(size, avail)
+            info["truncated"] = size > avail and size != 0xFFFFFFFF
+            break
+        pos = body + size + (size & 1)
+    return info
+
+
+def _peak_gain_db(taps: "np.ndarray") -> float:
+    import numpy as np
+
+    n_fft = max(4096, 1 << (len(taps) - 1).bit_length())
+    mag = np.abs(np.fft.rfft(taps, n=n_fft))
+    peak_mag = float(np.max(mag)) if len(mag) else 1.0
+    return round(max(0.0, 20.0 * math.log10(max(peak_mag, 1e-9))), 2)
+
+
+def _latency_ms(taps: "np.ndarray", sample_rate: int) -> float:
+    import numpy as np
+
+    return float(int(np.argmax(np.abs(taps))) / max(sample_rate, 1) * 1000.0)
+
+
+def analyze_impulse_import(
+    raw: bytes,
+    filename: str,
+    sample_rate: int = 44100,
+    channel_idx: int = 0,
+    *,
+    stereo_request: bool = False,
+    other_side: Optional[Tuple[Path, Optional[int]]] = None,
+    output_rate: Optional[int] = None,
+) -> dict:
+    """Check a rePhase / DecayCore FIR impulse file for Hydra Sound compatibility.
+
+    Nothing is written. Returns::
+
+        {"ok": bool,                      # False if any issue has level "error"
+         "issues": [{"level", "code", "title", "detail", "fix"}, ...],
+         "summary": {...facts about the file...}}
+
+    stereo_request  - the user is importing this one file as both channels.
+    other_side      - (path, sample_rate) of an already-imported opposite side of the
+                      same preset, to check rate and timing consistency.
+    output_rate     - sample rate the user configured for resampling (Audio tab), if any.
+    """
+    import numpy as np
+
+    issues: List[dict] = []
+    summary: dict = {"filename": filename}
+
+    def add(level: str, code: str, title: str, detail: str, fix: str = "") -> None:
+        issues.append({"level": level, "code": code, "title": title, "detail": detail, "fix": fix})
+
+    def finish() -> dict:
+        issues.sort(key=lambda i: _LEVEL_ORDER[i["level"]])
+        return {"ok": not any(i["level"] == "error" for i in issues), "issues": issues, "summary": summary}
+
+    ext = Path(filename).suffix.lower()
+    taps = None
+    sr = int(sample_rate)
+    file_channels = 1
+    is_pcm = False
+
+    try:
+        if ext == ".wav":
+            info = _wav_info(raw)
+            if info is None:
+                raise ImpulseFormatError(
+                    "invalid_wav", "This is not a valid WAV file (no RIFF/WAVE header).",
+                    "Export the FIR as a WAV impulse response. If the file came from a download, "
+                    "re-download it; it may be incomplete or an HTML error page.",
+                )
+            if not info["has_fmt"] or not info["data_len"]:
+                raise ImpulseFormatError(
+                    "invalid_wav", "The WAV file has no format header or no audio data.",
+                    "Re-export the FIR as a standard WAV file.",
+                )
+            tag, bits = info["fmt_tag"], info["bits"]
+            file_channels = int(info["channels"] or 1)
+            sr = int(info["rate"])
+            is_pcm = tag == 1
+            kind = {3: "float", 1: "PCM"}.get(tag, f"format tag {tag}")
+            summary["format"] = f"WAV {bits}-bit {kind}, {file_channels} ch, {sr} Hz"
+            if not ((tag == 3 and bits in (32, 64)) or (tag == 1 and bits in (16, 24, 32))):
+                raise ImpulseFormatError(
+                    "unsupported_wav_format",
+                    f"WAV encoding not supported: {bits}-bit {kind}.",
+                    "Re-export as mono WAV, 32-bit float (best) or 24-bit PCM. "
+                    "8-bit, compressed (ADPCM/MP3) and 64-bit integer WAVs cannot be used.",
+                )
+            if info["truncated"]:
+                add("warning", "wav_truncated", "WAV file looks cut short",
+                    "The data section is shorter than its header declares, so the filter may be incomplete.",
+                    "Re-copy or re-export the file and import it again.")
+            frame_bytes = file_channels * (bits // 8)
+            if frame_bytes and info["data_len"] % frame_bytes:
+                add("warning", "wav_partial_frame", "WAV data ends mid-sample",
+                    "The audio data length is not a whole number of samples.",
+                    "Re-export the file; the last tap may be damaged.")
+            taps, sr = _parse_wav_bytes(raw, channel_idx=channel_idx)
+        elif ext == ".txt":
+            taps = _parse_text_taps(raw)
+            summary["format"] = f"Text, 1 tap per line (rate assumed {sr} Hz)"
+        elif ext == ".bin":
+            if len(raw) % 4 != 0:
+                raise ImpulseFormatError(
+                    "bad_bin_length", "Raw .bin size is not a multiple of 4 bytes.",
+                    ".bin files must be raw 32-bit little-endian float taps. Export the FIR as WAV instead.",
+                )
+            taps = np.frombuffer(raw, dtype="<f4").astype(np.float64)
+            summary["format"] = f"Raw float32 .bin (rate assumed {sr} Hz)"
+        else:
+            raise ImpulseFormatError(
+                "unsupported_extension", f"Unsupported file type '{ext or filename}'.",
+                "Use a .wav (preferred), .txt or .bin FIR impulse from rePhase or DecayCore.",
+            )
+    except ImpulseFormatError as exc:
+        add("error", exc.code, "File cannot be read", str(exc), exc.fix)
+        return finish()
+    except ValueError as exc:
+        add("error", "unreadable", "File cannot be read", str(exc),
+            "Re-export the FIR as mono WAV, 32-bit float.")
+        return finish()
+
+    n = int(len(taps))
+    summary.update(taps=n, sample_rate=sr, channels=file_channels,
+                   duration_ms=round(n / max(sr, 1) * 1000.0, 1))
+
+    # --- Basic sanity ------------------------------------------------------
+    if n == 0:
+        add("error", "empty", "No taps found", "The file contains no samples.",
+            "Re-export the filter; make sure the export finished.")
+        return finish()
+    if not np.all(np.isfinite(taps)):
+        add("error", "non_finite", "Impulse contains NaN or infinite values",
+            "The file is corrupt or not a FIR impulse (a raw .bin of the wrong type does this).",
+            "Re-export as mono WAV, 32-bit float. For .bin use raw little-endian float32 only.")
+        return finish()
+    peak_abs = float(np.max(np.abs(taps)))
+    if peak_abs < 1e-9:
+        add("error", "silent", "Impulse is all zeros", "Convolving with it would mute the channel.",
+            "Check that you exported the correction filter, not an empty or failed result.")
+        return finish()
+
+    # --- Tap count ---------------------------------------------------------
+    if n > IMPULSE_MAX_TAPS:
+        fits = [r for r in IMPULSE_COMMON_RATES if n * r / sr <= IMPULSE_MAX_TAPS and r < sr]
+        alt = (f" The same {summary['duration_ms']:.0f} ms filter fits at {max(fits)/1000:g} kHz."
+               if fits else "")
+        add("error", "too_many_taps", f"Too many taps: {n:,} (limit {IMPULSE_MAX_TAPS:,})",
+            f"{n:,} taps at {sr} Hz is {summary['duration_ms']:.0f} ms. Hydra Sound accepts up to "
+            f"{IMPULSE_MAX_TAPS:,} taps ({IMPULSE_MAX_TAPS / sr * 1000:.0f} ms at {sr} Hz).{alt}",
+            f"Re-export with at most {IMPULSE_MAX_TAPS:,} taps at {sr} Hz (DecayCore: Basic tab > Taps, "
+            f"and check multi-rate export, which can scale taps up at higher rates; rePhase: reduce "
+            f"the filter length), or export at a lower sample rate.")
+    elif n < 2048:
+        add("warning", "few_taps", f"Only {n:,} taps",
+            f"With {n:,} taps at {sr} Hz the filter resolution is about {sr / n:.0f} Hz, "
+            f"too coarse to correct bass-room modes.",
+            "Fine for a crossover or phase trim. For room correction use 8,192+ taps at 48 kHz "
+            "(more at higher rates).")
+
+    # --- Channels ----------------------------------------------------------
+    if stereo_request and file_channels == 1:
+        add("warning", "mono_for_stereo", "Mono file imported as Stereo",
+            "The file has one channel, so the same filter will be used for left and right.",
+            "Room correction is normally different per speaker. Import the left file with "
+            "Channel = Left and the right file with Channel = Right (same preset name).")
+    elif stereo_request and file_channels >= 2:
+        ch1, _ = _parse_wav_bytes(raw, channel_idx=1)
+        if len(ch1) == n and np.allclose(ch1, taps, atol=1e-9):
+            add("info", "identical_channels", "Left and right channels are identical",
+                "Both channels of this stereo file hold the same filter.",
+                "Expected only if you corrected both speakers with one measurement.")
+        elif len(ch1) and abs(_latency_ms(ch1, sr) - _latency_ms(taps, sr)) > 0.05:
+            add("warning", "lr_timing_mismatch", "Left and right filters have different latency",
+                f"Main impulse peaks differ by {abs(_latency_ms(ch1, sr) - _latency_ms(taps, sr)):.2f} ms, "
+                "which shifts the stereo image.",
+                "Export both channels with the same filter type, taps and sample rate.")
+    if file_channels > 2:
+        add("warning", "multichannel", f"File has {file_channels} channels",
+            "Only the first one or two channels are used; the rest are ignored.",
+            "Export each speaker's filter as its own mono WAV.")
+    elif file_channels == 2 and not stereo_request:
+        add("info", "stereo_file_single_side", "Stereo file imported as a single channel",
+            f"Only channel {min(max(channel_idx, 0), 1) + 1} of the file is used.",
+            "To use both channels, set Channel = Stereo.")
+
+    # --- Sample rate -------------------------------------------------------
+    if ext in (".txt", ".bin"):
+        add("info", "rate_from_dropdown", f"Sample rate assumed: {sr} Hz",
+            "Text and raw files carry no sample rate, so the Rate menu is trusted.",
+            "Pick the rate the filter was generated for (DecayCore: Basic tab > Sample rate). "
+            "A wrong rate shifts every correction frequency. A WAV avoids this.")
+    if sr not in IMPULSE_COMMON_RATES:
+        add("warning", "unusual_rate", f"Unusual sample rate: {sr} Hz",
+            "Hydra Sound would run the whole audio chain at this rate, and most DACs will not accept it.",
+            "Re-export at 44.1, 48, 88.2, 96, 176.4 or 192 kHz.")
+    if sr > 96000:
+        add("info", "high_rate_dac", f"Playback will run at {sr} Hz",
+            "The FIR sample rate sets the DSP and output rate. Check that your DAC supports it.",
+            "Audio tab > Show Device Capabilities. If unsupported, export the FIR at 48 or 96 kHz.")
+    if output_rate and output_rate != sr:
+        add("info", "overrides_resample", "FIR rate overrides the resampling setting",
+            f"Audio tab resampling is set to {output_rate} Hz, but the output will run at {sr} Hz "
+            "while this FIR is active.",
+            f"To keep {output_rate} Hz output, export the FIR at {output_rate} Hz.")
+
+    # --- Opposite channel consistency -------------------------------------
+    latency = _latency_ms(taps, sr)
+    summary["latency_ms"] = round(latency, 2)
+    if other_side is not None:
+        other_path, other_rate = other_side
+        if other_rate and other_rate != sr:
+            add("error", "lr_rate_mismatch", "Left and right filters use different sample rates",
+                f"This file is {sr} Hz but the other channel in this preset is {other_rate} Hz. "
+                "Hydra Sound runs a single sample rate, so one side would be wrong.",
+                f"Re-export both channels at the same rate and import them again, or import the "
+                f"matching {other_rate} Hz file for this side.")
+        else:
+            try:
+                other_taps, _ = _parse_wav_bytes(Path(other_path).read_bytes())
+                diff = abs(_latency_ms(other_taps, sr) - latency)
+                if diff > 0.05:
+                    add("warning", "lr_timing_mismatch", "Left and right filters have different latency",
+                        f"Main impulse peaks differ by {diff:.2f} ms ({len(taps):,} vs "
+                        f"{len(other_taps):,} taps), which shifts the stereo image.",
+                        "Export both channels with the same filter type, taps and sample rate.")
+            except (OSError, ValueError):
+                pass
+
+    # --- Latency / truncation / level -------------------------------------
+    if latency > 100.0:
+        add("warning", "high_latency", f"Filter delays audio by about {latency:.0f} ms",
+            "The main peak sits late in the file (typical of linear-phase filters). Audio is delayed by "
+            "that much, so video or live monitoring will be out of sync.",
+            "Fine for music-only listening. Otherwise regenerate with Minimum or Mixed phase, or fewer taps.")
+    if n >= 64:
+        tail = taps[int(n * 0.95):]
+        energy = float(np.sum(taps * taps))
+        if energy > 0 and float(np.sum(tail * tail)) / energy > 1e-3:
+            add("warning", "truncated_tail", "Filter seems cut off at the end",
+                "The last 5% of taps still carries significant energy, so the filter was probably "
+                "truncated and can add ringing or a response error.",
+                "Re-export with more taps or a window/taper enabled (DecayCore: increase Taps).")
+    peak_db = _peak_gain_db(taps)
+    summary["peak_gain_db"] = peak_db
+    if is_pcm and peak_abs >= 0.999:
+        add("warning", "pcm_clipping", "Samples reach full scale in an integer WAV",
+            "A tap at full scale suggests the export clipped or was normalised to maximum.",
+            "Re-export as 32-bit float WAV (no clipping), or lower the export gain.")
+    if peak_db > 12.0:
+        add("warning", "large_boost", f"Filter boosts up to +{peak_db:.1f} dB",
+            f"Hydra Sound lowers the digital level by {peak_db:.1f} dB to avoid clipping, "
+            "so playback will be much quieter.",
+            "Regenerate with a lower maximum boost or a lower target level.")
+    elif peak_db > 0.0:
+        add("info", "headroom", f"Headroom of {peak_db:.1f} dB will be applied",
+            "The filter boosts some frequencies; Hydra Sound lowers the level by that amount automatically.")
+    return finish()

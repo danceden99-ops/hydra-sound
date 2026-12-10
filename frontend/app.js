@@ -1492,7 +1492,7 @@ function renderSelectedEQPreset() {
   if (!tbody) return;
   tbody.innerHTML = "";
   if (!preset) {
-    $("eq-preset-meta").textContent = "No presets yet — click New or import a REW / rePhase file below.";
+    $("eq-preset-meta").textContent = "No presets yet — click New or import a REW, rePhase or DecayCore file below.";
     $("eq-delay-left").value = 0;
     $("eq-delay-right").value = 0;
     drawEQChart([]);
@@ -1766,18 +1766,99 @@ $("btn-eq-import-meas")?.addEventListener("click", async () => {
   else showToast(res.detail || "Measurement import failed");
 });
 
-$("btn-eq-import-fir")?.addEventListener("click", async () => {
+function renderFirReport(report) {
+  const box = $("eq-imp-fir-report");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!report) { box.hidden = true; return; }
+  const s = report.summary || {};
+  const bits = [];
+  if (s.format) bits.push(s.format);
+  if (s.taps) bits.push(`${s.taps.toLocaleString()} taps`);
+  if (s.duration_ms !== undefined) bits.push(`${s.duration_ms} ms`);
+  if (s.latency_ms !== undefined) bits.push(`peak at ${s.latency_ms} ms`);
+  if (s.peak_gain_db !== undefined) bits.push(`max boost +${s.peak_gain_db} dB`);
+  if (bits.length) {
+    const sum = document.createElement("div");
+    sum.className = "fir-summary";
+    sum.textContent = bits.join(" · ");
+    box.appendChild(sum);
+  }
+  const issues = report.issues || [];
+  if (!issues.length) {
+    const ok = document.createElement("div");
+    ok.className = "fir-ok";
+    ok.textContent = "No compatibility problems found.";
+    box.appendChild(ok);
+  }
+  issues.forEach((i) => {
+    const d = document.createElement("div");
+    d.className = `fir-issue fir-${i.level}`;
+    const t = document.createElement("strong");
+    t.textContent = (i.level === "error" ? "Problem: " : i.level === "warning" ? "Check: " : "Note: ") + i.title;
+    d.appendChild(t);
+    const body = document.createElement("span");
+    body.textContent = i.detail;
+    d.appendChild(body);
+    if (i.fix) {
+      const fix = document.createElement("span");
+      fix.className = "fir-fix";
+      fix.textContent = "How to fix: " + i.fix;
+      d.appendChild(fix);
+    }
+    box.appendChild(d);
+  });
+  box.hidden = false;
+}
+
+async function buildFirPayload() {
   const f = await readFileAsBase64($("eq-imp-fir-file"));
-  if (!f) { showToast("Select a rePhase .wav, .txt, or .bin file"); return; }
-  const res = await api("/api/eq/import/impulse", "POST", {
-    preset_name: $("eq-imp-fir-name").value.trim() || "rePhase FIR",
+  if (!f) return null;
+  return {
+    preset_name: $("eq-imp-fir-name").value.trim() || "Room FIR",
     side: $("eq-imp-fir-side").value,
     filename: f.name,
     content_b64: f.b64,
     sample_rate: Number($("eq-imp-fir-rate").value) || 44100,
-  });
-  if (res.ok) { loadEQState(res.eq); showToast("Imported rePhase FIR impulse"); }
-  else showToast(res.detail || "FIR import failed");
+  };
+}
+
+async function checkFirFile(silent = false) {
+  const body = await buildFirPayload();
+  if (!body) {
+    renderFirReport(null);
+    if (!silent) showToast("Select a rePhase or DecayCore .wav, .txt, or .bin file");
+    return null;
+  }
+  const res = await api("/api/eq/import/impulse/check", "POST", body);
+  if (res.ok) { renderFirReport(res.report); return res.report; }
+  showToast(typeof res.detail === "string" ? res.detail : "FIR check failed");
+  return null;
+}
+
+["eq-imp-fir-file", "eq-imp-fir-side", "eq-imp-fir-rate", "eq-imp-fir-name"].forEach((id) => {
+  $(id)?.addEventListener("change", () => { checkFirFile(true); });
+});
+$("btn-eq-check-fir")?.addEventListener("click", () => checkFirFile(false));
+
+$("btn-eq-import-fir")?.addEventListener("click", async () => {
+  const body = await buildFirPayload();
+  if (!body) { showToast("Select a rePhase or DecayCore .wav, .txt, or .bin file"); return; }
+  const res = await api("/api/eq/import/impulse", "POST", body);
+  if (res.ok) {
+    loadEQState(res.eq);
+    renderFirReport(res.impulse_report);
+    const warns = (res.impulse_report?.issues || []).filter((i) => i.level === "warning").length;
+    showToast(warns ? `Imported FIR impulse with ${warns} warning(s) — see details` : "Imported FIR impulse");
+    return;
+  }
+  const d = res.detail;
+  if (d && typeof d === "object") {
+    renderFirReport(d.report);
+    showToast("FIR import blocked — see the problem listed below the file picker");
+  } else {
+    showToast(d || "FIR import failed");
+  }
 });
 
 loadInitialConfig().then(connectWebSocket);

@@ -204,6 +204,20 @@ input, select {
   font-family: monospace; font-size: 0.78rem;
 }
 
+.fir-report { display: flex; flex-direction: column; gap: 6px; }
+.fir-report[hidden] { display: none; }
+.fir-summary { font-size: 0.78rem; color: var(--muted); overflow-wrap: anywhere; }
+.fir-issue {
+  padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
+  border-left-width: 4px; font-size: 0.8rem; overflow-wrap: anywhere;
+}
+.fir-issue strong { display: block; }
+.fir-issue .fir-fix { display: block; margin-top: 2px; color: var(--muted); }
+.fir-issue.fir-error { border-left-color: var(--danger); background: rgba(248, 81, 73, 0.10); }
+.fir-issue.fir-warning { border-left-color: #d29922; background: rgba(210, 153, 34, 0.10); }
+.fir-issue.fir-info { border-left-color: var(--accent); }
+.fir-ok { border-left: 4px solid var(--success); padding: 6px 8px; font-size: 0.8rem; }
+
 .eq-chart {
   width: 100%; height: auto; background: var(--bg);
   border: 1px solid var(--border); border-radius: 8px;

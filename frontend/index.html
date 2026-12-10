@@ -216,9 +216,9 @@
         </div>
       </div>
 
-      <!-- Section 2: Import REW & rePhase Files -->
+      <!-- Section 2: Import REW, rePhase & DecayCore Files -->
       <div class="service-item" style="margin-top: 12px;">
-        <strong>2. Import REW &amp; rePhase Files</strong>
+        <strong>2. Import REW, rePhase &amp; DecayCore Files</strong>
         <div class="eq-import-grid">
           <div class="eq-import-box">
             <strong>Path A — REW EQ Filters (YAML / .txt)</strong>
@@ -259,8 +259,9 @@
           </div>
 
           <div class="eq-import-box">
-            <strong>Path C — rePhase FIR Impulse (.wav / .txt / .bin)</strong>
-            <label>Preset Name <input type="text" id="eq-imp-fir-name" value="rePhase FIR" /></label>
+            <strong>Path C — FIR Impulse from rePhase or DecayCore (.wav / .txt / .bin)</strong>
+            <p class="hint">Mono WAV, 32-bit float, up to 65,536 taps is best. Import Left and Right with the same preset name to build one preset.</p>
+            <label>Preset Name <input type="text" id="eq-imp-fir-name" value="Room FIR" /></label>
             <div class="form-grid" style="grid-template-columns: 1fr 1fr; gap: 8px;">
               <label>Channel
                 <select id="eq-imp-fir-side">
@@ -280,7 +281,11 @@
               </label>
             </div>
             <input type="file" id="eq-imp-fir-file" accept=".wav,.txt,.bin" />
-            <button class="btn btn-sm btn-outline" id="btn-eq-import-fir">Import FIR Impulse</button>
+            <div id="eq-imp-fir-report" class="fir-report" hidden></div>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-outline" id="btn-eq-check-fir">Check Compatibility</button>
+              <button class="btn btn-sm btn-outline" id="btn-eq-import-fir">Import FIR Impulse</button>
+            </div>
           </div>
         </div>
       </div>

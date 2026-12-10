@@ -29,6 +29,7 @@ from app.audio.alsa import (
     select_best_pcm_format,
 )
 from app.audio.eq import (
+    analyze_impulse_import,
     auto_eq_from_measurement,
     compute_max_boost_db,
     evaluate_bands_db,
@@ -995,7 +996,7 @@ class EQMeasurementImportRequest(BaseModel):
 
 class EQImpulseImportRequest(BaseModel):
     preset_id: Optional[str] = None
-    preset_name: str = "rePhase FIR"
+    preset_name: str = "FIR Impulse"
     side: str = "stereo"  # stereo | left | right
     filename: str
     content_b64: str
@@ -1177,6 +1178,72 @@ async def import_eq_measurement(payload: EQMeasurementImportRequest, request: Re
     return {"ok": True, "imported_count": len(bands), "preset": preset.model_dump(), "eq": cfg.eq.model_dump()}
 
 
+def _find_fir_preset(cfg: HydraConfig, payload: EQImpulseImportRequest) -> Optional[EQPreset]:
+    """Locate the preset a FIR import belongs to: by id, else by identical FIR preset name.
+
+    Matching by name lets the user import the Left file and then the Right file into
+    one preset instead of creating two one-sided presets.
+    """
+    if payload.preset_id:
+        return next((p for p in cfg.eq.presets if p.id == payload.preset_id), None)
+    name = payload.preset_name.strip().lower()
+    if not name:
+        return None
+    return next(
+        (p for p in cfg.eq.presets if p.source_type == "rephase_fir" and p.name.strip().lower() == name),
+        None,
+    )
+
+
+def _analyze_fir_payload(payload: EQImpulseImportRequest, raw: bytes, cfg: HydraConfig,
+                         preset: Optional[EQPreset]) -> dict:
+    """Run the FIR compatibility checks for every channel this import would touch."""
+    from pathlib import Path
+
+    output_rate = cfg.audio.resample_rate if cfg.audio.resample_enabled else None
+    if payload.side == "stereo":
+        runs = [dict(channel_idx=0, stereo_request=True), dict(channel_idx=1, stereo_request=True)]
+    else:
+        # A stereo file imported as "right" uses its right channel; mono files fall back to channel 0.
+        idx = 1 if payload.side == "right" else 0
+        other_side = None
+        if preset is not None:
+            other_path = preset.right_impulse_path if payload.side == "left" else preset.left_impulse_path
+            if other_path and Path(other_path).exists():
+                other_side = (Path(other_path), preset.impulse_sample_rate)
+        runs = [dict(channel_idx=idx, other_side=other_side)]
+
+    merged: dict = {"ok": True, "issues": [], "summary": {}}
+    seen: set = set()
+    for run in runs:
+        rep = analyze_impulse_import(
+            raw, payload.filename, sample_rate=payload.sample_rate, output_rate=output_rate, **run
+        )
+        merged["summary"] = merged["summary"] or rep["summary"]
+        for issue in rep["issues"]:
+            key = (issue["code"], issue["detail"])
+            if key not in seen:
+                seen.add(key)
+                merged["issues"].append(issue)
+        merged["ok"] = merged["ok"] and rep["ok"]
+    merged["issues"].sort(key=lambda i: {"error": 0, "warning": 1, "info": 2}[i["level"]])
+    return merged
+
+
+@router.post("/eq/import/impulse/check")
+async def check_eq_impulse(payload: EQImpulseImportRequest, request: Request) -> dict:
+    """Dry run: report FIR file compatibility problems without importing anything."""
+    import base64
+
+    try:
+        raw = base64.b64decode(payload.content_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 impulse payload") from exc
+    cfg: HydraConfig = request.app.state.config_store.get()
+    report = _analyze_fir_payload(payload, raw, cfg, _find_fir_preset(cfg, payload))
+    return {"ok": True, "report": report}
+
+
 @router.post("/eq/import/impulse")
 async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -> dict:
     import base64
@@ -1190,11 +1257,23 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
         was_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
-        preset = next((p for p in cfg.eq.presets if p.id == payload.preset_id), None) if payload.preset_id else None
+        preset = _find_fir_preset(cfg, payload)
+
+        report = _analyze_fir_payload(payload, raw, cfg, preset)
+        if not report["ok"]:
+            first = next(i for i in report["issues"] if i["level"] == "error")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": f"{first['title']}: {first['detail']} {first['fix']}".strip(),
+                    "report": report,
+                },
+            )
+
         if preset is None:
             preset = EQPreset(
                 id=_slugify_preset_id(payload.preset_name),
-                name=payload.preset_name.strip() or "rePhase FIR",
+                name=payload.preset_name.strip() or "FIR Impulse",
                 source_type="rephase_fir",
             )
             cfg.eq.presets.append(preset)
@@ -1224,7 +1303,7 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
                 preset.impulse_peak_gain_db = max(preset.impulse_peak_gain_db, peak_l)
             else:
                 rp, sr, taps, peak_r = import_rephase_impulse(
-                    raw, payload.filename, preset.id, "right", sample_rate=payload.sample_rate, channel_idx=0
+                    raw, payload.filename, preset.id, "right", sample_rate=payload.sample_rate, channel_idx=1
                 )
                 preset.right_impulse_path = str(rp)
                 preset.impulse_sample_rate = sr
@@ -1235,7 +1314,7 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
 
         cfg.eq.active_preset_id = preset.id
         await _apply_eq_change_locked(state, cfg, was_dsp)
-    return {"ok": True, "preset": preset.model_dump(), "eq": cfg.eq.model_dump()}
+    return {"ok": True, "preset": preset.model_dump(), "eq": cfg.eq.model_dump(), "impulse_report": report}
 
 
 @router.post("/eq/preview")
