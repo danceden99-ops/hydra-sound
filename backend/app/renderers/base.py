@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -14,6 +15,8 @@ from app.config import HydraConfig
 from app.system.diagnostics import XRUNS, is_xrun_line
 
 logger = logging.getLogger(__name__)
+
+_REPEAT_NOISE_RE = re.compile(r"\d+")
 
 
 @dataclass
@@ -33,6 +36,10 @@ class RendererAdapter(ABC):
 
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
+        self._repeat_key = ""
+        self._repeat_start = 0.0
+        self._repeat_count = 0
+        self._failure_times: list[float] = []
         self.connection_status: str = "stopped"  # stopped | advertising | connected | error
         self.connection_detail: str = "Not running"
         self._stopping: bool = False
@@ -118,7 +125,9 @@ class RendererAdapter(ABC):
                         XRUNS.record(self.meta.id)
                     else:
                         self._update_connection_state(clean)
-                    if self._should_log_line(clean):
+                    if self._is_output_failure(clean):
+                        self._note_output_failure(proc)
+                    if self._should_log_line(clean) and self._allow_repeat(clean):
                         logger.warning("[%s] %s", self.meta.id, clean)
         except Exception:
             pass
@@ -132,6 +141,58 @@ class RendererAdapter(ABC):
     def _should_log_line(self, line: str) -> bool:
         """Return False to suppress noisy INFO-level trace lines from renderer output."""
         return True
+
+    # ------------------------------------------------------------------
+    # Error-flood protection
+    # ------------------------------------------------------------------
+
+    # A renderer whose output device vanished can print the same error thousands of
+    # times a second. Log the first few, summarise the rest, and restart the renderer
+    # if the failures keep coming so it can reopen the device.
+    REPEAT_FREE = 3
+    REPEAT_WINDOW_S = 5.0
+    FAILURE_BURST = 20
+    FAILURE_WINDOW_S = 5.0
+
+    def _is_output_failure(self, line: str) -> bool:
+        """Return True for a line that means the renderer's audio output is broken."""
+        return False
+
+    def _allow_repeat(self, line: str) -> bool:
+        """Return False once the same message has been logged too often too fast."""
+        now = time.monotonic()
+        key = _REPEAT_NOISE_RE.sub("#", line)[:160]
+        if key != self._repeat_key or now - self._repeat_start > self.REPEAT_WINDOW_S:
+            self._flush_repeats()
+            self._repeat_key = key
+            self._repeat_start = now
+            self._repeat_count = 0
+        self._repeat_count += 1
+        return self._repeat_count <= self.REPEAT_FREE
+
+    def _flush_repeats(self) -> None:
+        extra = self._repeat_count - self.REPEAT_FREE
+        if extra > 0:
+            logger.warning(
+                "[%s] last message repeated %d more times (suppressed).", self.meta.id, extra
+            )
+        self._repeat_count = 0
+
+    def _note_output_failure(self, proc: subprocess.Popen) -> None:
+        now = time.monotonic()
+        self._failure_times = [t for t in self._failure_times if now - t <= self.FAILURE_WINDOW_S]
+        self._failure_times.append(now)
+        if len(self._failure_times) < self.FAILURE_BURST or self._proc is not proc:
+            return
+        self._failure_times.clear()
+        self._flush_repeats()
+        logger.error(
+            "[%s] audio output keeps failing; restarting the renderer to reopen it.", self.meta.id
+        )
+        try:
+            proc.terminate()
+        except Exception:
+            pass
 
     def extra_env(self, cfg: HydraConfig) -> dict[str, str]:
         """Extra environment variables for this renderer's process."""

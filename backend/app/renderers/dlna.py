@@ -154,6 +154,9 @@ class DLNARenderer(RendererAdapter):
     # Playback detection
     # ------------------------------------------------------------------
 
+    def _is_output_failure(self, line: str) -> bool:
+        return "device has been disconnected" in line.lower()
+
     def _should_log_line(self, line: str) -> bool:
         # --logfile=stdout makes gmediarender print every UPnP variable change at
         # INFO level; keep those out of the Hydra log. Errors and banners still show.
