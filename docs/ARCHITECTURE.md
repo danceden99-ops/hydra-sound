@@ -43,6 +43,8 @@ Only one streaming protocol may own the audio output at a time:
    - If the client resumes before timeout -> returns to **ACTIVE**.
    - If the client hits **Stop**, disconnects, or the pause timer expires -> the active renderer's playback is stopped cleanly and the lock returns to **IDLE**.
 
+> **DLNA note:** `gmediarender` has no event-hook option, so `DLNARenderer` runs it with `--logfile=stdout` and watches the `TransportState` lines (`PLAYING`, `PAUSED_PLAYBACK`, `STOPPED`) it prints. Each change is posted to `/api/internal/event` as `play` / `pause` / `stop`, with the codec taken from the stream URL's file extension. Sample rate and bit depth are not logged by gmediarender, so DLNA shows no incoming rate. DLNA cannot be blocked by the stream lock, because it starts playing before Hydra hears about it.
+
 ---
 
 ## 4. Volume Control & Bidirectional Client Sync
