@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Callable, Dict, List, Optional
+from collections.abc import Callable
 
 import psutil
 
@@ -22,21 +22,21 @@ TEMP_RED_C = 82.0  # Pi 5 firmware starts throttling around 85 °C
 SNAPSHOT_MIN_INTERVAL_S = 30.0
 
 
-def _issue(key: str, readout: str, level: str, message: str) -> Dict[str, str]:
+def _issue(key: str, readout: str, level: str, message: str) -> dict[str, str]:
     return {"key": key, "readout": readout, "level": level, "message": message}
 
 
 def evaluate_health(
-    audio_health: Dict[str, object],
-    system: Dict[str, object],
-    renderers: Optional[Dict[str, dict]] = None,
-    hardware_volume_error: Optional[str] = None,
-    now: Optional[float] = None,
+    audio_health: dict[str, object],
+    system: dict[str, object],
+    renderers: dict[str, dict] | None = None,
+    hardware_volume_error: str | None = None,
+    now: float | None = None,
     loopback_fallback: bool = False,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Grade every readout; overall level is the worst one."""
     now = time.time() if now is None else now
-    issues: List[Dict[str, str]] = []
+    issues: list[dict[str, str]] = []
 
     # XRUNs: red while recent, yellow for a while afterwards, then green again.
     x = audio_health.get("xruns") or {}
@@ -121,7 +121,7 @@ def evaluate_health(
     return {"level": level, "issues": issues}
 
 
-def _top_processes(limit: int = 8) -> List[str]:
+def _top_processes(limit: int = 8) -> list[str]:
     procs = []
     for p in psutil.process_iter(["pid", "name"]):
         try:
@@ -153,9 +153,9 @@ def _top_processes(limit: int = 8) -> List[str]:
     return [r[1] for r in rows[:limit]]
 
 
-def build_snapshot(context: Dict[str, object]) -> List[str]:
+def build_snapshot(context: dict[str, object]) -> list[str]:
     """Readable lines describing what was running when the event fired."""
-    lines: List[str] = []
+    lines: list[str] = []
     stream = context.get("stream") or {}
     lines.append(
         "stream: source={src} state={st} in={ib}bit/{ir}Hz {ifmt} out={ob}bit/{orr}Hz {ofmt}".format(
@@ -213,12 +213,12 @@ class HealthMonitor:
     def __init__(self, is_log_enabled: Callable[[], bool]) -> None:
         self._is_log_enabled = is_log_enabled
         self._prev_level = "green"
-        self._prev_issues: Dict[str, str] = {}
+        self._prev_issues: dict[str, str] = {}
         self._last_xrun_total = 0
         self._last_snapshot_at = 0.0
         self._event_seq = 0
 
-    def process(self, report: Dict[str, object], context: Dict[str, object]) -> Optional[int]:
+    def process(self, report: dict[str, object], context: dict[str, object]) -> int | None:
         """Compare with the previous tick; return the event number if one was logged.
 
         Runs in a worker thread (the snapshot samples CPU for 0.5 s).

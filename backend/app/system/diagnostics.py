@@ -10,7 +10,6 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +27,9 @@ class XrunCounter:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._counts: Dict[str, int] = {}
-        self._last_at: Optional[float] = None
-        self._last_source: Optional[str] = None
+        self._counts: dict[str, int] = {}
+        self._last_at: float | None = None
+        self._last_source: str | None = None
         self._since: float = time.time()
 
     def record(self, source: str, count: int = 1) -> None:
@@ -48,7 +47,7 @@ class XrunCounter:
             self._last_source = None
             self._since = time.time()
 
-    def snapshot(self) -> Dict[str, object]:
+    def snapshot(self) -> dict[str, object]:
         with self._lock:
             return {
                 "total": sum(self._counts.values()),
@@ -67,7 +66,7 @@ class CamillaLogWatcher:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._offset: Optional[int] = None
+        self._offset: int | None = None
         self._lock = threading.Lock()
 
     def poll(self) -> None:
@@ -111,12 +110,12 @@ _THROTTLE_BITS = {
     19: "soft_temp_limit_occurred",
 }
 
-_throttle_cache: Dict[str, object] = {}
+_throttle_cache: dict[str, object] = {}
 _throttle_cache_at: float = 0.0
 _THROTTLE_TTL_S = 5.0
 
 
-def decode_throttled(value: int) -> Dict[str, object]:
+def decode_throttled(value: int) -> dict[str, object]:
     flags = {name: bool(value & (1 << bit)) for bit, name in _THROTTLE_BITS.items()}
     now_bad = any(flags[n] for n in ("undervoltage_now", "freq_capped_now", "throttled_now", "soft_temp_limit_now"))
     past_bad = any(
@@ -132,16 +131,17 @@ def decode_throttled(value: int) -> Dict[str, object]:
     }
 
 
-def get_throttled() -> Dict[str, object]:
+def get_throttled() -> dict[str, object]:
     """Return decoded `vcgencmd get_throttled` flags (cached for a few seconds)."""
     global _throttle_cache, _throttle_cache_at
     now = time.monotonic()
     if _throttle_cache and now - _throttle_cache_at < _THROTTLE_TTL_S:
         return _throttle_cache
-    result: Dict[str, object] = {"available": False}
+    result: dict[str, object] = {"available": False}
     try:
         res = subprocess.run(
-            ["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2
+            ["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=2,
+            check=False,
         )
         m = re.search(r"throttled=(0x[0-9a-fA-F]+)", res.stdout or "")
         if m:
@@ -156,7 +156,7 @@ def get_throttled() -> Dict[str, object]:
 # --- CamillaDSP runtime stats over WebSocket -----------------------------------
 
 
-async def get_camilla_runtime(port: int, timeout: float = 0.3) -> Dict[str, object]:
+async def get_camilla_runtime(port: int, timeout: float = 0.3) -> dict[str, object]:
     """Query CamillaDSP for state, processing load and clipped samples.
 
     With alsa_cdsp, CamillaDSP only runs while a stream is open, so "not_running"
@@ -165,8 +165,8 @@ async def get_camilla_runtime(port: int, timeout: float = 0.3) -> Dict[str, obje
     try:
         import websockets
 
-        async def _query() -> Dict[str, object]:
-            out: Dict[str, object] = {"state": "unknown"}
+        async def _query() -> dict[str, object]:
+            out: dict[str, object] = {"state": "unknown"}
             async with websockets.connect(f"ws://127.0.0.1:{port}", open_timeout=timeout) as ws:
                 for cmd, key in (
                     ("GetState", "state"),

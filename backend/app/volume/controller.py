@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 import subprocess
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from app.audio.alsa import is_usb_audio_device, list_mixers
 from app.audio.camilladsp import (
@@ -25,15 +25,15 @@ class VolumeController:
     def __init__(
         self,
         camilla: CamillaDSPManager,
-        on_volume_changed: Optional[Callable[[int, bool], None]] = None,
-        on_hardware_error: Optional[Callable[[str], None]] = None,
+        on_volume_changed: Callable[[int, bool], None] | None = None,
+        on_hardware_error: Callable[[str], None] | None = None,
     ) -> None:
         self.camilla = camilla
         self.on_volume_changed = on_volume_changed
         self.on_hardware_error = on_hardware_error
         self._lock = asyncio.Lock()
-        self.hardware_error: Optional[str] = None
-        self._unity_reset_device: Optional[str] = None
+        self.hardware_error: str | None = None
+        self._unity_reset_device: str | None = None
 
     def clamp_volume(self, value: int, cfg: VolumeConfig) -> int:
         max_allowed = get_effective_max_volume(cfg)
@@ -155,6 +155,7 @@ class VolumeController:
                 capture_output=True,
                 text=True,
                 timeout=2,
+                check=False,
             )
             if res.returncode != 0:
                 return False, False
@@ -184,7 +185,7 @@ class VolumeController:
 
     def _resolve_playback_mixer(
         self, card: str, device_id: str, preferred_mixer: str
-    ) -> tuple[Optional[str], bool, Optional[str]]:
+    ) -> tuple[str | None, bool, str | None]:
         """Find a usable ALSA playback mixer and whether it supports dB scaling."""
         mixer = preferred_mixer or "PCM"
         try:
@@ -256,7 +257,7 @@ class VolumeController:
             else ["amixer", "-M", "-c", card, "sset", mixer, target]
         )
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
             if res.returncode == 0:
                 logger.info(
                     "Reset ALSA hardware mixer '%s' on card %s to %s for %s volume mode.",
@@ -296,6 +297,7 @@ class VolumeController:
                 capture_output=True,
                 text=True,
                 timeout=2,
+                check=False,
             )
             if res.returncode != 0:
                 err = (res.stderr or res.stdout).strip()

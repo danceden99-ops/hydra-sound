@@ -9,7 +9,6 @@ import shutil
 import socket
 import subprocess
 from pathlib import Path
-from typing import Dict, Optional
 
 from app.config import NetworkConfig
 
@@ -19,7 +18,7 @@ logger = logging.getLogger(__name__)
 class NetworkManager:
     """Manages IPv4 DHCP/Static configuration and `hydrasound.local` mDNS."""
 
-    def get_status(self, cfg: NetworkConfig) -> Dict[str, object]:
+    def get_status(self, cfg: NetworkConfig) -> dict[str, object]:
         ip_addr, cidr = self._get_local_ip_and_cidr()
         active_iface = self._get_default_interface() or cfg.interface
         live_mode = cfg.mode
@@ -57,7 +56,7 @@ class NetworkManager:
     @staticmethod
     def _get_wifi_status(
         iface: str,
-    ) -> tuple[Optional[str], Optional[int], Optional[int]]:
+    ) -> tuple[str | None, int | None, int | None]:
         """Return (ssid, signal_percent, signal_dbm) for an active wireless interface."""
         if not iface or (
             not iface.startswith("wl")
@@ -65,9 +64,9 @@ class NetworkManager:
         ):
             return None, None, None
 
-        ssid: Optional[str] = None
-        signal_pct: Optional[int] = None
-        signal_dbm: Optional[int] = None
+        ssid: str | None = None
+        signal_pct: int | None = None
+        signal_dbm: int | None = None
 
         wireless_proc = Path("/proc/net/wireless")
         if wireless_proc.is_file():
@@ -80,9 +79,9 @@ class NetworkManager:
                             link_raw = float(parts[2].rstrip("."))
                             level_raw = float(parts[3].rstrip("."))
                             if level_raw < 0:
-                                signal_dbm = int(round(level_raw))
+                                signal_dbm = round(level_raw)
                             if 0.0 <= link_raw <= 70.0:
-                                signal_pct = int(round(min(100.0, max(0.0, link_raw * 100.0 / 70.0))))
+                                signal_pct = round(min(100.0, max(0.0, link_raw * 100.0 / 70.0)))
                         break
             except Exception:
                 pass
@@ -93,6 +92,7 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             if res.returncode == 0:
                 for line in res.stdout.splitlines():
@@ -130,6 +130,7 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             for line in res.stdout.splitlines():
                 if f" {ip_addr}/" in line:
@@ -149,6 +150,7 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             parts = res.stdout.split()
             if "dev" in parts:
@@ -158,8 +160,8 @@ class NetworkManager:
         return None
 
     @staticmethod
-    def _get_nm_details(con_name: str) -> Dict[str, str]:
-        details: Dict[str, str] = {}
+    def _get_nm_details(con_name: str) -> dict[str, str]:
+        details: dict[str, str] = {}
         try:
             res = subprocess.run(
                 [
@@ -174,6 +176,7 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             for line in res.stdout.splitlines():
                 if ":" not in line:
@@ -192,7 +195,7 @@ class NetworkManager:
             pass
         return details
 
-    def apply(self, cfg: NetworkConfig) -> Dict[str, object]:
+    def apply(self, cfg: NetworkConfig) -> dict[str, object]:
         """Apply hostname + DHCP or Static IP using `hostnamectl` and `nmcli`."""
         errors = []
         try:
@@ -201,12 +204,14 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
             subprocess.run(
                 ["systemctl", "restart", "avahi-daemon"],
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
         except Exception as exc:
             errors.append(f"hostname: {exc}")
@@ -232,6 +237,7 @@ class NetworkManager:
                         ],
                         capture_output=True,
                         timeout=5,
+                        check=False,
                     )
                 else:
                     addr = f"{cfg.static_ip}/{cfg.subnet_mask}"
@@ -249,19 +255,20 @@ class NetworkManager:
                         cmd.extend(["ipv4.gateway", cfg.gateway])
                     if cfg.dns:
                         cmd.extend(["ipv4.dns", cfg.dns])
-                    subprocess.run(cmd, capture_output=True, timeout=5)
+                    subprocess.run(cmd, capture_output=True, timeout=5, check=False)
 
                 subprocess.run(
                     ["nmcli", "connection", "up", con_name],
                     capture_output=True,
                     timeout=10,
+                    check=False,
                 )
         except Exception as exc:
             errors.append(f"nmcli: {exc}")
 
         return {"ok": len(errors) == 0, "errors": errors}
 
-    def scan_wifi(self, country: str = "") -> list[Dict[str, object]]:
+    def scan_wifi(self, country: str = "") -> list[dict[str, object]]:
         """Unblock Wi-Fi if needed, ensure radio is on, and scan via `nmcli`."""
         import re
         import time
@@ -270,11 +277,11 @@ class NetworkManager:
             self.set_wifi_country(country)
         else:
             try:
-                subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3)
+                subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3, check=False)
             except Exception:
                 pass
         try:
-            subprocess.run(["nmcli", "radio", "wifi", "on"], capture_output=True, timeout=3)
+            subprocess.run(["nmcli", "radio", "wifi", "on"], capture_output=True, timeout=3, check=False)
         except Exception:
             pass
 
@@ -284,7 +291,7 @@ class NetworkManager:
             ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "dev", "wifi", "list"],
         ):
             try:
-                res = subprocess.run(args, capture_output=True, text=True, timeout=15)
+                res = subprocess.run(args, capture_output=True, text=True, timeout=15, check=False)
                 if res.returncode == 0 and res.stdout.strip():
                     stdout = res.stdout
                     break
@@ -296,7 +303,7 @@ class NetworkManager:
             return []
 
         seen: set[str] = set()
-        networks: list[Dict[str, object]] = []
+        networks: list[dict[str, object]] = []
         for line in stdout.splitlines():
             parts = re.split(r"(?<!\\):", line)
             if len(parts) < 3:
@@ -320,13 +327,14 @@ class NetworkManager:
         if len(cc) != 2 or not cc.isalpha():
             return
         try:
-            subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3)
+            subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3, check=False)
             subprocess.run(
                 ["raspi-config", "nonint", "do_wifi_country", cc],
                 capture_output=True,
                 timeout=5,
+                check=False,
             )
-            subprocess.run(["iw", "reg", "set", cc], capture_output=True, timeout=3)
+            subprocess.run(["iw", "reg", "set", cc], capture_output=True, timeout=3, check=False)
         except Exception:
             pass
 
@@ -342,7 +350,7 @@ class NetworkManager:
         return cmd
 
     @staticmethod
-    def find_wifi_interface() -> Optional[str]:
+    def find_wifi_interface() -> str | None:
         base = Path("/sys/class/net")
         try:
             names = sorted(p.name for p in base.iterdir() if (p / "wireless").exists())
@@ -353,10 +361,10 @@ class NetworkManager:
         default = NetworkManager._get_default_interface()
         return default if default in names else names[0]
 
-    def get_wifi_power_save(self, cfg: NetworkConfig) -> Dict[str, object]:
+    def get_wifi_power_save(self, cfg: NetworkConfig) -> dict[str, object]:
         """Current live Wi-Fi power-save state plus what is persisted."""
         iface = self.find_wifi_interface()
-        result: Dict[str, object] = {
+        result: dict[str, object] = {
             "available": False,
             "interface": iface,
             "enabled": None,  # live state: True = power saving ON
@@ -367,7 +375,7 @@ class NetworkManager:
             return result
         try:
             out = subprocess.run(["iw", "dev", iface, "get", "power_save"],
-                                 capture_output=True, text=True, timeout=3).stdout
+                                 capture_output=True, text=True, timeout=3, check=False).stdout
             m = re.search(r"Power save:\s*(on|off)", out, re.IGNORECASE)
             if m:
                 result["available"] = True
@@ -376,7 +384,7 @@ class NetworkManager:
             logger.debug("iw get power_save failed", exc_info=True)
         return result
 
-    def set_wifi_power_save(self, enabled: bool) -> Dict[str, object]:
+    def set_wifi_power_save(self, enabled: bool) -> dict[str, object]:
         """Apply now (iw) and persist across reboots (NetworkManager config)."""
         iface = self.find_wifi_interface()
         if not iface:
@@ -386,7 +394,7 @@ class NetworkManager:
         value = "on" if enabled else "off"
         try:
             res = subprocess.run(self._priv(["iw", "dev", iface, "set", "power_save", value]),
-                                 capture_output=True, text=True, timeout=5)
+                                 capture_output=True, text=True, timeout=5, check=False)
             if res.returncode != 0:
                 return {"ok": False, "error": (res.stderr or res.stdout or "iw failed").strip()}
         except Exception as exc:
@@ -407,12 +415,12 @@ class NetworkManager:
                 logger.debug("Writing NM power-save drop-in failed", exc_info=True)
             try:
                 subprocess.run(self._priv(["nmcli", "general", "reload", "conf"]),
-                               capture_output=True, timeout=5)
+                               capture_output=True, timeout=5, check=False)
                 con = self._find_nm_connection(iface)
                 if con:  # profile-level override wins over the global default
                     subprocess.run(self._priv(["nmcli", "connection", "modify", con,
                                                "802-11-wireless.powersave", str(nm_value)]),
-                                   capture_output=True, timeout=5)
+                                   capture_output=True, timeout=5, check=False)
             except Exception:
                 logger.debug("nmcli powersave update failed", exc_info=True)
         logger.info("Wi-Fi power saving on %s set to %s (NM persisted=%s)", iface, value, persisted_nm)
@@ -424,7 +432,7 @@ class NetworkManager:
             return
         self.set_wifi_power_save(cfg.wifi_power_save == "on")
 
-    def connect_wifi(self, ssid: str, password: str = "", country: str = "") -> Dict[str, object]:
+    def connect_wifi(self, ssid: str, password: str = "", country: str = "") -> dict[str, object]:
         """Connect `wlan0` to a Wi-Fi SSID using NetworkManager."""
         if country:
             self.set_wifi_country(country)
@@ -434,7 +442,7 @@ class NetworkManager:
         if password:
             cmd.extend(["password", password])
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
             return {
                 "ok": res.returncode == 0,
                 "output": (res.stdout or res.stderr).strip(),
@@ -450,6 +458,7 @@ class NetworkManager:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             for line in res.stdout.splitlines():
                 parts = line.split(":")

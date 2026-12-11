@@ -13,6 +13,7 @@ a plain-language verdict for glitch-free high-quality audio streaming.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import os
 import re
@@ -21,7 +22,7 @@ import socket
 import statistics
 import subprocess
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import httpx
 import psutil
@@ -48,7 +49,7 @@ AUDIO_PROFILES = [
 HEADROOM = 4.0  # sustained throughput should be >= HEADROOM x the stream rate
 
 _state_lock = asyncio.Lock()
-_state: Dict[str, Any] = {
+_state: dict[str, Any] = {
     "running": False,
     "phase": "idle",
     "progress": 0,
@@ -57,13 +58,13 @@ _state: Dict[str, Any] = {
     "error": "",
     "finished_at": None,
 }
-_task: Optional[asyncio.Task] = None
+_task: asyncio.Task | None = None
 
 
 # --------------------------------------------------------------------------
 # Pure helpers (unit-tested)
 # --------------------------------------------------------------------------
-def percentile(values: List[float], pct: float) -> float:
+def percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
     s = sorted(values)
@@ -72,7 +73,7 @@ def percentile(values: List[float], pct: float) -> float:
     return s[lo] + (s[hi] - s[lo]) * (k - lo)
 
 
-def latency_stats(samples: List[Optional[float]]) -> Dict[str, Any]:
+def latency_stats(samples: list[float | None]) -> dict[str, Any]:
     """samples: round-trip times in ms, None for a failed probe."""
     ok = [s for s in samples if s is not None]
     total = len(samples)
@@ -80,7 +81,7 @@ def latency_stats(samples: List[Optional[float]]) -> Dict[str, Any]:
     if len(ok) < 2:
         return {"count": total, "loss_pct": round(loss, 1), "min_ms": None, "avg_ms": None,
                 "median_ms": None, "p95_ms": None, "max_ms": None, "jitter_ms": None, "stdev_ms": None}
-    diffs = [abs(b - a) for a, b in zip(ok, ok[1:])]
+    diffs = [abs(b - a) for a, b in itertools.pairwise(ok)]
     return {
         "count": total,
         "loss_pct": round(loss, 1),
@@ -94,7 +95,7 @@ def latency_stats(samples: List[Optional[float]]) -> Dict[str, Any]:
     }
 
 
-def throughput_stats(samples_mbps: List[float]) -> Dict[str, Any]:
+def throughput_stats(samples_mbps: list[float]) -> dict[str, Any]:
     """samples_mbps: instantaneous rates measured after ramp-up."""
     if not samples_mbps:
         return {"avg_mbps": 0.0, "median_mbps": 0.0, "p10_mbps": 0.0, "peak_mbps": 0.0, "stability": 0.0}
@@ -109,7 +110,7 @@ def throughput_stats(samples_mbps: List[float]) -> Dict[str, Any]:
     }
 
 
-def _level(value: Optional[float], good: float, warn: float, higher_is_better: bool = False) -> str:
+def _level(value: float | None, good: float, warn: float, higher_is_better: bool = False) -> str:
     if value is None:
         return "bad"
     if higher_is_better:
@@ -118,18 +119,18 @@ def _level(value: Optional[float], good: float, warn: float, higher_is_better: b
 
 
 def build_verdict(
-    idle: Dict[str, Any],
-    down: Dict[str, Any],
-    up: Optional[Dict[str, Any]],
-    loaded: Dict[str, Any],
-    wifi: Optional[Dict[str, Any]],
-    local: Optional[Dict[str, Any]] = None,
-    iface_type: Optional[str] = None,
-) -> Dict[str, Any]:
+    idle: dict[str, Any],
+    down: dict[str, Any],
+    up: dict[str, Any] | None,
+    loaded: dict[str, Any],
+    wifi: dict[str, Any] | None,
+    local: dict[str, Any] | None = None,
+    iface_type: str | None = None,
+) -> dict[str, Any]:
     """Grade the link. 'core' checks drive the grade; 'minor' ones (internet
     distance latency/jitter) barely matter for buffered streaming and only
     lower the grade when they are clearly bad."""
-    checks: List[Dict[str, str]] = []
+    checks: list[dict[str, str]] = []
 
     def add(name: str, level: str, detail: str, weight: str = "core") -> None:
         checks.append({"name": name, "level": level, "detail": detail, "weight": weight})
@@ -185,7 +186,7 @@ def build_verdict(
             status = "fail"
         formats.append({"id": prof["id"], "label": prof["label"], "needs_mbps": prof["mbps"], "status": status})
 
-    tips: List[str] = []
+    tips: list[str] = []
     if wifi and wifi.get("power_save") is True:
         tips.append("Wi-Fi power saving is ON, which causes latency spikes. Turn it off in Network > Wi-Fi Network Settings.")
     if by.get("Wi-Fi signal") in ("warn", "bad"):
@@ -221,12 +222,12 @@ def _is_wifi(name: str) -> bool:
     return os.path.isdir(f"/sys/class/net/{name}/wireless") or name.startswith(("wlan", "wl"))
 
 
-def list_test_interfaces() -> Dict[str, Any]:
+def list_test_interfaces() -> dict[str, Any]:
     """Connected interfaces (up, with an IPv4 address) usable for the test.
 
     Ethernet is listed first and is the default when connected.
     """
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     try:
         addrs = psutil.net_if_addrs()
         stats = psutil.net_if_stats()
@@ -248,7 +249,7 @@ def list_test_interfaces() -> Dict[str, Any]:
     return {"interfaces": items, "default": items[0]["name"] if items else None}
 
 
-def _resolve_interface(requested: Optional[str]) -> Optional[Dict[str, Any]]:
+def _resolve_interface(requested: str | None) -> dict[str, Any] | None:
     info = list_test_interfaces()
     if requested:
         for i in info["interfaces"]:
@@ -258,7 +259,7 @@ def _resolve_interface(requested: Optional[str]) -> Optional[Dict[str, Any]]:
     return info["interfaces"][0] if info["interfaces"] else None
 
 
-def _make_client(iface: Optional[Dict[str, Any]], **kwargs: Any) -> httpx.AsyncClient:
+def _make_client(iface: dict[str, Any] | None, **kwargs: Any) -> httpx.AsyncClient:
     """HTTP client whose traffic is pinned to the selected interface."""
     if iface:
         opts = []
@@ -273,21 +274,21 @@ def _make_client(iface: Optional[Dict[str, Any]], **kwargs: Any) -> httpx.AsyncC
 # --------------------------------------------------------------------------
 # Wi-Fi link quality (best effort)
 # --------------------------------------------------------------------------
-def get_wifi_link_info(only_iface: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_wifi_link_info(only_iface: str | None = None) -> dict[str, Any] | None:
     if not shutil.which("iw"):
         return None
     try:
-        out = subprocess.run(["iw", "dev"], capture_output=True, text=True, timeout=3).stdout
+        out = subprocess.run(["iw", "dev"], capture_output=True, text=True, timeout=3, check=False).stdout
         for iface in re.findall(r"Interface\s+(\S+)", out):
             if only_iface and iface != only_iface:
                 continue
-            link = subprocess.run(["iw", "dev", iface, "link"], capture_output=True, text=True, timeout=3).stdout
+            link = subprocess.run(["iw", "dev", iface, "link"], capture_output=True, text=True, timeout=3, check=False).stdout
             if "Not connected" in link or not link.strip():
                 continue
             sig = re.search(r"signal:\s*(-?\d+)\s*dBm", link)
             rate = re.search(r"tx bitrate:\s*([\d.]+)\s*MBit/s", link)
             ssid = re.search(r"SSID:\s*(.+)", link)
-            ps = subprocess.run(["iw", "dev", iface, "get", "power_save"], capture_output=True, text=True, timeout=3).stdout
+            ps = subprocess.run(["iw", "dev", iface, "get", "power_save"], capture_output=True, text=True, timeout=3, check=False).stdout
             ps_m = re.search(r"Power save:\s*(on|off)", ps, re.IGNORECASE)
             return {
                 "interface": iface,
@@ -308,7 +309,7 @@ def _set(phase: str, progress: int, message: str) -> None:
     _state.update(phase=phase, progress=progress, message=message)
 
 
-async def _tcp_rtt(target_ip: str, iface: Optional[Dict[str, Any]], port: int = 443) -> Optional[float]:
+async def _tcp_rtt(target_ip: str, iface: dict[str, Any] | None, port: int = 443) -> float | None:
     """Pure network round-trip: time for a TCP handshake (no HTTP/server time)."""
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -327,32 +328,32 @@ async def _tcp_rtt(target_ip: str, iface: Optional[Dict[str, Any]], port: int = 
         sock.close()
 
 
-async def _tcp_series(target_ip: str, iface: Optional[Dict[str, Any]], count: int, gap: float) -> List[Optional[float]]:
-    out: List[Optional[float]] = []
+async def _tcp_series(target_ip: str, iface: dict[str, Any] | None, count: int, gap: float) -> list[float | None]:
+    out: list[float | None] = []
     for _ in range(count):
         out.append(await _tcp_rtt(target_ip, iface))
         await asyncio.sleep(gap)
     return out
 
 
-def get_gateway_ping(iface_name: str, count: int = 10) -> Optional[Dict[str, Any]]:
+def get_gateway_ping(iface_name: str, count: int = 10) -> dict[str, Any] | None:
     """ICMP ping to the default gateway on the chosen interface (local-network quality)."""
     if not shutil.which("ping") or not shutil.which("ip"):
         return None
     try:
         route = subprocess.run(["ip", "-4", "route", "show", "default", "dev", iface_name],
-                               capture_output=True, text=True, timeout=3).stdout
+                               capture_output=True, text=True, timeout=3, check=False).stdout
         m = re.search(r"default via (\S+)", route)
         if not m:
             return None
         gw = m.group(1)
         out = subprocess.run(["ping", "-c", str(count), "-i", "0.2", "-W", "1", "-I", iface_name, gw],
-                             capture_output=True, text=True, timeout=count * 1.5 + 6).stdout
+                             capture_output=True, text=True, timeout=count * 1.5 + 6, check=False).stdout
         loss = re.search(r"([\d.]+)% packet loss", out)
         rtt = re.search(r"=\s*([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)\s*ms", out)
         if not loss:
             return None
-        res: Dict[str, Any] = {"gateway": gw, "loss_pct": float(loss.group(1)), "min_ms": None,
+        res: dict[str, Any] = {"gateway": gw, "loss_pct": float(loss.group(1)), "min_ms": None,
                                "avg_ms": None, "max_ms": None, "jitter_ms": None}
         if rtt:
             res.update(min_ms=float(rtt.group(1)), avg_ms=float(rtt.group(2)),
@@ -364,9 +365,9 @@ def get_gateway_ping(iface_name: str, count: int = 10) -> Optional[Dict[str, Any
 
 
 async def _run_load(
-    kind: str, seconds: float, streams: int, target_ip: Optional[str], use_alt: bool,
-    iface: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    kind: str, seconds: float, streams: int, target_ip: str | None, use_alt: bool,
+    iface: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     counter = {"bytes": 0}
     stop_at = time.perf_counter() + seconds
     timeout = httpx.Timeout(15.0, read=15.0)
@@ -403,8 +404,8 @@ async def _run_load(
             except Exception:
                 await asyncio.sleep(0.2)
 
-    rates: List[float] = []
-    loaded_pings: List[Optional[float]] = []
+    rates: list[float] = []
+    loaded_pings: list[float | None] = []
 
     async def pinger() -> None:
         while time.perf_counter() < stop_at:
@@ -435,7 +436,7 @@ async def _run_load(
     return {"throughput": throughput_stats(rates), "loaded": latency_stats(loaded_pings)}
 
 
-def log_result_summary(result: Dict[str, Any]) -> None:
+def log_result_summary(result: dict[str, Any]) -> None:
     """Write the test results to the program log (stored only if file logging is enabled)."""
     def f(v: Any, unit: str = "") -> str:
         return "n/a" if v is None else f"{v}{unit}"
@@ -467,12 +468,12 @@ def log_result_summary(result: Dict[str, Any]) -> None:
             logger.warning("Network test: %s is %s for streaming", fmt["label"], fmt["status"])
 
 
-async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
+async def _run_test(iface: dict[str, Any] | None = None) -> None:
     try:
         logger.info("Network test started on %s", iface["name"] if iface else "default route")
         _set("latency", 2, f"Measuring latency and jitter on {iface['name']}…" if iface else "Measuring latency and jitter…")
         try:
-            target_ip: Optional[str] = await asyncio.to_thread(socket.gethostbyname, "speed.cloudflare.com")
+            target_ip: str | None = await asyncio.to_thread(socket.gethostbyname, "speed.cloudflare.com")
         except OSError:
             target_ip = None
         idle_samples = await _tcp_series(target_ip, iface, IDLE_PROBES, 0.1) if target_ip else [None] * IDLE_PROBES
@@ -527,7 +528,7 @@ async def _run_test(iface: Optional[Dict[str, Any]] = None) -> None:
         _state["finished_at"] = time.time()
 
 
-async def start_speed_test(interface: Optional[str] = None) -> Dict[str, Any]:
+async def start_speed_test(interface: str | None = None) -> dict[str, Any]:
     global _task
     async with _state_lock:
         if _state["running"]:
@@ -542,5 +543,5 @@ async def start_speed_test(interface: Optional[str] = None) -> Dict[str, Any]:
     return {"ok": True}
 
 
-def get_speed_test_status() -> Dict[str, Any]:
+def get_speed_test_status() -> dict[str, Any]:
     return dict(_state)

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Dict, Optional
 
 from app.audio.alsa import probe_active_hw_params
 from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
@@ -28,20 +28,20 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class StreamInfo:
-    active_source: Optional[str] = None
+    active_source: str | None = None
     state: str = "idle"  # "idle" | "playing" | "paused"
     artist: str = ""
     title: str = ""
     album: str = ""
     artwork_url: str = ""
     incoming_format: str = ""
-    incoming_rate: Optional[int] = None
-    incoming_bit_depth: Optional[int] = None
+    incoming_rate: int | None = None
+    incoming_bit_depth: int | None = None
     outgoing_format: str = ""
-    outgoing_rate: Optional[int] = None
-    outgoing_bit_depth: Optional[int] = None
+    outgoing_rate: int | None = None
+    outgoing_bit_depth: int | None = None
     outgoing_dither_bits: int | None = None
-    pause_remaining_seconds: Optional[int] = None
+    pause_remaining_seconds: int | None = None
 
 
 class StreamOrchestrator:
@@ -49,7 +49,7 @@ class StreamOrchestrator:
 
     def __init__(self, pipeline: AudioPipelineManager) -> None:
         self.pipeline = pipeline
-        self.renderers: Dict[str, RendererAdapter] = {
+        self.renderers: dict[str, RendererAdapter] = {
             "spotify": SpotifyRenderer(),
             "qobuz": QobuzRenderer(),
             "airplay": AirPlayRenderer(),
@@ -57,13 +57,13 @@ class StreamOrchestrator:
             "googlecast": GoogleCastRenderer(),
         }
         self.stream = StreamInfo()
-        self._pause_task: Optional[asyncio.Task] = None
+        self._pause_task: asyncio.Task | None = None
         self._current_alsa_device: str = "hw:0,0"
         self._active_capture_rate: int = 44100
-        self._on_pipeline_restarted: Optional[Callable[[HydraConfig], Awaitable[None]]] = None
+        self._on_pipeline_restarted: Callable[[HydraConfig], Awaitable[None]] | None = None
 
     def set_volume_reapply_callback(
-        self, cb: Optional[Callable[[HydraConfig], Awaitable[None]]]
+        self, cb: Callable[[HydraConfig], Awaitable[None]] | None
     ) -> None:
         """Register async callback to re-apply volume after CamillaDSP rate-change restart."""
         self._on_pipeline_restarted = cb
@@ -108,8 +108,8 @@ class StreamOrchestrator:
         album: str = "",
         artwork_url: str = "",
         incoming_format: str = "",
-        incoming_rate: Optional[int] = None,
-        incoming_bit_depth: Optional[int] = None,
+        incoming_rate: int | None = None,
+        incoming_bit_depth: int | None = None,
     ) -> dict:
         """Process play/pause/stop/metadata events from renderer hook scripts."""
         if source not in self.renderers:
@@ -287,8 +287,8 @@ class StreamOrchestrator:
                 volume_percent, muted
             )
 
-    def get_renderers_status(self, cfg: HydraConfig) -> Dict[str, dict]:
-        result: Dict[str, dict] = {}
+    def get_renderers_status(self, cfg: HydraConfig) -> dict[str, dict]:
+        result: dict[str, dict] = {}
         for rid, adapter in self.renderers.items():
             enabled = adapter.is_enabled(cfg)
             result[rid] = {

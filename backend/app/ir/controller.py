@@ -12,8 +12,8 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, Optional
 
 from app.config import IRConfig
 
@@ -40,9 +40,9 @@ _INPUT_EVENT_FMT = "llHHi"
 _INPUT_EVENT_SIZE = struct.calcsize(_INPUT_EVENT_FMT)
 
 
-def _enable_gpio_ir_protocols() -> List[str]:
+def _enable_gpio_ir_protocols() -> list[str]:
     """Enable standard consumer IR decoders and disable noisy ones (imon/mce_kbd) on /sys/class/rc/rc*."""
-    enabled: List[str] = []
+    enabled: list[str] = []
     noisy = {"lirc", "imon", "mce_kbd", "cec"}
     rc_root = Path("/sys/class/rc")
     if not rc_root.exists():
@@ -71,9 +71,9 @@ def _enable_gpio_ir_protocols() -> List[str]:
     return enabled
 
 
-def _find_ir_event_devices(mode: str) -> List[Path]:
+def _find_ir_event_devices(mode: str) -> list[Path]:
     """Find `/dev/input/event*` nodes matching FLIRC or GPIO IR."""
-    devices: List[Path] = []
+    devices: list[Path] = []
     sys_input = Path("/sys/class/input")
     if not sys_input.exists():
         return devices
@@ -86,9 +86,7 @@ def _find_ir_event_devices(mode: str) -> List[Path]:
             name = name_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
         except Exception:
             continue
-        if mode == "flirc" and "flirc" in name:
-            devices.append(dev_node)
-        elif mode == "gpio" and ("gpio" in name or "lirc" in name or re.search(r"\bir\b", name)):
+        if mode == "flirc" and "flirc" in name or mode == "gpio" and ("gpio" in name or "lirc" in name or re.search(r"\bir\b", name)):
             devices.append(dev_node)
     return devices
 
@@ -97,9 +95,9 @@ class IRManager:
     """Manages FLIRC USB learning via `flirc_util`, GPIO IR dtoverlay, and key event listening."""
 
     def __init__(self) -> None:
-        self._learning_action: Optional[str] = None
+        self._learning_action: str | None = None
         self._stop_event = threading.Event()
-        self._listener_thread: Optional[threading.Thread] = None
+        self._listener_thread: threading.Thread | None = None
         self._activity_lock = threading.Lock()
         self._activity_log: deque[str] = deque(maxlen=40)
 
@@ -108,7 +106,7 @@ class IRManager:
         with self._activity_lock:
             self._activity_log.append(f"[{ts}] {msg}")
 
-    def get_activity_log(self) -> List[str]:
+    def get_activity_log(self) -> list[str]:
         with self._activity_lock:
             return list(self._activity_log)
 
@@ -137,8 +135,8 @@ class IRManager:
         get_cfg: Callable[[], object],
         on_action: Callable[[str], Awaitable[None]],
     ) -> None:
-        fds: Dict[int, Path] = {}
-        active_mode: Optional[str] = None
+        fds: dict[int, Path] = {}
+        active_mode: str | None = None
         last_action_ts: float = 0.0
 
         def _close_all() -> None:
@@ -206,7 +204,7 @@ class IRManager:
                         _INPUT_EVENT_FMT, data, offset
                     )
                     offset += _INPUT_EVENT_SIZE
-                    action: Optional[str] = None
+                    action: str | None = None
                     if ev_type == _EV_MSC and code == _MSC_SCAN and mode == "gpio":
                         scancode = int(value)
                         if scancode in (0x7FFFFFFF, 0xFFFFFFFF, -1):
@@ -246,7 +244,7 @@ class IRManager:
 
         _close_all()
 
-    def get_gpio_status(self, ir_cfg: IRConfig) -> Dict[str, object]:
+    def get_gpio_status(self, ir_cfg: IRConfig) -> dict[str, object]:
         devices = [str(p) for p in _find_ir_event_devices("gpio")]
         return {
             "connected": bool(devices),
@@ -259,9 +257,9 @@ class IRManager:
     def learn_gpio_command(
         self,
         action: str,
-        existing_keymap: Optional[Dict[str, int]] = None,
+        existing_keymap: dict[str, int] | None = None,
         timeout: float = 15.0,
-    ) -> Dict[str, object]:
+    ) -> dict[str, object]:
         """Capture 2 matching MSC_SCAN frames from GPIO IR, check duplicates, and drain repeats."""
         if action not in FLIRC_ACTION_TO_KEY:
             return {"ok": False, "error": f"Unsupported IR action: {action}"}
@@ -277,7 +275,7 @@ class IRManager:
         self._record_activity(
             f"Learning '{action}' (GPIO, protocols: {', '.join(protos) or 'default'}) — press button twice (or hold briefly)…"
         )
-        fds: Dict[int, Path] = {}
+        fds: dict[int, Path] = {}
         try:
             time.sleep(0.15)  # allow _listen_loop to release fds
             for dev_path in devices:
@@ -300,7 +298,7 @@ class IRManager:
                         pass
 
             _drain_fds()
-            first_code: Optional[int] = None
+            first_code: int | None = None
             first_ts: float = 0.0
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -371,13 +369,14 @@ class IRManager:
                     pass
             self._learning_action = None
 
-    def get_flirc_status(self) -> Dict[str, object]:
+    def get_flirc_status(self) -> dict[str, object]:
         try:
             res = subprocess.run(
                 ["flirc_util", "settings"],
                 capture_output=True,
                 text=True,
                 timeout=3,
+                check=False,
             )
             out = (res.stdout or res.stderr).strip()
             if "could not find command" in out.lower():
@@ -386,6 +385,7 @@ class IRManager:
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    check=False,
                 )
                 out = (res.stdout or res.stderr).strip()
             connected = (
@@ -423,7 +423,7 @@ class IRManager:
                 "learning": self._learning_action,
             }
 
-    def learn_flirc_command(self, action: str) -> Dict[str, object]:
+    def learn_flirc_command(self, action: str) -> dict[str, object]:
         """Trigger `flirc_util record <key>` for Web GUI IR learning."""
         if action not in FLIRC_ACTION_TO_KEY:
             return {"ok": False, "error": f"Unsupported IR action: {action}"}
@@ -435,6 +435,7 @@ class IRManager:
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             ok = res.returncode == 0
             return {
@@ -457,19 +458,20 @@ class IRManager:
         finally:
             self._learning_action = None
 
-    def clear_flirc(self) -> Dict[str, object]:
+    def clear_flirc(self) -> dict[str, object]:
         try:
             res = subprocess.run(
                 ["flirc_util", "format"],
                 capture_output=True,
                 text=True,
                 timeout=5,
+                check=False,
             )
             return {"ok": res.returncode == 0, "output": (res.stdout or res.stderr).strip()}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    def apply_gpio_overlay(self, cfg: IRConfig) -> Dict[str, object]:
+    def apply_gpio_overlay(self, cfg: IRConfig) -> dict[str, object]:
         """Configure Raspberry Pi `dtoverlay=gpio-ir,gpio_pin=X` when GPIO IR is selected."""
         if cfg.mode != "gpio":
             return {"ok": True, "reboot_required": False}

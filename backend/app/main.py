@@ -7,7 +7,6 @@ import logging
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Optional
 
 import psutil
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -21,20 +20,20 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
 )
 from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
-from app.system.os_tuning import apply_journald_policy, ensure_runtime_dirs
-from app.system.health import HealthMonitor
 from app.audio.pipeline import AudioPipelineManager
 from app.config import ConfigStore
 from app.ir.controller import IRManager
 from app.network.manager import NetworkManager
 from app.orchestrator.manager import StreamOrchestrator
+from app.system.health import HealthMonitor
 from app.system.logger import Rolling500FileHandler
 from app.system.monitor import (
-    get_cpu_temperature_c,
     get_app_version_info,
+    get_cpu_temperature_c,
     get_installed_module_versions,
     get_system_metrics,
 )
+from app.system.os_tuning import apply_journald_policy, ensure_runtime_dirs
 from app.volume.controller import VolumeController
 
 logging.basicConfig(
@@ -186,7 +185,7 @@ async def lifespan(app: FastAPI):
     )
 
     loop = asyncio.get_running_loop()
-    pending_client_vol: dict[str, Optional[int]] = {"value": None}
+    pending_client_vol: dict[str, int | None] = {"value": None}
     client_vol_task_active = False
 
     async def _drain_client_volume() -> None:

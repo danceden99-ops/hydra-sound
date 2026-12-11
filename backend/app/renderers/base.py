@@ -9,7 +9,6 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Optional
 
 from app.config import HydraConfig
 from app.system.diagnostics import XRUNS, is_xrun_line
@@ -33,11 +32,11 @@ class RendererAdapter(ABC):
     meta: RendererMetadata
 
     def __init__(self) -> None:
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
         self.connection_status: str = "stopped"  # stopped | advertising | connected | error
         self.connection_detail: str = "Not running"
         self._stopping: bool = False
-        self._last_cfg: Optional[HydraConfig] = None
+        self._last_cfg: HydraConfig | None = None
         self._last_alsa_device: str = "hw:0,0"
         self._draining_until: float = 0.0
 
@@ -174,15 +173,16 @@ class RendererAdapter(ABC):
 
     def set_client_volume(self, volume_percent: int, muted: bool) -> None:
         """Push volume update back to the active streaming client if supported."""
-        return None
+        return
 
-    def get_installed_version(self) -> Optional[str]:
+    def get_installed_version(self) -> str | None:
         try:
             res = subprocess.run(
                 [self.meta.binary_name, "--version"],
                 capture_output=True,
                 text=True,
                 timeout=2,
+                check=False,
             )
             output = (res.stdout or res.stderr).strip()
             return output.splitlines()[0] if output else None

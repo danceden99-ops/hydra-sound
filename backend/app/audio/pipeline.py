@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import logging
 
-from typing import Optional
-
 from app.audio.alsa import is_usb_audio_device
 from app.audio.camilladsp import CamillaDSPManager, has_alsa_cdsp
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
@@ -42,7 +40,7 @@ class AudioPipelineManager:
     def requires_dsp(
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> bool:
         return bool(
             audio_cfg.resample_enabled
@@ -55,7 +53,7 @@ class AudioPipelineManager:
         self,
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> str:
         if self.requires_dsp(audio_cfg, volume_cfg, eq_cfg):
             return ALSA_CDSP_DEVICE if has_alsa_cdsp() else LOOPBACK_PLAYBACK_DEVICE
@@ -66,7 +64,7 @@ class AudioPipelineManager:
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
         capture_rate: int = 44100,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> str:
         """Apply current audio & volume config; return ALSA device for renderers."""
         if self.requires_dsp(audio_cfg, volume_cfg, eq_cfg):

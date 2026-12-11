@@ -9,11 +9,10 @@ import subprocess
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 import yaml
-
 from app.audio.alsa import select_best_pcm_format
 from app.audio.camilladsp import get_effective_max_volume
 from app.config import HydraConfig
@@ -69,13 +68,13 @@ class SpotifyRenderer(RendererAdapter):
         super().__init__()
         self._using_go_librespot: bool = False
         self._ws_stop = threading.Event()
-        self._ws_thread: Optional[threading.Thread] = None
+        self._ws_thread: threading.Thread | None = None
         self._ws_conn = None
-        self._on_client_volume: Optional[Callable[[int], None]] = None
+        self._on_client_volume: Callable[[int], None] | None = None
         self._last_pushed_at: float = 0.0
-        self._go_librespot_ok: Optional[tuple[float, bool]] = None
+        self._go_librespot_ok: tuple[float, bool] | None = None
 
-    def set_volume_callback(self, cb: Optional[Callable[[int], None]]) -> None:
+    def set_volume_callback(self, cb: Callable[[int], None] | None) -> None:
         """Register callback invoked when the Spotify app changes volume."""
         self._on_client_volume = cb
 
@@ -114,7 +113,8 @@ class SpotifyRenderer(RendererAdapter):
             return False
         try:
             res = subprocess.run(
-                ["go-librespot", "-h"], capture_output=True, text=True, timeout=2
+                ["go-librespot", "-h"], capture_output=True, text=True, timeout=2,
+                check=False,
             )
             err = (res.stderr or "") + (res.stdout or "")
             ok = res.returncode != 127 and "error while loading shared libraries" not in err
@@ -320,7 +320,7 @@ class SpotifyRenderer(RendererAdapter):
 
         threading.Thread(target=_push, daemon=True).start()
 
-    def get_installed_version(self) -> Optional[str]:
+    def get_installed_version(self) -> str | None:
         if self._has_go_librespot():
             ver_file = Path("/usr/local/bin/go-librespot.version")
             if ver_file.is_file():

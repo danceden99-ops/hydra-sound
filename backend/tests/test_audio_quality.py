@@ -278,7 +278,7 @@ def test_usb_safety_mute_unchanged():
 
 
 def _fake_amixer(sget_output: str, calls: list):
-    def run(cmd, capture_output=True, text=True, timeout=2):
+    def run(cmd, **_kwargs):
         calls.append(cmd)
         if "scontrols" in cmd:
             return SimpleNamespace(returncode=0, stdout="Simple mixer control 'PCM',0\n", stderr="")

@@ -17,7 +17,9 @@ jobs:
           python-version: "3.11"
       - name: Run Ruff lint
         run: |
-          pip install ruff
+          # Pinned so a new Ruff release can't change the rule set under us;
+          # rules and target version live in ruff.toml.
+          pip install ruff==0.16.9
           ruff check backend/app backend/tests
       - name: Run ShellCheck on scripts
         run: |
