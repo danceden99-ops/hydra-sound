@@ -14,7 +14,7 @@ from typing import Optional
 import websockets
 import yaml
 
-from app.audio.alsa import select_best_pcm_format
+from app.audio.alsa import select_best_pcm_format, supported_camilla_formats
 from app.audio.eq import compute_max_boost_db
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 from app.system.os_tuning import CAMILLA_LOG_PATH, ensure_runtime_dirs
@@ -62,15 +62,55 @@ RESAMPLER_PROFILES = {
 
 
 def bit_depth_to_alsa_format(bit_depth: int, device_id: str = "") -> str:
-    if bit_depth == 24 and device_id:
-        best = select_best_pcm_format(device_id)
-        if best in ("S24_3_LE", "S24_4_RJ_LE"):
-            return best
+    """Pick the CamillaDSP output format for a requested bit depth.
+
+    If the device can't take a native container for the requested depth (e.g. a
+    USB-to-S/PDIF bridge that only accepts S32_LE), use its best format instead;
+    `resolve_output_format` then dithers to the requested depth inside it.
+    """
+    supported = supported_camilla_formats(device_id) if device_id else ()
+    if bit_depth == 24 and supported:
+        for fmt in supported:  # best first
+            if fmt in ("S24_3_LE", "S24_4_RJ_LE"):
+                return fmt
+        return supported[0]
+    if bit_depth == 16 and supported:
+        return "S16_LE" if "S16_LE" in supported else supported[0]
+    if bit_depth == 32 and supported:
+        return "S32_LE" if "S32_LE" in supported else supported[0]
     return {
         16: "S16_LE",
         24: "S24_3_LE",
         32: "S32_LE",
     }.get(bit_depth, "S32_LE")
+
+
+_FORMAT_BITS = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_RJ_LE": 24, "S32_LE": 32}
+
+
+def resolve_output_format(audio_cfg: AudioOutputConfig) -> tuple[str, Optional[int]]:
+    """Return (CamillaDSP playback format, dither bits or None) for DSP mode.
+
+    Dither is applied whenever the output word is shorter than the 64-bit float
+    pipeline: always for 16/24-bit containers, for a 32-bit container when a
+    16/24-bit target had to be carried in S32_LE, and when the 24-bit
+    digital-link dither is enabled (S/PDIF and Toslink carry at most 24 bits).
+    """
+    if audio_cfg.resample_enabled:
+        requested: Optional[int] = audio_cfg.resample_bit_depth
+        fmt = bit_depth_to_alsa_format(audio_cfg.resample_bit_depth, audio_cfg.device_id)
+    else:
+        requested = None
+        fmt = select_best_pcm_format(audio_cfg.device_id)
+
+    container_bits = _FORMAT_BITS.get(fmt, 32)
+    if container_bits < 32:
+        return fmt, container_bits
+    if requested is not None and requested < 32:
+        return fmt, requested
+    if audio_cfg.dither_24bit_spdif:
+        return fmt, 24
+    return fmt, None
 
 
 def percent_to_db(percent: int, curve: str = "logarithmic", min_db: float = -80.0) -> float:
@@ -107,6 +147,30 @@ def get_effective_max_volume(vol_cfg: VolumeConfig) -> int:
     return max_allowed
 
 
+def compute_dsp_headroom_gain_db(
+    audio_cfg: AudioOutputConfig,
+    volume_cfg: VolumeConfig,
+    eq_active: bool = False,
+    fir_rate: Optional[int] = None,
+) -> float:
+    """Return the extra (always <= 0 dB) gain that keeps resampler/EQ overs below 0 dBFS.
+
+    Resampling and EQ can create peaks above the source's 0 dBFS. In Software
+    volume mode the fader's max limit already attenuates by |max_db| at the top
+    of its range, so only the shortfall is added; at typical max settings
+    (e.g. 70% log = about -10.9 dB) nothing is added. This never raises level.
+    """
+    if not (audio_cfg.resample_enabled or eq_active or fir_rate is not None):
+        return 0.0
+    wanted = -max(0.0, float(audio_cfg.dsp_headroom_db))
+    if wanted >= 0.0:
+        return 0.0
+    already = 0.0
+    if volume_cfg.mode == "software":
+        already = min(0.0, percent_to_db(get_effective_max_volume(volume_cfg), volume_cfg.curve))
+    return round(min(0.0, wanted - already), 2)
+
+
 def build_camilladsp_config(
     audio_cfg: AudioOutputConfig,
     volume_cfg: VolumeConfig,
@@ -120,11 +184,7 @@ def build_camilladsp_config(
     has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
     fir_rate = preset.impulse_sample_rate if (has_fir and preset and preset.impulse_sample_rate) else None
 
-    target_format = (
-        bit_depth_to_alsa_format(audio_cfg.resample_bit_depth, audio_cfg.device_id)
-        if audio_cfg.resample_enabled
-        else select_best_pcm_format(audio_cfg.device_id)
-    )
+    target_format, dither_bits = resolve_output_format(audio_cfg)
     if fir_rate is not None:
         target_rate: int | str = fir_rate
     elif audio_cfg.resample_enabled:
@@ -217,6 +277,14 @@ def build_camilladsp_config(
         }
         pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["safety_mute"]})
 
+    headroom_db = compute_dsp_headroom_gain_db(audio_cfg, volume_cfg, preset is not None, fir_rate)
+    if headroom_db < 0.0:
+        filters["dsp_headroom"] = {
+            "type": "Gain",
+            "parameters": {"gain": headroom_db, "mute": False},
+        }
+        pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["dsp_headroom"]})
+
     if preset is not None:
         max_boost = max(
             compute_max_boost_db(preset.bands, "left", preset.impulse_peak_gain_db),
@@ -299,21 +367,12 @@ def build_camilladsp_config(
         }
         pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["master_volume"]})
 
-    if audio_cfg.resample_enabled or preset is not None:
-        filters["dsp_limiter"] = {
-            "type": "Limiter",
-            "parameters": {
-                "clip_limit": -0.1,
-                "soft_clip": False,
-            },
-        }
-        pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["dsp_limiter"]})
-
-    if (audio_cfg.resample_enabled or volume_cfg.mode == "software" or preset is not None) and (
-        target_format in ("S16_LE", "S24_3_LE", "S24_4_RJ_LE")
-        or audio_cfg.dither_24bit_spdif
-    ):
-        dither_bits = 16 if target_format == "S16_LE" else 24
+    # No Limiter: headroom above keeps resampler/EQ overs below full scale, and any
+    # remaining over is counted by CamillaDSP's clipped-samples statistic (health bar).
+    processing_active = (
+        audio_cfg.resample_enabled or volume_cfg.mode == "software" or preset is not None
+    )
+    if processing_active and dither_bits is not None:
         filters["dsp_dither"] = {
             "type": "Dither",
             "parameters": {

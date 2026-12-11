@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Dict, Optional
 
 from app.audio.alsa import probe_active_hw_params
-from app.audio.camilladsp import has_alsa_cdsp
+from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
 from app.renderers.airplay import AirPlayRenderer
@@ -40,6 +40,7 @@ class StreamInfo:
     outgoing_format: str = ""
     outgoing_rate: Optional[int] = None
     outgoing_bit_depth: Optional[int] = None
+    outgoing_dither_bits: Optional[int] = None
     pause_remaining_seconds: Optional[int] = None
 
 
@@ -258,6 +259,17 @@ class StreamOrchestrator:
             pass
 
     def refresh_outgoing_format(self, cfg: HydraConfig) -> None:
+        self.stream.outgoing_dither_bits = None
+        processing = (
+            cfg.audio.resample_enabled
+            or cfg.volume.mode == "software"
+            or cfg.eq.has_active_processing()
+        )
+        if processing:
+            try:
+                self.stream.outgoing_dither_bits = resolve_output_format(cfg.audio)[1]
+            except Exception:
+                self.stream.outgoing_dither_bits = None
         hw = probe_active_hw_params(cfg.audio.device_id)
         if hw.rate:
             self.stream.outgoing_rate = hw.rate

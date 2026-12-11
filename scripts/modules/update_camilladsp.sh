@@ -31,3 +31,14 @@ fi
 
 rm -rf "$TMP_DIR"
 echo "Updated CamillaDSP: $(camilladsp --version 2>&1 | head -n 1)"
+
+# alsa_cdsp is required for native-rate DSP. Without it Hydra Sound falls back to
+# the ALSA Loopback, where the ALSA plug layer can resample streams before
+# CamillaDSP sees them. Fail loudly instead of silently degrading.
+CDSP_PLUGIN=/usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so
+if [[ ! -f "$CDSP_PLUGIN" ]]; then
+  echo "ERROR: alsa_cdsp plugin ($CDSP_PLUGIN) is not installed." >&2
+  echo "       DSP mode will fall back to the ALSA Loopback (lower quality)." >&2
+  echo "       Re-run: sudo bash /opt/hydrasound/scripts/modules/update_camilladsp.sh" >&2
+  exit 2
+fi

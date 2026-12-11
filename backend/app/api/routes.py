@@ -170,8 +170,21 @@ async def get_audio_health(state=None, cfg: Optional[HydraConfig] = None) -> dic
             {"temperature_c": get_cpu_temperature_c()},
             state.orchestrator.get_renderers_status(cfg),
             state.volume_controller.hardware_error,
+            loopback_fallback=_dsp_uses_loopback(state, cfg),
         )
     return health
+
+
+def _dsp_uses_loopback(state, cfg: HydraConfig) -> bool:
+    """True when DSP is required but alsa_cdsp is missing (Loopback fallback)."""
+    try:
+        from app.audio.camilladsp import has_alsa_cdsp
+
+        if has_alsa_cdsp():  # cheap file check first; the normal case
+            return False
+        return bool(state.orchestrator.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq))
+    except Exception:
+        return False
 
 
 @router.post("/diagnostics/xruns/reset")

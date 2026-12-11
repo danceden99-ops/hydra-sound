@@ -159,6 +159,7 @@ def invalidate_usb_cache() -> None:
     """Clear the cached USB device classification and format maps (e.g. after hotplug)."""
     _USB_CACHE.clear()
     _FORMAT_CACHE.clear()
+    _SUPPORTED_FORMATS_CACHE.clear()
 
 
 def get_usb_device_identity(card: str | int) -> Tuple[str, str]:
@@ -402,14 +403,41 @@ def _extract_stream0_playback_section(stream0_text: str) -> str:
     return "\n".join(lines) if lines else stream0_text
 
 
-def select_best_pcm_format(device_id: str) -> str:
-    """Return the highest supported CamillaDSP ALSA format (S32_LE > S24_3_LE > S24_4_RJ_LE > S16_LE)."""
+_SUPPORTED_FORMATS_CACHE: Dict[str, Tuple[float, Tuple[str, ...]]] = {}
+
+# ALSA token -> CamillaDSP format, best first. Linux usb-audio reports packed 24-bit
+# as S24_3LE (CamillaDSP: S24_3_LE); 4-byte right-justified S24_LE is S24_4_RJ_LE.
+_ALSA_TO_CAMILLA_FORMATS = (
+    ("S32_LE", "S32_LE"),
+    ("S24_3_LE", "S24_3_LE"),
+    ("S24_3LE", "S24_3_LE"),
+    ("S24_LE", "S24_4_RJ_LE"),
+    ("S16_LE", "S16_LE"),
+)
+
+
+def parse_camilla_formats(text: str) -> Tuple[str, ...]:
+    """Map ALSA format tokens in stream0 / hw_params text to CamillaDSP formats, best first."""
+    tokens = set(re.findall(r"[A-Z0-9_]+", text or ""))
+    found: List[str] = []
+    for token, camilla_fmt in _ALSA_TO_CAMILLA_FORMATS:
+        if token in tokens and camilla_fmt not in found:
+            found.append(camilla_fmt)
+    return tuple(found)
+
+
+def supported_camilla_formats(device_id: str) -> Tuple[str, ...]:
+    """Return every CamillaDSP playback format the device accepts, best first.
+
+    Returns an empty tuple when the device can't be probed (not an `hw:X,Y` id,
+    or not running on an ALSA host), so callers can fall back to defaults.
+    """
     now = time.monotonic()
-    cached = _FORMAT_CACHE.get(device_id)
+    cached = _SUPPORTED_FORMATS_CACHE.get(device_id)
     if cached and now - cached[0] < 60.0:
         return cached[1]
 
-    best = "S32_LE"
+    found: List[str] = []
     m = re.match(r"^(?:hw|plughw):(\d+),(\d+)$", device_id.strip())
     if m:
         card = m.group(1)
@@ -423,17 +451,20 @@ def select_best_pcm_format(device_id: str) -> str:
         if not text:
             caps = get_device_capabilities(device_id)
             text = caps.get("hw_params") or ""
-        # Linux usb-audio reports packed 24-bit as S24_3LE; CamillaDSP uses S24_3_LE.
-        # ALSA 4-byte right-justified S24_LE maps to S24_4_RJ_LE in CamillaDSP 4.x.
-        for token, camilla_fmt in (
-            ("S32_LE", "S32_LE"),
-            ("S24_3_LE", "S24_3_LE"),
-            ("S24_3LE", "S24_3_LE"),
-            ("S24_LE", "S24_4_RJ_LE"),
-            ("S16_LE", "S16_LE"),
-        ):
-            if token in text:
-                best = camilla_fmt
-                break
+        found = list(parse_camilla_formats(text))
+    result = tuple(found)
+    _SUPPORTED_FORMATS_CACHE[device_id] = (now, result)
+    return result
+
+
+def select_best_pcm_format(device_id: str) -> str:
+    """Return the highest supported CamillaDSP ALSA format (S32_LE > S24_3_LE > S24_4_RJ_LE > S16_LE)."""
+    now = time.monotonic()
+    cached = _FORMAT_CACHE.get(device_id)
+    if cached and now - cached[0] < 60.0:
+        return cached[1]
+
+    formats = supported_camilla_formats(device_id)
+    best = formats[0] if formats else "S32_LE"
     _FORMAT_CACHE[device_id] = (now, best)
     return best

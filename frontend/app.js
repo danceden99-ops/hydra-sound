@@ -186,7 +186,9 @@ function updateLiveUI(data) {
   }
 
   $("incoming-format").textContent = formatStream(stream.incoming_rate, stream.incoming_bit_depth, stream.incoming_format);
-  $("outgoing-format").textContent = formatStream(stream.outgoing_rate, stream.outgoing_bit_depth, stream.outgoing_format);
+  let outgoing = formatStream(stream.outgoing_rate, stream.outgoing_bit_depth, stream.outgoing_format);
+  if (stream.outgoing_dither_bits && outgoing !== "—") outgoing += ` · ${stream.outgoing_dither_bits}-bit dithered`;
+  $("outgoing-format").textContent = outgoing;
 
   $("vol-mode-badge").textContent = data.usb_safety_muted ? "MUTED (USB SAFETY)" : volume.mode.toUpperCase();
   currentVolumeMode = volume.mode;
@@ -342,6 +344,7 @@ async function loadInitialConfig() {
 
   $("resample-enabled").checked = cfg.audio.resample_enabled;
   $("dither-24bit-spdif").checked = Boolean(cfg.audio.dither_24bit_spdif);
+  $("dsp-headroom").value = cfg.audio.dsp_headroom_db ?? 3;
   $("resample-rate").value = cfg.audio.resample_rate;
   $("resample-bits").value = cfg.audio.resample_bit_depth;
   $("resample-algo").value = cfg.audio.resample_algorithm;
@@ -361,6 +364,7 @@ async function loadInitialConfig() {
   $("sp-auth").value = cfg.renderers.spotify.auth_mode;
   $("sp-user").value = cfg.renderers.spotify.username;
   $("sp-pass").value = cfg.renderers.spotify.password;
+  $("sp-normalisation").checked = Boolean(cfg.renderers.spotify.normalisation);
 
   $("qb-enabled").checked = cfg.renderers.qobuz.enabled;
   $("qb-auth").value = cfg.renderers.qobuz.auth_mode || "zeroconf";
@@ -440,6 +444,7 @@ $("save-audio").addEventListener("click", async () => {
     bit_perfect: !$("resample-enabled").checked,
     resample_enabled: $("resample-enabled").checked,
     dither_24bit_spdif: $("dither-24bit-spdif").checked,
+    dsp_headroom_db: Math.min(12, Math.max(0, Number($("dsp-headroom").value) || 0)),
     resample_rate: Number($("resample-rate").value),
     resample_bit_depth: Number($("resample-bits").value),
     resample_algorithm: $("resample-algo").value,
@@ -584,6 +589,7 @@ $("save-services").addEventListener("click", async () => {
       username: $("sp-user").value,
       password: $("sp-pass").value,
       bitrate: 320,
+      normalisation: $("sp-normalisation").checked,
     },
     qobuz: {
       enabled: $("qb-enabled").checked,

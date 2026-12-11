@@ -25,7 +25,12 @@ class AudioOutputConfig(BaseModel):
         "SincMedium",
         "SincFast",
     ] = "SincVeryHigh"
-    dither_24bit_spdif: bool = False
+    # On by default: S/PDIF and Toslink carry at most 24 bits, and 24-bit TPDF
+    # dither (~-141 dBFS) is inaudible on true 32-bit DACs. Only used in DSP mode.
+    dither_24bit_spdif: bool = True
+    # Digital headroom (dB) kept free when resampling or EQ/FIR is active, so
+    # inter-sample overs aren't clipped. Folded into the Software volume max limit.
+    dsp_headroom_db: float = Field(default=3.0, ge=0.0, le=12.0)
 
 
 class VolumeConfig(BaseModel):
@@ -71,6 +76,9 @@ class SpotifyConfig(BaseModel):
     username: str = ""
     password: str = ""
     bitrate: int = 320
+    # Spotify loudness normalisation (per-track gain inside the renderer). Off keeps
+    # tracks at their mastered level; Hydra's max-volume limit still caps output.
+    normalisation: bool = False
 
 
 class QobuzConfig(BaseModel):

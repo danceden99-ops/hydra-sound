@@ -32,6 +32,7 @@ def evaluate_health(
     renderers: Optional[Dict[str, dict]] = None,
     hardware_volume_error: Optional[str] = None,
     now: Optional[float] = None,
+    loopback_fallback: bool = False,
 ) -> Dict[str, object]:
     """Grade every readout; overall level is the worst one."""
     now = time.time() if now is None else now
@@ -101,6 +102,17 @@ def evaluate_health(
             )
     if hardware_volume_error:
         issues.append(_issue("hw_volume", "system", "yellow", f"Hardware volume: {hardware_volume_error}"))
+    if loopback_fallback:
+        issues.append(
+            _issue(
+                "dsp_loopback",
+                "dsp",
+                "yellow",
+                "DSP is running via the ALSA Loopback fallback (alsa_cdsp plugin missing): "
+                "streams may be resampled by ALSA before CamillaDSP. "
+                "Re-run scripts/modules/update_camilladsp.sh",
+            )
+        )
 
     level = "green"
     for i in issues:

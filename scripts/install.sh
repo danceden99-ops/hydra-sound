@@ -61,7 +61,16 @@ curl -sSL https://apt.flirc.tv/install.sh | bash || true
 # Install Spotify Connect (librespot), Qobuz Connect (pibuz), & CamillaDSP + alsa_cdsp
 bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
 bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
-bash "$APP_DIR/scripts/modules/update_camilladsp.sh" || true
+if ! bash "$APP_DIR/scripts/modules/update_camilladsp.sh"; then
+  echo ""
+  echo "*****************************************************************"
+  echo "WARNING: CamillaDSP or the alsa_cdsp plugin failed to install."
+  echo "DSP features (software volume, resampling, Room EQ) will run in the"
+  echo "lower-quality Loopback fallback until this is fixed. Re-run:"
+  echo "  sudo bash $APP_DIR/scripts/modules/update_camilladsp.sh"
+  echo "*****************************************************************"
+  echo ""
+fi
 
 # Install systemd service
 cp "$APP_DIR/systemd/hydrasound.service" /etc/systemd/system/hydrasound.service

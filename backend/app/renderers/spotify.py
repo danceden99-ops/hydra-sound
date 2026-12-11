@@ -141,6 +141,7 @@ class SpotifyRenderer(RendererAdapter):
             "audio_buffer_time": 500000,
             "audio_period_count": 4,
             "external_volume": True,
+            "normalisation_disabled": not sc.normalisation,
             "initial_volume": (
                 100
                 if cfg.volume.mode == "disabled"
@@ -192,6 +193,9 @@ class SpotifyRenderer(RendererAdapter):
             cmd.extend(["--format", "S24_3", "--dither", "none"])
         elif best_fmt == "S24_4_RJ_LE":
             cmd.extend(["--format", "S24", "--dither", "none"])
+
+        if sc.normalisation:
+            cmd.append("--enable-volume-normalisation")
 
         if sc.auth_mode == "credentials" and sc.username and sc.password:
             cmd.extend(["--username", sc.username, "--password", sc.password])

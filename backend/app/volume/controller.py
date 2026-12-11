@@ -168,7 +168,10 @@ class VolumeController:
                 for x in re.findall(r"(-?\d+(?:\.\d+)?)\s*dB", line, re.IGNORECASE)
             ]
             all_dbs = db_vals + limit_dbs
-            has_db = bool(all_dbs) and max(all_dbs) <= 0.05
+            # Any dB reading means the control has a dB scale, including mixers that
+            # allow digital gain above 0 dB. Those must be driven in dB (capped at
+            # 0 dB): "100%" on them is positive gain and clips.
+            has_db = bool(all_dbs)
             return has_pvol, has_db
         except Exception:
             return False, False

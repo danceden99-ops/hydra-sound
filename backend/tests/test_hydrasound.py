@@ -310,7 +310,7 @@ def test_percent_to_db_monotonic_and_camilladsp_limit() -> None:
         percent_to_db(60, "logarithmic"), 2
     )
 
-    # Resampling adds Limiter + Dither (for 16/24-bit) and preserves capture_rate
+    # Resampling adds Dither (for 16/24-bit), no hard Limiter, and preserves capture_rate
     audio_res = AudioOutputConfig(
         device_id="hw:1,0",
         resample_enabled=True,
@@ -319,7 +319,7 @@ def test_percent_to_db_monotonic_and_camilladsp_limit() -> None:
     )
     cfg_res = build_camilladsp_config(audio_res, vol, capture_rate=96000)
     assert cfg_res["devices"]["capture_samplerate"] == 96000
-    assert "dsp_limiter" in cfg_res["filters"]
+    assert "dsp_limiter" not in cfg_res["filters"]
     assert "dsp_dither" in cfg_res["filters"]
 
 
@@ -555,7 +555,7 @@ def test_bit_depth_24_resolves_s24_4_rj_le_and_format_cache_clears(monkeypatch) 
     from app.audio import alsa as alsa_mod
     from app.audio import camilladsp as cdsp_mod
 
-    monkeypatch.setattr(cdsp_mod, "select_best_pcm_format", lambda dev: "S24_4_RJ_LE")
+    monkeypatch.setattr(cdsp_mod, "supported_camilla_formats", lambda dev: ("S24_4_RJ_LE", "S16_LE"))
     assert cdsp_mod.bit_depth_to_alsa_format(24, "hw:1,0") == "S24_4_RJ_LE"
 
     alsa_mod._FORMAT_CACHE["hw:1,0"] = (999999999.0, "S32_LE")

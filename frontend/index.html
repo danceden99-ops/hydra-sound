@@ -109,7 +109,11 @@
         </label>
         <label class="checkbox-row">
           <input type="checkbox" id="dither-24bit-spdif" />
-          <span>24-bit S/PDIF Dither (for 32-bit USB-to-S/PDIF bridges)</span>
+          <span>24-bit Dither on 32-bit Output (keep on for USB-to-S/PDIF bridges and 24-bit DACs; inaudible otherwise)</span>
+        </label>
+        <label>
+          DSP Headroom (dB, used when resampling or Room EQ is active)
+          <input type="number" id="dsp-headroom" min="0" max="12" step="0.5" value="3" />
         </label>
         <label>
           Target Sample Rate (Hz)
@@ -381,6 +385,10 @@
             <label>Username <input type="text" id="sp-user" /></label>
             <label>Password <input type="password" id="sp-pass" /></label>
           </div>
+          <label class="checkbox-row">
+            <input type="checkbox" id="sp-normalisation" />
+            <span>Loudness Normalisation (evens out track levels; off = tracks play at their mastered level, still capped by Max Volume)</span>
+          </label>
         </div>
 
         <div class="service-item">
