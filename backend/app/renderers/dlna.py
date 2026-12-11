@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import html
+import json
 import logging
+import queue
+import re
 import shutil
 import subprocess
+import threading
 import time
+import urllib.request
+from urllib.parse import unquote, urlparse
 
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
@@ -23,6 +30,56 @@ AUDIO_PIPE_TEMPLATE = (
     'audioconvert ! audioresample quality=10 ! alsasink device="{device}"'
 )
 
+EVENT_URL = "http://127.0.0.1:8000/api/internal/event"
+
+# gmediarender (started with --logfile=stdout) logs every UPnP state change as
+#   INFO  [2026-12-11 16:08:51.123456 | transport] TransportState: PLAYING
+# TransportState is one of STOPPED, PLAYING, TRANSITIONING, PAUSED_PLAYBACK.
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_INFO_LINE_RE = re.compile(r"^INFO\s+\[")
+_TRANSPORT_STATE_RE = re.compile(r"\|\s*transport\]\s*TransportState:\s*([A-Z_]+)")
+_TRACK_META_RE = re.compile(r"\|\s*transport\]\s*CurrentTrackMetaData:\s*(.*)")
+_SET_URI_RE = re.compile(r"\|\s*gstreamer\]\s*Set uri to '([^']*)'")
+_TITLE_RE = re.compile(r"<dc:title>(.*?)</dc:title>", re.DOTALL)
+_ARTIST_RE = re.compile(r"<upnp:artist[^>]*>(.*?)</upnp:artist>", re.DOTALL)
+_CREATOR_RE = re.compile(r"<dc:creator>(.*?)</dc:creator>", re.DOTALL)
+
+# File extension of the stream URL -> label for the "Incoming Stream" display.
+# gmediarender does not log the decoded sample rate or bit depth, so only the
+# container/codec can be reported for DLNA.
+_FORMAT_BY_EXT = {
+    "flac": "FLAC",
+    "wav": "WAV (PCM)",
+    "rf64": "WAV (PCM)",
+    "raw": "LPCM",
+    "l16": "LPCM",
+    "mp3": "MP3",
+    "aac": "AAC",
+    "m4a": "AAC",
+    "ogg": "Ogg Vorbis",
+    "opus": "Opus",
+}
+
+
+def format_from_uri(uri: str) -> str:
+    """Best-effort codec label from a DLNA stream URL (e.g. .../swyh.flac -> FLAC)."""
+    if not uri:
+        return ""
+    path = unquote(urlparse(uri).path)
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return _FORMAT_BY_EXT.get(ext, "DLNA stream")
+
+
+def parse_track_metadata(didl: str) -> tuple[str, str]:
+    """Extract (title, artist) from a DIDL-Lite fragment; empty strings if absent."""
+    text = html.unescape(didl) if "&lt;" in didl else didl
+    title = _TITLE_RE.search(text)
+    artist = _ARTIST_RE.search(text) or _CREATOR_RE.search(text)
+    return (
+        html.unescape(title.group(1)).strip() if title else "",
+        html.unescape(artist.group(1)).strip() if artist else "",
+    )
+
 
 class DLNARenderer(RendererAdapter):
     meta = RendererMetadata(
@@ -37,6 +94,16 @@ class DLNARenderer(RendererAdapter):
     def __init__(self) -> None:
         super().__init__()
         self._audiopipe_ok: tuple[float, bool] | None = None
+        # Playback tracking: gmediarender cannot run a hook script, so Hydra reads
+        # its transport-state log lines instead and reports them to the orchestrator.
+        self._transport_state = "STOPPED"
+        self._reported: str | None = None  # last event sent: play | pause | stop
+        self._track_uri = ""
+        self._title = ""
+        self._artist = ""
+        self._events: queue.Queue[dict] = queue.Queue()
+        self._sender: threading.Thread | None = None
+        self._sender_lock = threading.Lock()
 
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.dlna.enabled
@@ -79,4 +146,118 @@ class DLNARenderer(RendererAdapter):
         # 0 dB = unity: gmrender only applies a negative initial dB, so playbin's
         # software volume stays at 1.0 (passthrough) unless a DLNA app moves it.
         cmd += ["--gstout-initial-volume-db", "0"]
+        # Log to stdout so Hydra can see play/pause/stop (see _update_connection_state).
+        cmd += ["--logfile=stdout"]
         return cmd
+
+    # ------------------------------------------------------------------
+    # Playback detection
+    # ------------------------------------------------------------------
+
+    def _should_log_line(self, line: str) -> bool:
+        # --logfile=stdout makes gmediarender print every UPnP variable change at
+        # INFO level; keep those out of the Hydra log. Errors and banners still show.
+        return not _INFO_LINE_RE.match(_ANSI_RE.sub("", line))
+
+    def _update_connection_state(self, line: str) -> None:
+        clean = _ANSI_RE.sub("", line)
+
+        match = _TRANSPORT_STATE_RE.search(clean)
+        if match:
+            self._on_transport_state(match.group(1))
+            return
+        match = _SET_URI_RE.search(clean)
+        if match:
+            self._track_uri = match.group(1)
+            return
+        match = _TRACK_META_RE.search(clean)
+        if match:
+            title, artist = parse_track_metadata(match.group(1))
+            if title or artist:
+                self._title, self._artist = title, artist
+                if self._reported == "play":
+                    self._post({"event": "metadata", "title": title, "artist": artist})
+            return
+        if _INFO_LINE_RE.match(clean) or clean.lstrip().startswith("<"):
+            # Other variable-change noise or wrapped DIDL XML: not a status signal,
+            # and a track title must not trip the base class's "fatal"/"ERROR" checks.
+            return
+        super()._update_connection_state(clean)
+
+    def _on_transport_state(self, state: str) -> None:
+        if state == self._transport_state:
+            return
+        self._transport_state = state
+        logger.info("[dlna] transport state: %s", state)
+        if state == "PLAYING":
+            self.connection_status = "connected"
+            self.connection_detail = "Streaming"
+            self._report_play()
+        elif state == "PAUSED_PLAYBACK":
+            self._report("pause")
+        elif state == "STOPPED":
+            if self.connection_status in ("connected", "error"):
+                self.connection_status = "advertising"
+                self.connection_detail = "Discoverable on LAN"
+            self._report("stop")
+        # TRANSITIONING is the brief buffering phase between Play and PLAYING.
+
+    def _report_play(self) -> None:
+        if self._reported == "play":
+            return
+        self._reported = "play"
+        self._post(
+            {
+                "event": "play",
+                "incoming_format": format_from_uri(self._track_uri),
+                "title": self._title,
+                "artist": self._artist,
+            }
+        )
+
+    def _report(self, event: str) -> None:
+        # Only report stop/pause when a play was reported, and never twice in a row.
+        if self._reported is None or self._reported == event:
+            return
+        self._reported = event
+        self._post({"event": event})
+
+    def _post(self, payload: dict) -> None:
+        """Queue an event for the orchestrator (one sender thread keeps them ordered)."""
+        self._events.put({"source": "dlna", **payload})
+        with self._sender_lock:
+            if self._sender is None or not self._sender.is_alive():
+                self._sender = threading.Thread(target=self._send_loop, daemon=True)
+                self._sender.start()
+
+    def _send_loop(self) -> None:
+        while True:
+            try:
+                payload = self._events.get(timeout=30)
+            except queue.Empty:
+                return
+            try:
+                req = urllib.request.Request(
+                    EVENT_URL,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    pass
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        # If gmediarender goes away mid-stream (restart, crash, config change),
+        # release the orchestrator's stream lock so the display does not stay stuck.
+        was_active = self._reported in ("play", "pause")
+        super().stop()
+        self._transport_state = "STOPPED"
+        self._track_uri = ""
+        self._title = self._artist = ""
+        if was_active:
+            self._reported = "stop"
+            self._post({"event": "stop"})
+        else:
+            self._reported = None
