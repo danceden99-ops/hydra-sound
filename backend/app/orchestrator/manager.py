@@ -40,7 +40,7 @@ class StreamInfo:
     outgoing_format: str = ""
     outgoing_rate: Optional[int] = None
     outgoing_bit_depth: Optional[int] = None
-    outgoing_dither_bits: Optional[int] = None
+    outgoing_dither_bits: int | None = None
     pause_remaining_seconds: Optional[int] = None
 
 
@@ -266,10 +266,7 @@ class StreamOrchestrator:
             or cfg.eq.has_active_processing()
         )
         if processing:
-            try:
-                self.stream.outgoing_dither_bits = resolve_output_format(cfg.audio)[1]
-            except Exception:
-                self.stream.outgoing_dither_bits = None
+            self.stream.outgoing_dither_bits = resolve_output_format(cfg.audio)[1]
         hw = probe_active_hw_params(cfg.audio.device_id)
         if hw.rate:
             self.stream.outgoing_rate = hw.rate

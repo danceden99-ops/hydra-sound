@@ -177,14 +177,11 @@ async def get_audio_health(state=None, cfg: Optional[HydraConfig] = None) -> dic
 
 def _dsp_uses_loopback(state, cfg: HydraConfig) -> bool:
     """True when DSP is required but alsa_cdsp is missing (Loopback fallback)."""
-    try:
-        from app.audio.camilladsp import has_alsa_cdsp
+    from app.audio.camilladsp import has_alsa_cdsp
 
-        if has_alsa_cdsp():  # cheap file check first; the normal case
-            return False
-        return bool(state.orchestrator.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq))
-    except Exception:
+    if has_alsa_cdsp():  # cheap file check first; the normal case
         return False
+    return bool(state.orchestrator.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq))
 
 
 @router.post("/diagnostics/xruns/reset")

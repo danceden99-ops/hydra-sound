@@ -4,27 +4,27 @@ max-volume invariants, mixer unity, Loopback warning and renderer settings."""
 from __future__ import annotations
 
 import itertools
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.audio import alsa as alsa_mod  # noqa: E402
-from app.audio import camilladsp as cdsp_mod  # noqa: E402
-from app.audio.camilladsp import (  # noqa: E402
+from app.audio import alsa as alsa_mod
+from app.audio import camilladsp as cdsp_mod
+from app.audio.camilladsp import (
     build_camilladsp_config,
     compute_dsp_headroom_gain_db,
     get_effective_max_volume,
     percent_to_db,
     resolve_output_format,
 )
-from app.config import (  # noqa: E402
+from app.config import (
     AudioOutputConfig,
     EQBand,
     EQPreset,
@@ -32,7 +32,7 @@ from app.config import (  # noqa: E402
     RoomEQConfig,
     VolumeConfig,
 )
-from app.system.health import evaluate_health  # noqa: E402
+from app.system.health import evaluate_health
 
 # Playback section of /proc/asound/cardX/stream0 for an SMSL PO100 (XMOS USB->S/PDIF).
 PO100_STREAM0 = """
@@ -193,9 +193,9 @@ def test_headroom_can_be_disabled():
 
 
 def test_headroom_setting_is_bounded():
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         AudioOutputConfig(dsp_headroom_db=-1.0)
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         AudioOutputConfig(dsp_headroom_db=20.0)
 
 
@@ -312,8 +312,8 @@ def _controller():
 
 
 def test_unity_reset_uses_0db_on_mixer_with_positive_gain(monkeypatch):
-    import app.audio.alsa as alsa
-    import app.volume.controller as vc
+    from app.audio import alsa
+    from app.volume import controller as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -327,8 +327,8 @@ def test_unity_reset_uses_0db_on_mixer_with_positive_gain(monkeypatch):
 
 
 def test_hardware_volume_never_above_0db_on_positive_gain_mixer(monkeypatch):
-    import app.audio.alsa as alsa
-    import app.volume.controller as vc
+    from app.audio import alsa
+    from app.volume import controller as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -342,8 +342,8 @@ def test_hardware_volume_never_above_0db_on_positive_gain_mixer(monkeypatch):
 
 
 def test_hardware_volume_clamped_to_max(monkeypatch):
-    import app.audio.alsa as alsa
-    import app.volume.controller as vc
+    from app.audio import alsa
+    from app.volume import controller as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -357,8 +357,8 @@ def test_hardware_volume_clamped_to_max(monkeypatch):
 
 
 def test_mixer_without_db_scale_still_uses_percent(monkeypatch):
-    import app.audio.alsa as alsa
-    import app.volume.controller as vc
+    from app.audio import alsa
+    from app.volume import controller as vc
 
     calls: list = []
     fake = _fake_amixer(NO_DB_MIXER, calls)
@@ -389,7 +389,6 @@ def test_loopback_fallback_is_flagged_yellow():
 
 def test_go_librespot_normalisation_disabled_by_default(tmp_path, monkeypatch):
     import yaml
-
     from app.renderers import spotify as sp
 
     monkeypatch.setattr(sp, "GO_LIBRESPOT_CONFIG_DIR", tmp_path)
@@ -451,3 +450,19 @@ def test_dlna_hdmi_device_is_quoted_in_pipe(monkeypatch):
     cfg.audio.device_name = "vc4-hdmi-0"
     cmd = r.build_command(cfg, "hw:0,0")
     assert 'device="hdmi:CARD=vc4hdmi0,DEV=0"' in cmd[cmd.index("--gstout-audiopipe") + 1]
+
+
+def test_pibuz_normalisation_pinned_off_and_volume_not_applied():
+    from app.renderers.qobuz import QobuzRenderer
+
+    r = QobuzRenderer()
+    cfg = HydraConfig()
+    cfg.volume.mode = "software"
+    r.build_command(cfg, "camilladsp")
+    settings = dict(r._pending_settings)
+    assert settings["audio.normalization_enabled"] == "false"
+    # "external": pibuz reports the Qobuz app's volume to Hydra but never applies it.
+    assert settings["qconnect.volume_mode"] == "external"
+    cfg.volume.mode = "disabled"
+    r.build_command(cfg, "camilladsp")
+    assert dict(r._pending_settings)["qconnect.volume_mode"] == "locked"

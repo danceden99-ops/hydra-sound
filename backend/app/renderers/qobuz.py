@@ -224,6 +224,9 @@ class QobuzRenderer(RendererAdapter):
             ("qconnect.volume_mode", volume_mode),
             ("audio.backend", "alsa"),
             ("audio.alsa_plugin", alsa_plugin),
+            # Keep pibuz's loudness normalisation off (its default) so samples stay
+            # bit-perfect; pinned so a pibuz update or settings reset can't enable it.
+            ("audio.normalization_enabled", "false"),
             ("audio.device", target_device),
             # Smaller L2 cache, kept in RAM via XDG_CACHE_HOME (see extra_env); its files
             # don't survive a pibuz restart anyway, so the SD card gains nothing from them.

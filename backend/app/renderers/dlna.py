@@ -6,7 +6,6 @@ import logging
 import shutil
 import subprocess
 import time
-from typing import Optional
 
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
@@ -37,7 +36,7 @@ class DLNARenderer(RendererAdapter):
 
     def __init__(self) -> None:
         super().__init__()
-        self._audiopipe_ok: Optional[tuple[float, bool]] = None
+        self._audiopipe_ok: tuple[float, bool] | None = None
 
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.dlna.enabled
@@ -55,9 +54,10 @@ class DLNARenderer(RendererAdapter):
                     capture_output=True,
                     text=True,
                     timeout=3,
+                    check=False,
                 )
                 ok = "gstout-audiopipe" in ((res.stdout or "") + (res.stderr or ""))
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError) as exc:
                 logger.info("gmediarender option check failed (%s); using plain alsasink.", exc)
         self._audiopipe_ok = (now, ok)
         return ok

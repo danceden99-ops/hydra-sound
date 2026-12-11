@@ -88,7 +88,7 @@ def bit_depth_to_alsa_format(bit_depth: int, device_id: str = "") -> str:
 _FORMAT_BITS = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_RJ_LE": 24, "S32_LE": 32}
 
 
-def resolve_output_format(audio_cfg: AudioOutputConfig) -> tuple[str, Optional[int]]:
+def resolve_output_format(audio_cfg: AudioOutputConfig) -> tuple[str, int | None]:
     """Return (CamillaDSP playback format, dither bits or None) for DSP mode.
 
     Dither is applied whenever the output word is shorter than the 64-bit float
@@ -97,7 +97,7 @@ def resolve_output_format(audio_cfg: AudioOutputConfig) -> tuple[str, Optional[i
     digital-link dither is enabled (S/PDIF and Toslink carry at most 24 bits).
     """
     if audio_cfg.resample_enabled:
-        requested: Optional[int] = audio_cfg.resample_bit_depth
+        requested: int | None = audio_cfg.resample_bit_depth
         fmt = bit_depth_to_alsa_format(audio_cfg.resample_bit_depth, audio_cfg.device_id)
     else:
         requested = None
@@ -151,7 +151,7 @@ def compute_dsp_headroom_gain_db(
     audio_cfg: AudioOutputConfig,
     volume_cfg: VolumeConfig,
     eq_active: bool = False,
-    fir_rate: Optional[int] = None,
+    fir_rate: int | None = None,
 ) -> float:
     """Return the extra (always <= 0 dB) gain that keeps resampler/EQ overs below 0 dBFS.
 
