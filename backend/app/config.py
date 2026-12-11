@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -51,7 +51,7 @@ class IRConfig(BaseModel):
     flirc_key_vol_up: str = "KEY_VOLUMEUP"
     flirc_key_vol_down: str = "KEY_VOLUMEDOWN"
     flirc_key_mute: str = "KEY_MUTE"
-    gpio_keymap: Dict[str, int] = Field(default_factory=dict)
+    gpio_keymap: dict[str, int] = Field(default_factory=dict)
 
 
 class NetworkConfig(BaseModel):
@@ -137,24 +137,24 @@ class EQPreset(BaseModel):
     name: str
     source_type: Literal["manual", "rew_filters", "rew_measurement_auto", "rephase_fir"] = "manual"
     target_curve: Literal["harman", "flat"] = "harman"
-    bands: List[EQBand] = Field(default_factory=list)
+    bands: list[EQBand] = Field(default_factory=list)
     left_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
     right_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
-    left_impulse_path: Optional[str] = None
-    right_impulse_path: Optional[str] = None
-    impulse_sample_rate: Optional[int] = None
-    impulse_taps: Optional[int] = None
+    left_impulse_path: str | None = None
+    right_impulse_path: str | None = None
+    impulse_sample_rate: int | None = None
+    impulse_taps: int | None = None
     impulse_peak_gain_db: float = 0.0
-    measurement_freqs: List[float] = Field(default_factory=list)
-    measurement_spl: List[float] = Field(default_factory=list)
+    measurement_freqs: list[float] = Field(default_factory=list)
+    measurement_spl: list[float] = Field(default_factory=list)
 
 
 class RoomEQConfig(BaseModel):
     enabled: bool = False
-    active_preset_id: Optional[str] = None
-    presets: List[EQPreset] = Field(default_factory=list)
+    active_preset_id: str | None = None
+    presets: list[EQPreset] = Field(default_factory=list)
 
-    def get_active_preset(self) -> Optional[EQPreset]:
+    def get_active_preset(self) -> EQPreset | None:
         if not self.enabled or not self.active_preset_id:
             return None
         for p in self.presets:
@@ -188,7 +188,7 @@ class HydraConfig(BaseModel):
 class ConfigStore:
     """Thread-safe JSON-backed configuration store."""
 
-    def __init__(self, path: Optional[Path] = None) -> None:
+    def __init__(self, path: Path | None = None) -> None:
         default_path = Path(
             os.environ.get("HYDRA_CONFIG_PATH", "/etc/hydrasound/config.json")
         )

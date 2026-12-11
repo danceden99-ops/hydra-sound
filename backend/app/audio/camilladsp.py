@@ -9,11 +9,9 @@ import math
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 import websockets
 import yaml
-
 from app.audio.alsa import select_best_pcm_format, supported_camilla_formats
 from app.audio.eq import compute_max_boost_db
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
@@ -127,7 +125,7 @@ def percent_to_db(percent: int, curve: str = "logarithmic", min_db: float = -80.
     return round(max(min_db, db), 2)
 
 
-def get_hard_max_volume() -> Optional[int]:
+def get_hard_max_volume() -> int | None:
     """Return optional OS-level HYDRA_HARD_MAX_VOLUME (0..100), or None if unset."""
     hard_cap_env = os.environ.get("HYDRA_HARD_MAX_VOLUME")
     if hard_cap_env is None:
@@ -177,7 +175,7 @@ def build_camilladsp_config(
     capture_device: str = "hw:Loopback,1,0",
     capture_rate: int = 44100,
     use_alsa_cdsp: bool = False,
-    eq_cfg: Optional[RoomEQConfig] = None,
+    eq_cfg: RoomEQConfig | None = None,
 ) -> dict:
     """Build a 64-bit float internal precision CamillaDSP YAML dictionary."""
     preset = eq_cfg.get_active_preset() if (eq_cfg and eq_cfg.has_active_processing()) else None
@@ -393,11 +391,11 @@ def build_camilladsp_config(
 class CamillaDSPManager:
     """Manages the CamillaDSP daemon and real-time 32-bit+ volume updates."""
 
-    def __init__(self, config_path: Optional[Path] = None) -> None:
+    def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or _default_camilla_config_path()
         self.template_path = self.config_path.parent / "camilladsp_in.yml"
         self.statefile_path = self.config_path.parent / "camilladsp_state.yml"
-        self._proc: Optional[subprocess.Popen] = None
+        self._proc: subprocess.Popen | None = None
         self.running = False
         self._cdsp_mode = False
 
@@ -416,7 +414,7 @@ class CamillaDSPManager:
         self,
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> str:
         """Render CamillaDSP YAML template with unquoted alsa_cdsp substitution tokens."""
         data = build_camilladsp_config(
@@ -432,7 +430,7 @@ class CamillaDSPManager:
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
         asound_conf_path: Path = Path("/etc/asound.conf"),
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> None:
         """Configure alsa_cdsp template, config_cmd script, and /etc/asound.conf."""
         self.stop()
@@ -472,14 +470,14 @@ class CamillaDSPManager:
             "}\n"
         )
         try:
-            if asound_conf_path.parent.exists() and os.access(
+            parent_writable = asound_conf_path.parent.exists() and os.access(
                 asound_conf_path.parent, os.W_OK
+            )
+            if parent_writable and (
+                not asound_conf_path.exists()
+                or asound_conf_path.read_text(encoding="utf-8") != asound_body
             ):
-                if (
-                    not asound_conf_path.exists()
-                    or asound_conf_path.read_text(encoding="utf-8") != asound_body
-                ):
-                    asound_conf_path.write_text(asound_body, encoding="utf-8")
+                asound_conf_path.write_text(asound_body, encoding="utf-8")
         except Exception as exc:
             logger.warning("Failed to update %s for alsa_cdsp: %s", asound_conf_path, exc)
 
@@ -488,7 +486,7 @@ class CamillaDSPManager:
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
         capture_rate: int = 44100,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> Path:
         data = build_camilladsp_config(
             audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg
@@ -501,7 +499,7 @@ class CamillaDSPManager:
         audio_cfg: AudioOutputConfig,
         volume_cfg: VolumeConfig,
         capture_rate: int = 44100,
-        eq_cfg: Optional[RoomEQConfig] = None,
+        eq_cfg: RoomEQConfig | None = None,
     ) -> None:
         self._cdsp_mode = False
         new_yaml = yaml.safe_dump(
@@ -604,7 +602,7 @@ class CamillaDSPManager:
             )
             return
         uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for attempt in range(12):
             if not self.running or (self._proc and self._proc.poll() is not None):
                 return

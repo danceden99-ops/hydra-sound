@@ -1,0 +1,9 @@
+# Ruff configuration for Hydra Sound (CI pins the Ruff version in .github/workflows/ci.yml).
+# Raspberry Pi OS Bookworm or newer ships Python 3.11+.
+target-version = "py311"
+
+[lint]
+# Ruff's default rule set, minus patterns this daemon uses on purpose: ALSA,
+# mixer, network and renderer probes must never crash the audio service, so
+# broad `except Exception` handlers (some followed by pass/continue) are deliberate.
+extend-ignore = ["BLE001", "S110", "S112"]

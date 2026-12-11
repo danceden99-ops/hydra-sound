@@ -9,13 +9,17 @@ import subprocess
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
-from app.system.os_tuning import PIBUZ_CACHE_HOME, PIBUZ_DISK_CACHE_MB, ensure_runtime_dirs
+from app.system.os_tuning import (
+    PIBUZ_CACHE_HOME,
+    PIBUZ_DISK_CACHE_MB,
+    ensure_runtime_dirs,
+)
 
 _STREAM_INFO_RE = re.compile(r"(\d+)Hz,\s*\d+\s*(?:ch|channels?),\s*(\d+)-bit")
 _VOLUME_RE = re.compile(r"Renderer updated:.*?volume=Some\((\d+)\)")
@@ -73,14 +77,14 @@ class QobuzRenderer(RendererAdapter):
 
     def __init__(self) -> None:
         super().__init__()
-        self._last_rate: Optional[int] = None
-        self._last_bits: Optional[int] = None
-        self._on_client_volume: Optional[Callable[[int], None]] = None
+        self._last_rate: int | None = None
+        self._last_bits: int | None = None
+        self._on_client_volume: Callable[[int], None] | None = None
         self._last_pushed_at: float = 0.0
-        self._last_reported_vol: Optional[int] = None
+        self._last_reported_vol: int | None = None
         self._pending_settings: list[tuple[str, str]] = []
 
-    def set_volume_callback(self, cb: Optional[Callable[[int], None]]) -> None:
+    def set_volume_callback(self, cb: Callable[[int], None] | None) -> None:
         """Register callback invoked when the Qobuz app changes volume."""
         self._on_client_volume = cb
 
@@ -114,14 +118,15 @@ class QobuzRenderer(RendererAdapter):
         return cfg.renderers.qobuz.enabled
 
     def _should_log_line(self, line: str) -> bool:
-        if " INFO " in line and (
-            "[QConnect/Decode]" in line
-            or "[QConnect/Transport]" in line
-            or "[QConnect] Session management:" in line
-            or "Renderer command applied:" in line
-        ):
-            return False
-        return True
+        return not (
+            " INFO " in line
+            and (
+                "[QConnect/Decode]" in line
+                or "[QConnect/Transport]" in line
+                or "[QConnect] Session management:" in line
+                or "Renderer command applied:" in line
+            )
+        )
 
     def _update_connection_state(self, line: str) -> None:
         super()._update_connection_state(line)
@@ -137,6 +142,7 @@ class QobuzRenderer(RendererAdapter):
                             ["pibuz", "settings", "set", key, value],
                             capture_output=True,
                             timeout=3,
+                            check=False,
                         )
                     except Exception:
                         pass

@@ -7,7 +7,7 @@ import logging
 import re
 import threading
 import time
-from typing import Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
 
 from app.audio.alsa import (
     find_device_by_identity,
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 _CARD_NUM_RE = re.compile(r"(?:card|controlC)(\d+)$")
 
 
-def _extract_card_index(device_id: str) -> Optional[int]:
+def _extract_card_index(device_id: str) -> int | None:
     if not device_id.startswith("hw:"):
         return None
     try:
@@ -44,7 +44,7 @@ class USBHotplugMonitor:
 
     def __init__(self) -> None:
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
         self.usb_disconnected: bool = False
 
     def start(

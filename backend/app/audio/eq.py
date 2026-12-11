@@ -7,8 +7,9 @@ import math
 import os
 import re
 import struct
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING
 
 import yaml
 
@@ -48,9 +49,9 @@ def _to_float(val: str) -> float:
     return float(val.replace(",", ".").strip())
 
 
-def parse_rew_filter_text(text: str, channel: str = "both") -> List[EQBand]:
+def parse_rew_filter_text(text: str, channel: str = "both") -> list[EQBand]:
     """Parse REW 'Export filter settings as text' lines into validated EQBand objects."""
-    bands: List[EQBand] = []
+    bands: list[EQBand] = []
     for line in text.splitlines():
         m = _REW_LINE_RE.search(line.strip())
         if not m:
@@ -77,7 +78,7 @@ def parse_rew_filter_text(text: str, channel: str = "both") -> List[EQBand]:
     return bands
 
 
-def parse_rew_camilladsp_yaml(text: str, channel: str = "both") -> List[EQBand]:
+def parse_rew_camilladsp_yaml(text: str, channel: str = "both") -> list[EQBand]:
     """Parse REW CamillaDSP YAML export into validated EQBand objects."""
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
@@ -85,8 +86,8 @@ def parse_rew_camilladsp_yaml(text: str, channel: str = "both") -> List[EQBand]:
     filters = data.get("filters")
     if not isinstance(filters, dict):
         return []
-    bands: List[EQBand] = []
-    for _, fdef in filters.items():
+    bands: list[EQBand] = []
+    for fdef in filters.values():
         if not isinstance(fdef, dict) or fdef.get("type") != "Biquad":
             continue
         params = fdef.get("parameters")
@@ -117,12 +118,12 @@ def parse_rew_camilladsp_yaml(text: str, channel: str = "both") -> List[EQBand]:
     return bands
 
 
-def parse_rew_measurement(text: str) -> Tuple[List[float], List[float]]:
+def parse_rew_measurement(text: str) -> tuple[list[float], list[float]]:
     """Parse REW measurement .txt/.frd (Freq SPL [Phase]) skipping * / # comments."""
     pairs: dict[float, float] = {}
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith("*") or line.startswith("#"):
+        if not line or line.startswith(("*", "#")):
             continue
         parts = re.split(r"[\s,;]+", line)
         if len(parts) < 2:
@@ -142,7 +143,7 @@ def parse_rew_measurement(text: str) -> Tuple[List[float], List[float]]:
 
 def downsample_curve_for_preview(
     freqs: Iterable[float], spl: Iterable[float], n_points: int = 160
-) -> Tuple[List[float], List[float]]:
+) -> tuple[list[float], list[float]]:
     """Interpolate a measurement curve onto compact log-spaced points for JSON storage."""
     import numpy as np
 
@@ -157,12 +158,12 @@ def downsample_curve_for_preview(
     return [round(float(x), 2) for x in grid], [round(float(y), 2) for y in interp]
 
 
-def target_curve_db(freqs_hz: Iterable[float], target: str = "harman") -> List[float]:
+def target_curve_db(freqs_hz: Iterable[float], target: str = "harman") -> list[float]:
     """Return relative target response (dB) at freqs_hz."""
     freqs_list = list(freqs_hz)
     if target == "flat":
         return [0.0 for _ in freqs_list]
-    out: List[float] = []
+    out: list[float] = []
     denom = math.log10(20000.0) - math.log10(1000.0)
     for f in freqs_list:
         fc = max(20.0, min(20000.0, float(f)))
@@ -173,7 +174,7 @@ def target_curve_db(freqs_hz: Iterable[float], target: str = "harman") -> List[f
     return out
 
 
-def _variable_octave_smooth(freqs: "np.ndarray", spl: "np.ndarray") -> "np.ndarray":
+def _variable_octave_smooth(freqs: np.ndarray, spl: np.ndarray) -> np.ndarray:
     """Apply 1/12-oct (<250 Hz), 1/6-oct (250-2k Hz), and 1/3-oct (>2k Hz) smoothing."""
     import numpy as np
 
@@ -193,7 +194,7 @@ def _variable_octave_smooth(freqs: "np.ndarray", spl: "np.ndarray") -> "np.ndarr
 
 def biquad_magnitude_db(
     btype: str, freq: float, gain_db: float, q: float, freqs_hz: Iterable[float], fs: float = 48000.0
-) -> List[float]:
+) -> list[float]:
     """Compute Audio-EQ-Cookbook biquad magnitude response in dB."""
     freqs_list = list(freqs_hz)
     f0 = min(freq, fs * 0.49)
@@ -243,7 +244,7 @@ def biquad_magnitude_db(
     else:
         return [0.0 for _ in freqs_list]
 
-    out: List[float] = []
+    out: list[float] = []
     f_cap = fs * 0.495
     for f in freqs_list:
         w = 2.0 * math.pi * max(1.0, min(f_cap, float(f))) / fs
@@ -258,7 +259,7 @@ def biquad_magnitude_db(
 
 def evaluate_bands_db(
     bands: Iterable[EQBand], channel: str, freqs_hz: Iterable[float], fs: float = 48000.0
-) -> List[float]:
+) -> list[float]:
     """Sum enabled biquad magnitude responses (dB) for a given channel."""
     freqs_list = list(freqs_hz)
     total = [0.0] * len(freqs_list)
@@ -293,7 +294,7 @@ def auto_eq_from_measurement(
     target_curve: str = "harman",
     channel: str = "both",
     max_bands: int = 10,
-) -> Tuple[List[EQBand], List[float], List[float]]:
+) -> tuple[list[EQBand], list[float], list[float]]:
     """Generate cut-biased, null-safe Peaking Biquad filters from a REW measurement."""
     try:
         import numpy as np
@@ -325,7 +326,7 @@ def auto_eq_from_measurement(
     # Give slightly higher priority to bass/low-mid room modes (25 - 500 Hz)
     weights = np.where(grid <= 500.0, weights * 1.4, weights)
 
-    bands: List[EQBand] = []
+    bands: list[EQBand] = []
     q_candidates = (1.2, 2.0, 3.5, 6.0, 9.0)
     current_err = residual.copy()
 
@@ -346,8 +347,8 @@ def auto_eq_from_measurement(
             q_choices = (1.0, 1.5, 2.0)
 
         best_score = float(np.sum((current_err ** 2) * weights))
-        best_band: Optional[EQBand] = None
-        best_resp: Optional[np.ndarray] = None
+        best_band: EQBand | None = None
+        best_resp: np.ndarray | None = None
 
         for q in q_choices:
             resp = np.asarray(biquad_magnitude_db("Peaking", fc, target_gain, q, grid), dtype=np.float64)
@@ -375,7 +376,7 @@ def auto_eq_from_measurement(
     return bands, preview_f, preview_s
 
 
-def _parse_wav_bytes(raw: bytes, channel_idx: int = 0) -> Tuple["np.ndarray", int]:
+def _parse_wav_bytes(raw: bytes, channel_idx: int = 0) -> tuple[np.ndarray, int]:
     """Decode PCM (16/24/32-bit) or IEEE float (32/64-bit) WAV bytes into float64 taps."""
     import numpy as np
     if len(raw) < 44 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
@@ -440,7 +441,7 @@ def _parse_wav_bytes(raw: bytes, channel_idx: int = 0) -> Tuple["np.ndarray", in
     return arr, int(sample_rate)
 
 
-def _write_float32_wav(path: Path, taps: "np.ndarray", sample_rate: int) -> None:
+def _write_float32_wav(path: Path, taps: np.ndarray, sample_rate: int) -> None:
     """Write mono 32-bit IEEE float WAV impulse file for CamillaDSP Conv."""
     import numpy as np
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -476,7 +477,7 @@ class ImpulseFormatError(ValueError):
         self.fix = fix
 
 
-def _parse_text_taps(raw: bytes) -> "np.ndarray":
+def _parse_text_taps(raw: bytes) -> np.ndarray:
     """Parse a one-tap-per-line text impulse (rePhase / DecayCore / miniDSP style).
 
     Raises ImpulseFormatError with a readable message instead of a bare float() error.
@@ -484,10 +485,10 @@ def _parse_text_taps(raw: bytes) -> "np.ndarray":
     import numpy as np
 
     text = raw.decode("utf-8", errors="replace")
-    rows: List[List[str]] = []
+    rows: list[list[str]] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         s = line.strip()
-        if not s or s.startswith("*") or s.startswith("#"):
+        if not s or s.startswith(("*", "#")):
             continue
         low = s.lower()
         if re.match(r"filter\s+\d+\s*:", low) or "biquad" in low or re.search(r"\bb0\s*=", low):
@@ -519,7 +520,7 @@ def _parse_text_taps(raw: bytes) -> "np.ndarray":
             "text file or, better, as a mono WAV.",
         )
 
-    vals: List[float] = []
+    vals: list[float] = []
     for r in rows:
         for tok in r:
             try:
@@ -541,8 +542,8 @@ def import_rephase_impulse(
     side: str,
     sample_rate: int = 44100,
     channel_idx: int = 0,
-    impulses_dir: Optional[Path] = None,
-) -> Tuple[Path, int, int, float]:
+    impulses_dir: Path | None = None,
+) -> tuple[Path, int, int, float]:
     """Validate and save a rePhase / DecayCore FIR impulse (.wav/.txt/.bin) as mono 32-bit float WAV.
 
     Returns (saved_path, sample_rate, tap_count, peak_gain_db).
@@ -584,7 +585,7 @@ def import_rephase_impulse(
     safe_side = "left" if side == "left" else "right"
     out_path = out_dir / f"{preset_id}_{safe_side}.wav"
     _write_float32_wav(out_path, taps, sr)
-    return out_path, sr, int(len(taps)), peak_gain_db
+    return out_path, sr, len(taps), peak_gain_db
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +597,7 @@ IMPULSE_COMMON_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 _LEVEL_ORDER = {"error": 0, "warning": 1, "info": 2}
 
 
-def _wav_info(raw: bytes) -> Optional[dict]:
+def _wav_info(raw: bytes) -> dict | None:
     """Lenient WAV header walk used for diagnostics. Returns None if not RIFF/WAVE."""
     if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
         return None
@@ -623,7 +624,7 @@ def _wav_info(raw: bytes) -> Optional[dict]:
     return info
 
 
-def _peak_gain_db(taps: "np.ndarray") -> float:
+def _peak_gain_db(taps: np.ndarray) -> float:
     import numpy as np
 
     n_fft = max(4096, 1 << (len(taps) - 1).bit_length())
@@ -632,7 +633,7 @@ def _peak_gain_db(taps: "np.ndarray") -> float:
     return round(max(0.0, 20.0 * math.log10(max(peak_mag, 1e-9))), 2)
 
 
-def _latency_ms(taps: "np.ndarray", sample_rate: int) -> float:
+def _latency_ms(taps: np.ndarray, sample_rate: int) -> float:
     import numpy as np
 
     return float(int(np.argmax(np.abs(taps))) / max(sample_rate, 1) * 1000.0)
@@ -645,8 +646,8 @@ def analyze_impulse_import(
     channel_idx: int = 0,
     *,
     stereo_request: bool = False,
-    other_side: Optional[Tuple[Path, Optional[int]]] = None,
-    output_rate: Optional[int] = None,
+    other_side: tuple[Path, int | None] | None = None,
+    output_rate: int | None = None,
 ) -> dict:
     """Check a rePhase / DecayCore FIR impulse file for Hydra Sound compatibility.
 
@@ -663,7 +664,7 @@ def analyze_impulse_import(
     """
     import numpy as np
 
-    issues: List[dict] = []
+    issues: list[dict] = []
     summary: dict = {"filename": filename}
 
     def add(level: str, code: str, title: str, detail: str, fix: str = "") -> None:
@@ -740,7 +741,7 @@ def analyze_impulse_import(
             "Re-export the FIR as mono WAV, 32-bit float.")
         return finish()
 
-    n = int(len(taps))
+    n = len(taps)
     summary.update(taps=n, sample_rate=sr, channels=file_channels,
                    duration_ms=round(n / max(sr, 1) * 1000.0, 1))
 

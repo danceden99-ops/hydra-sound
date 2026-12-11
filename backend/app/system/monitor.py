@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import platform
@@ -10,11 +11,9 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import httpx
 import psutil
-
 from app.renderers.base import RendererAdapter
 
 logger = logging.getLogger(__name__)
@@ -22,7 +21,7 @@ logger = logging.getLogger(__name__)
 THERMAL_ZONE_PATH = Path("/sys/class/thermal/thermal_zone0/temp")
 
 
-def get_cpu_temperature_c() -> Optional[float]:
+def get_cpu_temperature_c() -> float | None:
     """Read Raspberry Pi SoC temperature in Celsius."""
     if THERMAL_ZONE_PATH.exists():
         try:
@@ -40,7 +39,7 @@ def get_cpu_temperature_c() -> Optional[float]:
     return None
 
 
-def get_system_metrics() -> Dict[str, object]:
+def get_system_metrics() -> dict[str, object]:
     cpu_percent = psutil.cpu_percent(interval=None)
     mem = psutil.virtual_memory()
     return {
@@ -50,7 +49,7 @@ def get_system_metrics() -> Dict[str, object]:
     }
 
 
-async def check_github_latest_release(repo: str) -> Optional[str]:
+async def check_github_latest_release(repo: str) -> str | None:
     """Fetch latest release tag from GitHub API."""
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     try:
@@ -66,7 +65,7 @@ async def check_github_latest_release(repo: str) -> Optional[str]:
     return None
 
 
-def _check_apt_package_versions(pkg: str) -> tuple[Optional[str], Optional[str]]:
+def _check_apt_package_versions(pkg: str) -> tuple[str | None, str | None]:
     """Return (installed, candidate) versions from `apt-cache policy <pkg>`."""
     try:
         res = subprocess.run(
@@ -74,11 +73,12 @@ def _check_apt_package_versions(pkg: str) -> tuple[Optional[str], Optional[str]]
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
         if res.returncode != 0:
             return None, None
-        installed: Optional[str] = None
-        candidate: Optional[str] = None
+        installed: str | None = None
+        candidate: str | None = None
         for line in res.stdout.splitlines():
             s = line.strip()
             if s.startswith("Installed:"):
@@ -98,9 +98,9 @@ _APT_MANAGED_PACKAGES = {
 }
 
 
-def _get_binary_version(cmd: list[str]) -> Optional[str]:
+def _get_binary_version(cmd: list[str]) -> str | None:
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
         out = (res.stdout or res.stderr).strip()
         return out.splitlines()[0] if out else None
     except Exception:
@@ -108,10 +108,10 @@ def _get_binary_version(cmd: list[str]) -> Optional[str]:
 
 
 def get_installed_module_versions(
-    renderers: Dict[str, RendererAdapter],
-) -> Dict[str, str]:
+    renderers: dict[str, RendererAdapter],
+) -> dict[str, str]:
     """Return local installed versions for all modular renderers + CamillaDSP (offline)."""
-    versions: Dict[str, str] = {}
+    versions: dict[str, str] = {}
     for rid, adapter in renderers.items():
         ver = adapter.get_installed_version()
         if not ver and rid in _APT_MANAGED_PACKAGES:
@@ -122,10 +122,10 @@ def get_installed_module_versions(
 
 
 async def check_all_module_updates(
-    renderers: Dict[str, RendererAdapter],
-) -> List[Dict[str, object]]:
+    renderers: dict[str, RendererAdapter],
+) -> list[dict[str, object]]:
     """Return installed vs latest upstream versions for all modular renderers + CamillaDSP."""
-    results: List[Dict[str, object]] = []
+    results: list[dict[str, object]] = []
     for rid, adapter in renderers.items():
         installed = adapter.get_installed_version()
         apt_pkg = _APT_MANAGED_PACKAGES.get(rid)
@@ -175,7 +175,7 @@ async def check_all_module_updates(
     return results
 
 
-def run_script_update(script_rel_path: str) -> Dict[str, object]:
+def run_script_update(script_rel_path: str) -> dict[str, object]:
     """Execute a module update script relative to repository root."""
     script_path = Path(__file__).resolve().parents[3] / script_rel_path
     if not script_path.exists():
@@ -188,6 +188,7 @@ def run_script_update(script_rel_path: str) -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=1200,
+            check=False,
         )
         if res.returncode != 0:
             logger.error(
@@ -209,7 +210,7 @@ def run_script_update(script_rel_path: str) -> Dict[str, object]:
         return {"ok": False, "error": str(exc)}
 
 
-def run_module_update(adapter: RendererAdapter) -> Dict[str, object]:
+def run_module_update(adapter: RendererAdapter) -> dict[str, object]:
     """Execute the module's isolated update script."""
     return run_script_update(adapter.meta.update_script)
 
@@ -217,25 +218,29 @@ def run_module_update(adapter: RendererAdapter) -> Dict[str, object]:
 async def get_app_version_info(
     app_version: str = "1.0.0",
     configured_repo: str = "",
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Return local app version, git tag/commit, and latest GitHub Release tag."""
     repo_root = Path(__file__).resolve().parents[3]
-    git_tag: Optional[str] = None
-    git_commit: Optional[str] = None
+    git_tag: str | None = None
+    git_commit: str | None = None
     try:
-        tag_res = subprocess.run(
+        tag_res = await asyncio.to_thread(
+            subprocess.run,
             ["git", "-C", str(repo_root), "describe", "--tags", "--always"],
             capture_output=True,
             text=True,
             timeout=2,
+            check=False,
         )
         if tag_res.returncode == 0:
             git_tag = tag_res.stdout.strip()
-        rev_res = subprocess.run(
+        rev_res = await asyncio.to_thread(
+            subprocess.run,
             ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
             capture_output=True,
             text=True,
             timeout=2,
+            check=False,
         )
         if rev_res.returncode == 0:
             git_commit = rev_res.stdout.strip()
@@ -260,13 +265,13 @@ async def get_app_version_info(
     }
 
 
-async def list_github_releases(repo: str, limit: int = 15) -> List[Dict[str, object]]:
+async def list_github_releases(repo: str, limit: int = 15) -> list[dict[str, object]]:
     """Fetch available releases (or git tags fallback) from GitHub for `owner/repo`."""
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo.strip()):
         return []
     clean_repo = repo.strip()
     headers = {"Accept": "application/vnd.github+json"}
-    items: List[Dict[str, object]] = []
+    items: list[dict[str, object]] = []
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.get(
@@ -315,7 +320,7 @@ async def list_github_releases(repo: str, limit: int = 15) -> List[Dict[str, obj
         return []
 
 
-def install_github_release(repo: str, tag: str) -> Dict[str, object]:
+def install_github_release(repo: str, tag: str) -> dict[str, object]:
     """Checkout a selected GitHub release tag (or `main` branch) and reinstall requirements."""
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo.strip()):
         return {"ok": False, "error": "Invalid GitHub repository format (expected owner/repo)."}
@@ -340,6 +345,7 @@ def install_github_release(repo: str, tag: str) -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         if fetch.returncode != 0:
             err = fetch.stderr.strip() or "git fetch failed"
@@ -357,6 +363,7 @@ def install_github_release(repo: str, tag: str) -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
         if checkout.returncode != 0:
             err = checkout.stderr.strip() or "git checkout failed"
@@ -376,6 +383,7 @@ def install_github_release(repo: str, tag: str) -> Dict[str, object]:
                 capture_output=True,
                 text=True,
                 timeout=300,
+                check=False,
             )
             if pip_res.returncode != 0:
                 logger.warning(
@@ -395,22 +403,25 @@ def install_github_release(repo: str, tag: str) -> Dict[str, object]:
                 [
                     "bash",
                     "-c",
-                    f'TMP=$(mktemp -d) && curl -fsSL "{asset_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz" '
-                    f'&& curl -fsSL "{sha_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz.sha256" '
-                    '&& (cd "$TMP" && sha256sum -c hydra-sound-arm64-binaries.tar.gz.sha256) '
-                    '&& tar -xzf "$TMP/hydra-sound-arm64-binaries.tar.gz" -C /usr/local/bin '
-                    '&& chmod +x /usr/local/bin/librespot /usr/local/bin/pibuz /usr/local/bin/go-librespot 2>/dev/null || true '
-                    '&& ([ ! -f /usr/local/bin/libasound_module_pcm_cdsp.so ] || '
-                    '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
-                    'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
-                    '&& ([ -s /usr/local/bin/go-librespot.version ] || '
-                    '(curl -fsSL https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
-                    '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true)); '
-                    'rm -rf "$TMP"',
+                    (
+                        f'TMP=$(mktemp -d) && curl -fsSL "{asset_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz" '
+                        f'&& curl -fsSL "{sha_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz.sha256" '
+                        '&& (cd "$TMP" && sha256sum -c hydra-sound-arm64-binaries.tar.gz.sha256) '
+                        '&& tar -xzf "$TMP/hydra-sound-arm64-binaries.tar.gz" -C /usr/local/bin '
+                        '&& chmod +x /usr/local/bin/librespot /usr/local/bin/pibuz /usr/local/bin/go-librespot 2>/dev/null || true '
+                        '&& ([ ! -f /usr/local/bin/libasound_module_pcm_cdsp.so ] || '
+                        '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
+                        'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
+                        '&& ([ -s /usr/local/bin/go-librespot.version ] || '
+                        '(curl -fsSL https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
+                        '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true)); '
+                        'rm -rf "$TMP"'
+                    ),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=60,
+                check=False,
             )
         return {"ok": True, "tag": clean_tag, "restart_required": True}
     except Exception as exc:
@@ -427,8 +438,8 @@ def _read_pi_model() -> str:
     return ""
 
 
-def _parse_rpi_eeprom_output(text: str) -> Dict[str, str]:
-    parsed: Dict[str, str] = {}
+def _parse_rpi_eeprom_output(text: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
     for line in text.splitlines():
         s = line.strip()
         for key in ("BOOTLOADER", "CURRENT", "LATEST", "RELEASE"):
@@ -439,7 +450,7 @@ def _parse_rpi_eeprom_output(text: str) -> Dict[str, str]:
     return parsed
 
 
-def get_pi_firmware_info(refresh: bool = False) -> Dict[str, object]:
+def get_pi_firmware_info(refresh: bool = False) -> dict[str, object]:
     """Return Raspberry Pi 4/5 EEPROM bootloader firmware status."""
     model = _read_pi_model()
     if not shutil.which("rpi-eeprom-update"):
@@ -462,6 +473,7 @@ def get_pi_firmware_info(refresh: bool = False) -> Dict[str, object]:
                 capture_output=True,
                 text=True,
                 timeout=120,
+                check=False,
             )
         except Exception as exc:
             logger.debug("rpi-eeprom refresh failed: %s", exc)
@@ -472,6 +484,7 @@ def get_pi_firmware_info(refresh: bool = False) -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
     except Exception as exc:
@@ -509,7 +522,7 @@ def get_pi_firmware_info(refresh: bool = False) -> Dict[str, object]:
     }
 
 
-def update_pi_firmware() -> Dict[str, object]:
+def update_pi_firmware() -> dict[str, object]:
     """Upgrade rpi-eeprom and stage the latest official Raspberry Pi 4/5 bootloader firmware."""
     if not shutil.which("rpi-eeprom-update"):
         return {"ok": False, "error": "rpi-eeprom-update is not available on this host (Pi 4 / 5 only)."}
@@ -522,6 +535,7 @@ def update_pi_firmware() -> Dict[str, object]:
                 capture_output=True,
                 text=True,
                 timeout=120,
+                check=False,
             )
         except Exception as exc:
             logger.warning("apt-get upgrade of rpi-eeprom failed (continuing with local archive): %s", exc)
@@ -532,6 +546,7 @@ def update_pi_firmware() -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
         if res.returncode != 0:
@@ -550,7 +565,7 @@ def update_pi_firmware() -> Dict[str, object]:
         return {"ok": False, "error": str(exc)}
 
 
-def get_pi_hardware_info() -> Dict[str, object]:
+def get_pi_hardware_info() -> dict[str, object]:
     """Return summary hardware info for the host Raspberry Pi (model, RAM, storage, CPU, OS)."""
     import time
 
@@ -629,7 +644,7 @@ def get_pi_hardware_info() -> Dict[str, object]:
 
 
 _os_update_lock = threading.Lock()
-_os_update_state: Dict[str, object] = {
+_os_update_state: dict[str, object] = {
     "running": False,
     "ok": None,
     "reboot_required": False,
@@ -638,7 +653,7 @@ _os_update_state: Dict[str, object] = {
 }
 
 
-def get_os_package_update_status() -> Dict[str, object]:
+def get_os_package_update_status() -> dict[str, object]:
     """Return live status and buffered console output for OS package updates."""
     with _os_update_lock:
         lines = list(_os_update_state["lines"])  # type: ignore[arg-type]
@@ -652,7 +667,7 @@ def get_os_package_update_status() -> Dict[str, object]:
         }
 
 
-def start_os_package_update() -> Dict[str, object]:
+def start_os_package_update() -> dict[str, object]:
     """Start non-interactive `apt-get update && apt-get upgrade -y` in the background."""
     if not shutil.which("apt-get"):
         return {"ok": False, "error": "apt-get is not available on this host."}
@@ -722,8 +737,8 @@ def start_os_package_update() -> Dict[str, object]:
 _SSH_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 
 
-def _list_login_users() -> List[str]:
-    users: List[str] = []
+def _list_login_users() -> list[str]:
+    users: list[str] = []
     passwd_path = Path("/etc/passwd")
     if not passwd_path.is_file():
         return users
@@ -746,7 +761,7 @@ def _list_login_users() -> List[str]:
     return users
 
 
-def get_ssh_status() -> Dict[str, object]:
+def get_ssh_status() -> dict[str, object]:
     """Return current SSH service status (enabled/active) and available login users."""
     if not shutil.which("systemctl"):
         return {
@@ -764,19 +779,22 @@ def get_ssh_status() -> Dict[str, object]:
     active = False
     try:
         en_res = subprocess.run(
-            ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3
+            ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3,
+            check=False,
         )
         en_out = (en_res.stdout or "").strip().lower()
         if en_res.returncode != 0 and "not-found" in ((en_res.stderr or "") + en_out).lower():
             unit = "sshd"
             en_res = subprocess.run(
-                ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3
+                ["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=3,
+                check=False,
             )
             en_out = (en_res.stdout or "").strip().lower()
         enabled = en_out in ("enabled", "static", "alias")
 
         ac_res = subprocess.run(
-            ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3
+            ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3,
+            check=False,
         )
         active = (ac_res.stdout or "").strip().lower() == "active"
     except Exception as exc:
@@ -804,7 +822,7 @@ def get_ssh_status() -> Dict[str, object]:
     }
 
 
-def set_ssh_enabled(enabled: bool) -> Dict[str, object]:
+def set_ssh_enabled(enabled: bool) -> dict[str, object]:
     """Enable or disable the OpenSSH daemon via systemctl."""
     if not shutil.which("systemctl"):
         return {"ok": False, "error": "systemctl is not available on this host."}
@@ -813,12 +831,13 @@ def set_ssh_enabled(enabled: bool) -> Dict[str, object]:
     try:
         if enabled:
             if shutil.which("ssh-keygen"):
-                subprocess.run(["ssh-keygen", "-A"], capture_output=True, text=True, timeout=15)
+                subprocess.run(["ssh-keygen", "-A"], capture_output=True, text=True, timeout=15, check=False)
             res = subprocess.run(
                 ["systemctl", "enable", "--now", unit],
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
         else:
             res = subprocess.run(
@@ -826,6 +845,7 @@ def set_ssh_enabled(enabled: bool) -> Dict[str, object]:
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
         if res.returncode != 0:
             err = (res.stderr or res.stdout).strip()
@@ -836,7 +856,7 @@ def set_ssh_enabled(enabled: bool) -> Dict[str, object]:
         return {"ok": False, "error": str(exc)}
 
 
-def set_ssh_credentials(username: str, password: str) -> Dict[str, object]:
+def set_ssh_credentials(username: str, password: str) -> dict[str, object]:
     """Set password for an existing Linux user (or create the user if absent)."""
     user = username.strip()
     if not _SSH_USER_RE.match(user):
@@ -851,7 +871,7 @@ def set_ssh_credentials(username: str, password: str) -> Dict[str, object]:
 
     created = False
     try:
-        id_res = subprocess.run(["id", "-u", user], capture_output=True, text=True, timeout=3)
+        id_res = subprocess.run(["id", "-u", user], capture_output=True, text=True, timeout=3, check=False)
         if id_res.returncode != 0:
             if not shutil.which("useradd"):
                 return {"ok": False, "error": f"User '{user}' does not exist and useradd is unavailable."}
@@ -860,6 +880,7 @@ def set_ssh_credentials(username: str, password: str) -> Dict[str, object]:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                check=False,
             )
             if add_res.returncode != 0:
                 err = (add_res.stderr or add_res.stdout).strip()
@@ -872,6 +893,7 @@ def set_ssh_credentials(username: str, password: str) -> Dict[str, object]:
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         if pw_res.returncode != 0:
             err = (pw_res.stderr or pw_res.stdout).strip()

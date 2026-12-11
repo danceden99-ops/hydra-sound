@@ -5,20 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
-from typing import Optional
-
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel
-
-from app.audio.camilladsp import (
-    CAMILLA_WS_PORT,
-    get_effective_max_volume,
-    get_hard_max_volume,
-)
-from app.system.diagnostics import XRUNS, CamillaLogWatcher, get_camilla_runtime, get_throttled
-from app.system.health import evaluate_health
-from app.system.os_tuning import CAMILLA_LOG_PATH
 
 from app.audio.alsa import (
     format_named_alsa_device,
@@ -27,6 +13,11 @@ from app.audio.alsa import (
     invalidate_usb_cache,
     list_audio_devices,
     select_best_pcm_format,
+)
+from app.audio.camilladsp import (
+    CAMILLA_WS_PORT,
+    get_effective_max_volume,
+    get_hard_max_volume,
 )
 from app.audio.eq import (
     analyze_impulse_import,
@@ -59,11 +50,17 @@ from app.system.backup import (
     restore_backup_bytes,
     save_backup_to_server,
 )
-from app.system.speedtest import get_speed_test_status, list_test_interfaces, start_speed_test
+from app.system.diagnostics import (
+    XRUNS,
+    CamillaLogWatcher,
+    get_camilla_runtime,
+    get_throttled,
+)
+from app.system.health import evaluate_health
 from app.system.monitor import (
     check_all_module_updates,
-    get_cpu_temperature_c,
     get_app_version_info,
+    get_cpu_temperature_c,
     get_os_package_update_status,
     get_pi_firmware_info,
     get_pi_hardware_info,
@@ -78,6 +75,15 @@ from app.system.monitor import (
     start_os_package_update,
     update_pi_firmware,
 )
+from app.system.os_tuning import CAMILLA_LOG_PATH
+from app.system.speedtest import (
+    get_speed_test_status,
+    list_test_interfaces,
+    start_speed_test,
+)
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel
 
 router = APIRouter(prefix="/api")
 
@@ -96,17 +102,17 @@ class RendererEventRequest(BaseModel):
     album: str = ""
     artwork_url: str = ""
     incoming_format: str = ""
-    incoming_rate: Optional[int] = None
-    incoming_bit_depth: Optional[int] = None
+    incoming_rate: int | None = None
+    incoming_bit_depth: int | None = None
 
 
 class FlircLearnRequest(BaseModel):
     action: str  # vol_up | vol_down | mute
-    mode: Optional[str] = None  # optional override: flirc | gpio
+    mode: str | None = None  # optional override: flirc | gpio
 
 
 class IRClearRequest(BaseModel):
-    mode: Optional[str] = None
+    mode: str | None = None
 
 
 class WiFiConnectRequest(BaseModel):
@@ -149,7 +155,7 @@ async def get_status(request: Request) -> dict:
 _camilla_runtime_cache: dict = {"at": 0.0, "value": {"state": "not_running"}}
 
 
-async def get_audio_health(state=None, cfg: Optional[HydraConfig] = None) -> dict:
+async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     """XRUN tally, CamillaDSP load, Pi throttling flags and the overall green/yellow/red grade."""
     import time
 
@@ -272,7 +278,8 @@ async def toggle_test_tone(request: Request) -> dict:
 
     cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt]
     try:
-        state.test_tone_proc = subprocess.Popen(
+        state.test_tone_proc = await asyncio.to_thread(
+            subprocess.Popen,
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -327,8 +334,6 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
         prev_mode = cfg.volume.mode
-        prev_vol = cfg.volume.current_volume
-        prev_muted = cfg.volume.muted
         mode_changed = prev_mode != payload.mode
         max_changed = cfg.volume.max_volume != payload.max_volume
         curve_changed = cfg.volume.curve != payload.curve
@@ -353,7 +358,7 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         )
         state.config_store.save(cfg)
 
-        fallback_error: Optional[str] = None
+        fallback_error: str | None = None
         if cfg.volume.mode == "hardware":
             await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
             if state.volume_controller.hardware_error:
@@ -525,7 +530,7 @@ async def learn_ir(payload: FlircLearnRequest, request: Request) -> dict:
 
 
 @router.post("/ir/clear")
-async def clear_ir(request: Request, payload: Optional[IRClearRequest] = None) -> dict:
+async def clear_ir(request: Request, payload: IRClearRequest | None = None) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     mode = (payload.mode if payload else None) or cfg.ir.mode
@@ -617,7 +622,6 @@ async def get_system_version(request: Request) -> dict:
 
 
 def _read_camilladsp_log_lines(limit: int = 100) -> list[str]:
-    from pathlib import Path
 
     cam_log = CAMILLA_LOG_PATH
     if not cam_log.is_file():
@@ -655,7 +659,6 @@ async def get_system_logs(request: Request) -> dict:
 
 @router.post("/system/logs/clear")
 async def clear_system_logs(request: Request) -> dict:
-    from pathlib import Path
 
     handler = getattr(request.app.state, "log_handler", None)
     if handler:
@@ -717,7 +720,7 @@ async def install_system_release(payload: InstallReleaseRequest, request: Reques
     async def _delayed_restart() -> None:
         await asyncio.sleep(0.5)
         try:
-            subprocess.Popen(["systemctl", "restart", "hydrasound.service"])
+            await asyncio.to_thread(subprocess.Popen, ["systemctl", "restart", "hydrasound.service"])
         except Exception:
             pass
 
@@ -757,7 +760,7 @@ async def get_system_os_update_status() -> dict:
 
 
 class SpeedTestRequest(BaseModel):
-    interface: Optional[str] = None
+    interface: str | None = None
 
 
 @router.get("/system/speedtest/interfaces")
@@ -766,7 +769,7 @@ async def get_system_speedtest_interfaces() -> dict:
 
 
 @router.post("/system/speedtest")
-async def run_system_speedtest(req: Optional[SpeedTestRequest] = None) -> dict:
+async def run_system_speedtest(req: SpeedTestRequest | None = None) -> dict:
     return await start_speed_test(req.interface if req else None)
 
 
@@ -949,7 +952,7 @@ async def system_power_action(payload: SystemPowerRequest) -> dict:
     async def _delayed_power() -> None:
         await asyncio.sleep(0.5)
         try:
-            subprocess.Popen(cmd)
+            await asyncio.to_thread(subprocess.Popen, cmd)
         except Exception:
             pass
 
@@ -989,7 +992,7 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
 
 
 class EQFilterImportRequest(BaseModel):
-    preset_id: Optional[str] = None
+    preset_id: str | None = None
     preset_name: str = "REW EQ"
     channel: str = "both"  # both | left | right
     content: str
@@ -997,7 +1000,7 @@ class EQFilterImportRequest(BaseModel):
 
 
 class EQMeasurementImportRequest(BaseModel):
-    preset_id: Optional[str] = None
+    preset_id: str | None = None
     preset_name: str = "REW Auto-EQ"
     channel: str = "both"
     target_curve: str = "harman"  # harman | flat
@@ -1005,7 +1008,7 @@ class EQMeasurementImportRequest(BaseModel):
 
 
 class EQImpulseImportRequest(BaseModel):
-    preset_id: Optional[str] = None
+    preset_id: str | None = None
     preset_name: str = "FIR Impulse"
     side: str = "stereo"  # stereo | left | right
     filename: str
@@ -1188,7 +1191,7 @@ async def import_eq_measurement(payload: EQMeasurementImportRequest, request: Re
     return {"ok": True, "imported_count": len(bands), "preset": preset.model_dump(), "eq": cfg.eq.model_dump()}
 
 
-def _find_fir_preset(cfg: HydraConfig, payload: EQImpulseImportRequest) -> Optional[EQPreset]:
+def _find_fir_preset(cfg: HydraConfig, payload: EQImpulseImportRequest) -> EQPreset | None:
     """Locate the preset a FIR import belongs to: by id, else by identical FIR preset name.
 
     Matching by name lets the user import the Left file and then the Right file into
@@ -1206,13 +1209,13 @@ def _find_fir_preset(cfg: HydraConfig, payload: EQImpulseImportRequest) -> Optio
 
 
 def _analyze_fir_payload(payload: EQImpulseImportRequest, raw: bytes, cfg: HydraConfig,
-                         preset: Optional[EQPreset]) -> dict:
+                         preset: EQPreset | None) -> dict:
     """Run the FIR compatibility checks for every channel this import would touch."""
     from pathlib import Path
 
     output_rate = cfg.audio.resample_rate if cfg.audio.resample_enabled else None
     if payload.side == "stereo":
-        runs = [dict(channel_idx=0, stereo_request=True), dict(channel_idx=1, stereo_request=True)]
+        runs = [{"channel_idx": 0, "stereo_request": True}, {"channel_idx": 1, "stereo_request": True}]
     else:
         # A stereo file imported as "right" uses its right channel; mono files fall back to channel 0.
         idx = 1 if payload.side == "right" else 0
@@ -1221,7 +1224,7 @@ def _analyze_fir_payload(payload: EQImpulseImportRequest, raw: bytes, cfg: Hydra
             other_path = preset.right_impulse_path if payload.side == "left" else preset.left_impulse_path
             if other_path and Path(other_path).exists():
                 other_side = (Path(other_path), preset.impulse_sample_rate)
-        runs = [dict(channel_idx=idx, other_side=other_side)]
+        runs = [{"channel_idx": idx, "other_side": other_side}]
 
     merged: dict = {"ok": True, "issues": [], "summary": {}}
     seen: set = set()

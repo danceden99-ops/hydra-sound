@@ -66,7 +66,8 @@ def apply_journald_policy(volatile: bool) -> None:
         return
     try:
         subprocess.run(
-            ["systemctl", "restart", "systemd-journald"], capture_output=True, timeout=10
+            ["systemctl", "restart", "systemd-journald"], capture_output=True, timeout=10,
+            check=False,
         )
         logger.info("RAM-only journal %s (%s).", action, JOURNALD_DROPIN)
     except Exception as exc:

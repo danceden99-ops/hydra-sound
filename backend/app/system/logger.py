@@ -8,7 +8,6 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import List, Optional
 
 
 def default_log_path() -> Path:
@@ -26,7 +25,7 @@ class Rolling500FileHandler(logging.Handler):
 
     def __init__(
         self,
-        log_path: Optional[Path] = None,
+        log_path: Path | None = None,
         max_entries: int = 2000,
         enabled: bool = False,
         flush_batch: int = 25,
@@ -42,7 +41,7 @@ class Rolling500FileHandler(logging.Handler):
         self._lock = threading.Lock()
         self._enabled = enabled
         self._lines: deque[str] = deque(maxlen=max_entries)
-        self._pending: List[str] = []
+        self._pending: list[str] = []
         self._written_lines = 0
         self._last_flush = time.monotonic()
         if self._enabled:
@@ -125,7 +124,7 @@ class Rolling500FileHandler(logging.Handler):
         finally:
             super().close()
 
-    def get_lines(self) -> List[str]:
+    def get_lines(self) -> list[str]:
         with self._lock:
             return list(self._lines)
 

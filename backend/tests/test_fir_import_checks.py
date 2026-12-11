@@ -15,14 +15,14 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.api.routes import EQImpulseImportRequest, _find_fir_preset  # noqa: E402
-from app.audio.eq import (  # noqa: E402
+from app.api.routes import EQImpulseImportRequest, _find_fir_preset
+from app.audio.eq import (
     IMPULSE_MAX_TAPS,
     _write_float32_wav,
     analyze_impulse_import,
 )
-from app.config import EQPreset, HydraConfig  # noqa: E402
-from app.main import app  # noqa: E402
+from app.config import EQPreset, HydraConfig
+from app.main import app
 
 
 def make_wav(samples, rate=48000, channels=1, bits=32, fmt=3) -> bytes:
@@ -229,7 +229,7 @@ def test_find_fir_preset_reuses_same_named_preset() -> None:
     cfg = HydraConfig()
     cfg.eq.presets.append(EQPreset(id="room-fir-abc123", name="Room FIR", source_type="rephase_fir"))
     cfg.eq.presets.append(EQPreset(id="manual-1", name="Other", source_type="manual"))
-    req = lambda **kw: EQImpulseImportRequest(filename="a.wav", content_b64="", **kw)  # noqa: E731
+    req = lambda **kw: EQImpulseImportRequest(filename="a.wav", content_b64="", **kw)
     assert _find_fir_preset(cfg, req(preset_name=" room fir ")).id == "room-fir-abc123"
     assert _find_fir_preset(cfg, req(preset_name="Other")) is None  # not a FIR preset
     assert _find_fir_preset(cfg, req(preset_id="manual-1", preset_name="x")).id == "manual-1"
@@ -238,7 +238,7 @@ def test_find_fir_preset_reuses_same_named_preset() -> None:
 
 def test_api_check_and_blocked_import(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
-    b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
+    b64 = lambda b: base64.b64encode(b).decode()
     with TestClient(app) as client:
         good = client.post(
             "/api/eq/import/impulse/check",

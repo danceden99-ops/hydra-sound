@@ -6,9 +6,8 @@ import io
 import json
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Dict, List, Optional
 
 from app.audio.eq import default_impulses_dir
 from app.config import ConfigStore, HydraConfig
@@ -31,13 +30,13 @@ def _sanitize_version_tag(version: str) -> str:
 
 def build_backup_filename(app_version: str) -> str:
     ver = _sanitize_version_tag(app_version)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     return f"hydrasound-backup-{ver}-{ts}.zip"
 
 
-def _collect_impulse_files(cfg: HydraConfig, impulses_dir: Path) -> List[Path]:
+def _collect_impulse_files(cfg: HydraConfig, impulses_dir: Path) -> list[Path]:
     seen: set[Path] = set()
-    files: List[Path] = []
+    files: list[Path] = []
     for preset in cfg.eq.presets:
         for raw_path in (preset.left_impulse_path, preset.right_impulse_path):
             if raw_path:
@@ -67,7 +66,7 @@ def create_backup_bytes(
     manifest = {
         "app_version": app_version,
         "git_tag": git_tag or app_version,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "hostname": cfg.network.hostname,
         "impulse_files": [p.name for p in impulse_files],
     }
@@ -85,7 +84,7 @@ def save_backup_to_server(
     config_store: ConfigStore,
     app_version: str,
     git_tag: str = "",
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Create a backup archive and store it in the server's backups directory."""
     filename, data = create_backup_bytes(config_store, app_version, git_tag)
     bdir = get_backups_dir(config_store)
@@ -100,10 +99,10 @@ def save_backup_to_server(
     }
 
 
-def list_server_backups(config_store: ConfigStore) -> List[Dict[str, object]]:
+def list_server_backups(config_store: ConfigStore) -> list[dict[str, object]]:
     """List backup archives stored on the Hydra Sound server, newest first."""
     bdir = get_backups_dir(config_store)
-    entries: List[Dict[str, object]] = []
+    entries: list[dict[str, object]] = []
     for p in sorted(bdir.glob("*.zip"), key=lambda x: x.stat().st_mtime, reverse=True):
         stat = p.stat()
         backup_ver = ""
@@ -120,7 +119,7 @@ def list_server_backups(config_store: ConfigStore) -> List[Dict[str, object]]:
             {
                 "filename": p.name,
                 "size_bytes": stat.st_size,
-                "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
                 "app_version": backup_ver,
                 "created_at": created_at,
             }
@@ -143,7 +142,7 @@ def restore_backup_bytes(
     config_store: ConfigStore,
     current_version: str,
     force: bool = False,
-) -> Dict[str, object]:
+) -> dict[str, object]:
     """Validate and restore HydraConfig + Room EQ impulses from backup zip bytes."""
     try:
         zf_ctx = zipfile.ZipFile(io.BytesIO(data), mode="r")

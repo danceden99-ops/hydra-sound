@@ -13,13 +13,19 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.audio.camilladsp import CamillaDSPManager, build_camilladsp_config  # noqa: E402
-from app.audio.pipeline import LOOPBACK_PLAYBACK_DEVICE, AudioPipelineManager  # noqa: E402
-from app.config import AudioOutputConfig, HydraConfig, VolumeConfig  # noqa: E402
-from app.main import app  # noqa: E402
-from app.orchestrator.manager import StreamOrchestrator  # noqa: E402
-from app.system.logger import Rolling500FileHandler  # noqa: E402
-from app.volume.controller import VolumeController, percent_to_db  # noqa: E402
+from app.audio.camilladsp import (
+    CamillaDSPManager,
+    build_camilladsp_config,
+)
+from app.audio.pipeline import (
+    LOOPBACK_PLAYBACK_DEVICE,
+    AudioPipelineManager,
+)
+from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
+from app.main import app
+from app.orchestrator.manager import StreamOrchestrator
+from app.system.logger import Rolling500FileHandler
+from app.volume.controller import VolumeController, percent_to_db
 
 
 def test_dynamic_bypass_bit_perfect_vs_dsp(tmp_path: Path) -> None:
@@ -376,7 +382,6 @@ async def test_alsa_cdsp_template_and_statefile_volume_limits(
     tmp_path: Path, monkeypatch
 ) -> None:
     import yaml
-
     from app.audio import camilladsp as cdsp_mod
     from app.audio import pipeline as pipe_mod
 
@@ -478,6 +483,7 @@ def test_qobuz_volume_sync_and_debounce() -> None:
 
 def test_qobuz_set_client_volume_normalized_scale(monkeypatch) -> None:
     import json
+
     from app.renderers import qobuz as qobuz_mod
     from app.renderers.qobuz import QobuzRenderer
 
@@ -819,6 +825,7 @@ def test_evaluate_health_levels():
 
 def test_health_monitor_logs_only_when_enabled(caplog):
     import logging
+
     from app.system import health as h
 
     enabled = {"on": False}
@@ -1008,7 +1015,12 @@ def test_speedtest_results_written_to_log(tmp_path: Path) -> None:
     import logging
 
     from app.system.logger import Rolling500FileHandler
-    from app.system.speedtest import build_verdict, latency_stats, log_result_summary, throughput_stats
+    from app.system.speedtest import (
+        build_verdict,
+        latency_stats,
+        log_result_summary,
+        throughput_stats,
+    )
 
     handler = Rolling500FileHandler(log_path=tmp_path / "hydrasound.log", max_entries=50, enabled=True)
     handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))

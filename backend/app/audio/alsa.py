@@ -7,7 +7,6 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -18,15 +17,15 @@ class AudioDevice:
     name: str
     description: str
     device_type: str  # "usb", "hdmi", "analog", "other"
-    mixers: List[str]
+    mixers: list[str]
 
 
 @dataclass
 class ActiveAlsaFormat:
-    format: Optional[str] = None
-    rate: Optional[int] = None
-    channels: Optional[int] = None
-    bit_depth: Optional[int] = None
+    format: str | None = None
+    rate: int | None = None
+    channels: int | None = None
+    bit_depth: int | None = None
 
 
 _APLAY_LINE_RE = re.compile(
@@ -34,7 +33,7 @@ _APLAY_LINE_RE = re.compile(
 )
 
 
-def _is_sysfs_usb_card(card_num: Optional[int]) -> bool:
+def _is_sysfs_usb_card(card_num: int | None) -> bool:
     if card_num is None:
         return False
     if Path(f"/proc/asound/card{card_num}/usbid").exists():
@@ -47,16 +46,17 @@ def _is_sysfs_usb_card(card_num: Optional[int]) -> bool:
 
 
 def _classify_device(
-    card_id: str, card_name: str, dev_name: str, card_num: Optional[int] = None
+    card_id: str, card_name: str, dev_name: str, card_num: int | None = None
 ) -> str:
     combined = f"{card_id} {card_name} {dev_name}".lower()
     if "hdmi" in combined or "vc4" in combined:
         return "hdmi"
     if _is_sysfs_usb_card(card_num):
         return "usb"
-    if "usb" in combined or "dac" in combined or "audio" in card_id.lower():
-        if "headphones" not in combined and "bcm2835" not in combined:
-            return "usb"
+    if ("usb" in combined or "dac" in combined or "audio" in card_id.lower()) and (
+        "headphones" not in combined and "bcm2835" not in combined
+    ):
+        return "usb"
     if "headphones" in combined or "bcm2835" in combined or "analog" in combined:
         return "analog"
     return "other"
@@ -89,7 +89,7 @@ def format_named_alsa_device(alsa_device: str, is_hdmi: bool = False) -> str:
     return f"hw:CARD={card_id},DEV={dev}"
 
 
-def list_mixers(card: int) -> List[str]:
+def list_mixers(card: int) -> list[str]:
     """Return available simple ALSA mixer controls for a card."""
     try:
         res = subprocess.run(
@@ -97,10 +97,11 @@ def list_mixers(card: int) -> List[str]:
             capture_output=True,
             text=True,
             timeout=3,
+            check=False,
         )
         if res.returncode != 0:
             return []
-        mixers: List[str] = []
+        mixers: list[str] = []
         for line in res.stdout.splitlines():
             m = re.search(r"Simple mixer control '([^']+)'", line)
             if m:
@@ -110,7 +111,7 @@ def list_mixers(card: int) -> List[str]:
         return []
 
 
-def list_audio_devices() -> List[AudioDevice]:
+def list_audio_devices() -> list[AudioDevice]:
     """Enumerate ALSA playback devices via `aplay -l`, excluding Loopback."""
     try:
         res = subprocess.run(
@@ -118,13 +119,14 @@ def list_audio_devices() -> List[AudioDevice]:
             capture_output=True,
             text=True,
             timeout=5,
+            check=False,
         )
         if res.returncode != 0:
             return _fallback_devices()
     except Exception:
         return _fallback_devices()
 
-    devices: List[AudioDevice] = []
+    devices: list[AudioDevice] = []
     for line in res.stdout.splitlines():
         m = _APLAY_LINE_RE.match(line.strip())
         if not m:
@@ -152,7 +154,7 @@ def list_audio_devices() -> List[AudioDevice]:
     return devices or _fallback_devices()
 
 
-_USB_CACHE: Dict[str, Tuple[float, bool]] = {}
+_USB_CACHE: dict[str, tuple[float, bool]] = {}
 
 
 def invalidate_usb_cache() -> None:
@@ -162,7 +164,7 @@ def invalidate_usb_cache() -> None:
     _SUPPORTED_FORMATS_CACHE.clear()
 
 
-def get_usb_device_identity(card: str | int) -> Tuple[str, str]:
+def get_usb_device_identity(card: str | int) -> tuple[str, str]:
     """Return (alsa_card_id, usb_serial) for a given ALSA card index."""
     card_str = str(card).strip()
     alsa_card_id = resolve_card_id(card_str)
@@ -189,7 +191,7 @@ def find_device_by_identity(
     usb_serial: str = "",
     device_name: str = "",
     preferred_dev: int = 0,
-) -> Optional[str]:
+) -> str | None:
     """Locate current `hw:X,Y` for a DAC using stable USB serial, card ID, or name."""
     devices = list_audio_devices()
     if usb_serial:
@@ -230,7 +232,7 @@ def is_usb_audio_device(device_id: str, device_name: str = "") -> bool:
     return result
 
 
-def _fallback_devices() -> List[AudioDevice]:
+def _fallback_devices() -> list[AudioDevice]:
     """Fallback list when running outside a Linux ALSA host (e.g. dev/test)."""
     return [
         AudioDevice(
@@ -277,7 +279,7 @@ def probe_active_hw_params(device_id: str) -> ActiveAlsaFormat:
         return ActiveAlsaFormat()
 
 
-def _format_to_bits(fmt: Optional[str]) -> Optional[int]:
+def _format_to_bits(fmt: str | None) -> int | None:
     if not fmt:
         return None
     for bits in (32, 24, 16):
@@ -298,7 +300,7 @@ def parse_playback_capabilities(hw_dump: str, usb_stream: str) -> dict:
     playback_stream = _extract_stream0_playback_section(usb_stream) if usb_stream else ""
     combined = (playback_stream or "") + "\n" + (hw_dump or "")
 
-    bit_depths: List[int] = []
+    bit_depths: list[int] = []
     if "S16_LE" in combined:
         bit_depths.append(16)
     if any(tok in combined for tok in ("S24_3LE", "S24_3_LE", "S24_LE")):
@@ -364,6 +366,7 @@ def get_device_capabilities(device_id: str) -> dict:
             capture_output=True,
             text=True,
             timeout=3,
+            check=False,
         )
         raw = (res.stderr or "") + "\n" + (res.stdout or "")
         lines = [
@@ -383,12 +386,12 @@ def get_device_capabilities(device_id: str) -> dict:
     }
 
 
-_FORMAT_CACHE: Dict[str, Tuple[float, str]] = {}
+_FORMAT_CACHE: dict[str, tuple[float, str]] = {}
 
 
 def _extract_stream0_playback_section(stream0_text: str) -> str:
     """Return only the Playback section from `/proc/asound/cardX/stream0`."""
-    lines: List[str] = []
+    lines: list[str] = []
     in_playback = False
     for line in stream0_text.splitlines():
         low = line.strip().lower()

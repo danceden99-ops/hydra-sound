@@ -10,7 +10,6 @@ import subprocess
 import threading
 import urllib.request
 from pathlib import Path
-from typing import Optional
 
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
@@ -74,18 +73,19 @@ class AirPlayRenderer(RendererAdapter):
     def __init__(self) -> None:
         super().__init__()
         self._meta_stop = threading.Event()
-        self._meta_thread: Optional[threading.Thread] = None
+        self._meta_thread: threading.Thread | None = None
 
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.airplay.enabled
 
-    def get_installed_version(self) -> Optional[str]:
+    def get_installed_version(self) -> str | None:
         try:
             res = subprocess.run(
                 [self.meta.binary_name, "-V"],
                 capture_output=True,
                 text=True,
                 timeout=2,
+                check=False,
             )
             out = (res.stdout or res.stderr).strip()
             return out.splitlines()[0] if out else None
@@ -188,11 +188,10 @@ metadata = {{
                                 cur["artist"] = val
                             elif code == "6173616c":
                                 cur["album"] = val
-                            elif code == "6d64656e":  # mden (metadata bundle end)
-                                if any(cur.values()):
-                                    self.connection_status = "connected"
-                                    self.connection_detail = "Connected & playing"
-                                    _post_airplay_metadata(cur["title"], cur["artist"], cur["album"])
+                            elif code == "6d64656e" and any(cur.values()):  # mden (metadata bundle end)
+                                self.connection_status = "connected"
+                                self.connection_detail = "Connected & playing"
+                                _post_airplay_metadata(cur["title"], cur["artist"], cur["album"])
                 except Exception:
                     if self._meta_stop.wait(1.0):
                         break
