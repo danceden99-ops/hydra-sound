@@ -375,6 +375,19 @@ async function loadInitialConfig() {
   $("vban-stream").value = vb.stream_name ?? "Stream1";
   $("vban-sender").value = vb.sender_ip || "";
   $("vban-latency").value = vb.latency_ms ?? 100;
+  const ae = cfg.renderers.aes67 || {};
+  $("aes67-enabled").checked = Boolean(ae.enabled);
+  $("aes67-sdp").value = ae.sdp || "";
+  $("aes67-group").value = ae.multicast_group || "239.69.1.1";
+  $("aes67-port").value = ae.port ?? 5004;
+  $("aes67-encoding").value = ae.encoding || "L24";
+  $("aes67-rate").value = String(ae.sample_rate ?? 48000);
+  $("aes67-channels").value = ae.channels ?? 2;
+  $("aes67-offset").value = ae.channel_offset ?? 0;
+  $("aes67-source").value = ae.source_ip || "";
+  $("aes67-iface").value = ae.interface_ip || "";
+  $("aes67-latency").value = ae.latency_ms ?? 50;
+  $("aes67-sap").checked = ae.sap_discovery !== false;
 
   $("ir-mode").value = cfg.ir.mode;
   $("ir-gpio-pin").value = cfg.ir.gpio_pin;
@@ -719,6 +732,20 @@ $("save-services").addEventListener("click", async () => {
       stream_name: $("vban-stream").value.trim(),
       sender_ip: $("vban-sender").value.trim(),
       latency_ms: Number($("vban-latency").value) || 100,
+    },
+    aes67: {
+      enabled: $("aes67-enabled").checked,
+      sdp: $("aes67-sdp").value.trim(),
+      multicast_group: $("aes67-group").value.trim(),
+      port: Number($("aes67-port").value) || 5004,
+      encoding: $("aes67-encoding").value,
+      sample_rate: Number($("aes67-rate").value) || 48000,
+      channels: Number($("aes67-channels").value) || 2,
+      channel_offset: Number($("aes67-offset").value) || 0,
+      source_ip: $("aes67-source").value.trim(),
+      interface_ip: $("aes67-iface").value.trim(),
+      latency_ms: Number($("aes67-latency").value) || 50,
+      sap_discovery: $("aes67-sap").checked,
     },
   });
   if (saveRes && saveRes.detail) {
@@ -2014,6 +2041,38 @@ $("btn-eq-import-fir")?.addEventListener("click", async () => {
 
 loadInitialConfig().then(connectWebSocket);
 refreshToneLibrary();
+
+// AES67: streams announced via SAP while the receiver is running; picking one fills the SDP.
+let aes67Streams = [];
+async function refreshAes67Streams() {
+  const sel = $("aes67-discovered");
+  if (!sel) return;
+  const res = await api("/api/aes67/streams");
+  aes67Streams = (res && res.streams) || [];
+  sel.innerHTML = "";
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = aes67Streams.length
+    ? "Choose a stream..."
+    : "(none heard - enable and save the receiver, then refresh)";
+  sel.appendChild(first);
+  aes67Streams.forEach((st, i) => {
+    const o = document.createElement("option");
+    o.value = String(i);
+    o.textContent =
+      `${st.name} - ${st.group}:${st.port} ${st.encoding} ` +
+      `${st.sample_rate / 1000} kHz ${st.channels} ch (from ${st.origin})`;
+    sel.appendChild(o);
+  });
+}
+$("aes67-refresh")?.addEventListener("click", refreshAes67Streams);
+$("aes67-discovered")?.addEventListener("change", (ev) => {
+  const st = aes67Streams[Number(ev.target.value)];
+  if (st) {
+    $("aes67-sdp").value = st.sdp;
+    showToast("SDP filled in. Save the services settings to start receiving it.");
+  }
+});
 
 // Alert when the upstream VBAN project has a release newer than the one Hydra's built-in
 // receiver was reviewed against (server caches the GitHub lookup).

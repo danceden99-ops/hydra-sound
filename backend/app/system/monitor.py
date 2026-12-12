@@ -210,6 +210,8 @@ async def check_all_module_updates(
     """Return installed vs latest upstream versions for all modular renderers + CamillaDSP."""
     results: list[dict[str, object]] = []
     for rid, adapter in renderers.items():
+        if adapter.meta.builtin and not adapter.meta.github_repo:
+            continue  # built in with no upstream project to track (e.g. AES67)
         if adapter.meta.builtin:
             # Nothing to install: report whether upstream moved past what was reviewed.
             reviewed = getattr(adapter, "reviewed_upstream", "")

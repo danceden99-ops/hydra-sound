@@ -16,6 +16,7 @@ from app.audio.alsa import probe_active_hw_params
 from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
+from app.renderers.aes67 import AES67Renderer
 from app.renderers.airplay import AirPlayRenderer
 from app.renderers.base import RendererAdapter
 from app.renderers.dlna import DLNARenderer
@@ -57,6 +58,7 @@ class StreamOrchestrator:
             "dlna": DLNARenderer(),
             "googlecast": GoogleCastRenderer(),
             "vban": VBANRenderer(),
+            "aes67": AES67Renderer(),
         }
         self.stream = StreamInfo()
         self._pause_task: asyncio.Task | None = None

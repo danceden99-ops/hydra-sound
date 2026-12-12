@@ -28,6 +28,10 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
     - **Robust streaming:** lost packets are replaced by silence to keep timing, late/duplicate packets are dropped, sample-rate or format changes are followed automatically, and the DAC is released after 3 s without packets. Streams with more than 2 channels play channels 1–2. There is no adaptive resampling, so very long streams may see an occasional tiny glitch from sender/DAC clock drift (logged).
     - **Security:** VBAN has no authentication. Keep it on trusted networks or set a sender IP.
     - **Upstream tracking:** the receiver is implemented inside Hydra (nothing to install or update). The Services tab shows a banner, and the module list a *Upstream newer - review* row, when `quiniouben/vban` publishes a release newer than the one Hydra was last reviewed against; a weekly GitHub Action also compares the protocol against the upstream header.
+  - **AES67 Receiver** (built in, optional, **off by default**) — Receives AES67 / RTP network audio (L16 or L24 PCM, 44.1–192 kHz) from Dante devices in AES67 mode, RAVENNA, Livewire+ and other AES67 gear. It needs no kernel module or PTP daemon: it joins the stream's multicast group and plays it through the normal output path.
+    - **Choosing a stream:** paste the stream's **SDP**, pick one from the list of streams **announced on the network (SAP)**, or enter the multicast group, port, encoding, sample rate and channel count by hand. Optional **sender IP** and **network interface** (for multi-NIC setups), and a **network buffer** (10–1000 ms).
+    - **Same integration as VBAN:** Stream Lock (waits while another source plays, never steals the output in *Last-Wins* mode), Now Playing with rate and bit depth, current resampling, volume (max-volume limit), Room EQ and USB speaker protection. Lost packets are detected from the RTP timestamps and replaced by silence; duplicate/late packets are dropped; the DAC is released after 3 s without packets. Streams with more than two channels play one stereo pair (choose the first channel in the settings).
+    - **Limits:** receive only and **no PTP clock lock**. A jitter buffer absorbs network timing and clock drift, so it is for listening and is not sample-synchronous with other AES67 devices (an occasional tiny glitch from sender/DAC clock drift is logged). Only L16/L24 over IPv4 RTP/AVP is supported; AM824/L32, IPv6 and encrypted/SRTP streams are rejected with a message. Multicast is unreliable over Wi-Fi, so use Ethernet. AES67 has no authentication: keep it on trusted networks or set a sender IP.
   - **Google Cast** (`shanocast`) — *Optional, disabled by default in Web GUI.*
 - **USB DAC Hotplug & Stable Identity (`pyudev`):**
   - Matches USB DACs by USB serial number and ALSA card ID rather than fragile numeric `hw:X,0` indices across reboots or replugs.
@@ -75,7 +79,7 @@ Hydra Sound is designed to **fail closed** so a misconfiguration, reboot, or hot
 - **Fail-Closed CamillaDSP Startup, Rate-Change Re-apply & YAML Ceiling:** In Software Volume mode, CamillaDSP launches with `--gain=-80.0 --mute --gain1=-80.0 --mute1` (muting both `Main` and `Aux1`) and only unmutes once the WebSocket connection applies the clamped level. The `Aux1` `Volume` filter embeds `limit` (in dB) directly in YAML using the unified `percent_to_db()` curve, reloads automatically if `max_volume` or `curve` changes, and re-applies volume immediately after any sample-rate restart.
 - **Sysfs/Procfs USB DAC Speaker Protection (Disabled Mode):** USB DACs are detected via `/proc/asound/cardX/usbid` and `/sys/class/sound/cardX/device` (even if the model name omits `"usb"`), engaging a `-80.0 dB` muted CamillaDSP `safety_mute` stage in Disabled mode until you explicitly click **I Confirm — Unmute 0 dB Pass-Through** in the Web GUI. This confirmation automatically re-arms if you change devices or unplug/replug the USB DAC.
 - **Hardware Mixer Capability Validation & dB Scaling:** In Hardware mode, non-volume controls (such as `clock`, `source`, `sync`, or `mic` controls) are filtered out and `amixer sget` verifies `pvolume` capability. When the mixer reports a dB scale, Hydra Sound applies explicit `dB` values matching the selected `logarithmic`/`linear` curve; if a device has no usable playback mixer (e.g. HDMI) or `amixer` fails, an explicit warning banner is surfaced in the Web GUI instead of silently failing open.
-- **Test Signals & Network Audio Obey the Same Limits:** Test tone/REW file playback and the VBAN receiver play through the normal output path, so the central max-volume clamp, `HYDRA_HARD_MAX_VOLUME`, and USB speaker protection apply to them too. Test playback is additionally capped at 50 % unless you explicitly opt out (still limited by max volume). VBAN ships disabled and can be locked to a single sender IP.
+- **Test Signals & Network Audio Obey the Same Limits:** Test tone/REW file playback and the VBAN and AES67 receivers play through the normal output path, so the central max-volume clamp, `HYDRA_HARD_MAX_VOLUME`, and USB speaker protection apply to them too. Test playback is additionally capped at 50 % unless you explicitly opt out (still limited by max volume). VBAN and AES67 ship disabled and can be locked to a single sender IP.
 
 ---
 
@@ -215,6 +219,8 @@ git clone https://github.com/quiniouben/vban /tmp/vban-upstream
 VBAN_UPSTREAM_DIR=/tmp/vban-upstream pytest backend/tests/test_vban_conformance.py -v
 ```
 
+The AES67 receiver has no upstream project to track; its parsers and the receive path are covered by `backend/tests/test_aes67.py`, which also does a real multicast loopback test (skipped where the environment cannot join a multicast group).
+
 After reviewing a newer upstream release, bump `REVIEWED_UPSTREAM_VERSION` in `backend/app/audio/vban.py`. Tests that exercise the real audio player are skipped automatically when `alsa-utils` is not installed.
 
 ---
@@ -230,6 +236,7 @@ Hydra Sound would not be possible without the extraordinary work of the open-sou
 - **[gmrender-resurrect](https://github.com/hzeller/gmrender-resurrect)** (`hzeller/gmrender-resurrect`) — Lightweight DLNA / UPnP media renderer.
 - **[shanocast](https://github.com/rgerganov/shanocast)** (`rgerganov/shanocast`) — Open-source Google Cast receiver implementation.
 - **[CamillaDSP](https://github.com/HEnquist/camilladsp)** (`HEnquist/camilladsp`) — High-precision 64-bit floating-point DSP and resampling engine.
+- **[AES67 / RFC 3550 / RFC 4566 / RFC 2974](https://www.aes.org/publications/standards/search.cfm?docID=96)** — The AES67 standard, RTP, SDP and SAP specifications Hydra's built-in AES67 receiver implements (the kernel-driver based [aes67-linux-daemon](https://github.com/bondagit/aes67-linux-daemon) was evaluated and not used, to avoid a custom kernel module).
 - **[VBAN](https://github.com/quiniouben/vban)** (`quiniouben/vban`) — Reference implementation of VB-Audio's VBAN network audio protocol that Hydra's built-in VBAN receiver follows.
 
 ### Supporting Libraries & Tooling

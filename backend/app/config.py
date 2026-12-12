@@ -5,10 +5,11 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class AudioOutputConfig(BaseModel):
@@ -138,6 +139,86 @@ class VBANConfig(BaseModel):
         return v
 
 
+class AES67Config(BaseModel):
+    """AES67 (RTP audio-over-IP) receiver. Off by default.
+
+    The stream is described either by pasting its SDP (``sdp``) or by the manual fields.
+    """
+
+    enabled: bool = False
+    # SDP text of the stream to receive (from the sender's web UI/Dante Controller export or
+    # picked from SAP-announced streams). When set it overrides the manual fields below.
+    sdp: str = Field(default="", max_length=8000)
+    multicast_group: str = "239.69.1.1"
+    port: int = Field(default=5004, ge=1024, le=65535)
+    encoding: Literal["L16", "L24"] = "L24"
+    sample_rate: int = 48000
+    channels: int = Field(default=2, ge=1, le=64)
+    # Only accept packets from this sender IP. Empty accepts any sender of the stream.
+    source_ip: str = ""
+    # Local IPv4 address of the NIC to join the multicast group on (empty = system default).
+    interface_ip: str = ""
+    # First channel of the stereo pair to play when the stream has more than two channels.
+    channel_offset: int = Field(default=0, ge=0, le=62)
+    # Listen for SAP announcements (224.2.127.254) so streams can be picked from a list.
+    sap_discovery: bool = True
+    # Jitter buffer: absorbs network jitter and clock drift (no PTP lock is attempted).
+    latency_ms: int = Field(default=50, ge=10, le=1000)
+
+    @field_validator("multicast_group", "source_ip", "interface_ip")
+    @classmethod
+    def _check_ipv4(cls, v: str) -> str:
+        v = v.strip()
+        if v:
+            try:
+                return str(ipaddress.IPv4Address(v))
+            except ValueError as exc:
+                raise ValueError("Must be a valid IPv4 address (or empty)") from exc
+        return v
+
+    @field_validator("sdp")
+    @classmethod
+    def _check_sdp(cls, v: str) -> str:
+        if v.strip():
+            from app.audio.aes67 import SDPError, parse_sdp
+
+            try:
+                parse_sdp(v)
+            except SDPError as exc:
+                raise ValueError(f"SDP not usable: {exc}") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _check_manual_stream(self) -> AES67Config:
+        if not self.sdp.strip():
+            from app.audio.aes67 import SDPError, validate_stream
+
+            try:
+                validate_stream(self.stream())
+            except SDPError as exc:
+                raise ValueError(str(exc)) from exc
+        return self
+
+    def stream(self):
+        """The stream to receive: parsed from the SDP when given, else the manual fields."""
+        from app.audio.aes67 import AES67Stream, parse_sdp
+
+        if self.sdp.strip():
+            stream = parse_sdp(self.sdp)
+            if self.source_ip:  # an explicit filter in the settings wins over the SDP's
+                stream = replace(stream, source_ip=self.source_ip)
+            return stream
+        return AES67Stream(
+            name="AES67 stream",
+            group=self.multicast_group,
+            port=self.port,
+            encoding=self.encoding,
+            sample_rate=self.sample_rate,
+            channels=self.channels,
+            source_ip=self.source_ip,
+        )
+
+
 class RenderersConfig(BaseModel):
     device_name: str = "Hydra Sound"
     lock_mode: Literal["preempt_paused", "strict", "last_wins"] = "preempt_paused"
@@ -148,6 +229,7 @@ class RenderersConfig(BaseModel):
     dlna: DLNAConfig = Field(default_factory=DLNAConfig)
     googlecast: GoogleCastConfig = Field(default_factory=GoogleCastConfig)
     vban: VBANConfig = Field(default_factory=VBANConfig)
+    aes67: AES67Config = Field(default_factory=AES67Config)
 
 
 class SystemConfig(BaseModel):

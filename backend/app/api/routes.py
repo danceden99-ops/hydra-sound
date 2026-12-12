@@ -1116,6 +1116,14 @@ async def get_vban_upstream_status() -> dict:
     return await get_upstream_review_status(UPSTREAM_REPO, REVIEWED_UPSTREAM_VERSION)
 
 
+@router.get("/aes67/streams")
+async def get_aes67_streams(request: Request) -> dict:
+    """AES67 streams heard via SAP announcements while the AES67 receiver is running."""
+    renderer = request.app.state.orchestrator.renderers.get("aes67")
+    streams = renderer.get_discovered() if renderer is not None else []
+    return {"streams": streams}
+
+
 @router.post("/modules/{module_id}/update")
 async def trigger_module_update(module_id: str, request: Request) -> dict:
     import asyncio

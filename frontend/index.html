@@ -466,6 +466,44 @@
 
         <div class="service-item">
           <label class="checkbox-row">
+            <input type="checkbox" id="aes67-enabled" />
+            <strong>AES67 Receiver (RTP network audio)</strong>
+          </label>
+          <p class="hint">Receive an AES67 / RTP stream (L16 or L24 PCM, 44.1&ndash;192 kHz) from a Dante (AES67 mode), RAVENNA, Livewire+ or other AES67 device. Paste the stream's SDP, pick one announced on the network, or enter the multicast group by hand. Receive only, with no PTP clock lock: a jitter buffer absorbs network timing, so it is for listening, not sample-synchronous with other AES67 gear. Multicast does not work well over Wi-Fi: use Ethernet. There is no authentication: keep this off on untrusted networks, or restrict it to one sender IP.</p>
+          <div class="form-grid compact">
+            <label>Streams announced on the network (SAP)
+              <select id="aes67-discovered"><option value="">(none heard yet)</option></select>
+            </label>
+            <label>&nbsp; <button type="button" id="aes67-refresh" class="btn btn-outline">Refresh list</button></label>
+          </div>
+          <label style="margin-top: 10px;">Stream SDP (paste to override the manual settings below; empty = manual)
+            <textarea id="aes67-sdp" class="sdp-box" rows="6" spellcheck="false" placeholder="v=0&#10;s=My stream&#10;c=IN IP4 239.69.1.1/32&#10;m=audio 5004 RTP/AVP 97&#10;a=rtpmap:97 L24/48000/2"></textarea>
+          </label>
+          <div class="form-grid compact">
+            <label>Multicast Group <input type="text" id="aes67-group" placeholder="239.69.1.1" /></label>
+            <label>UDP Port <input type="number" id="aes67-port" min="1024" max="65535" /></label>
+            <label>Encoding
+              <select id="aes67-encoding"><option value="L24">L24 (24-bit)</option><option value="L16">L16 (16-bit)</option></select>
+            </label>
+            <label>Sample Rate
+              <select id="aes67-rate">
+                <option value="44100">44.1 kHz</option><option value="48000">48 kHz</option>
+                <option value="88200">88.2 kHz</option><option value="96000">96 kHz</option>
+                <option value="176400">176.4 kHz</option><option value="192000">192 kHz</option>
+              </select>
+            </label>
+            <label>Channels in stream <input type="number" id="aes67-channels" min="1" max="64" /></label>
+            <label>Play channel pair starting at (0 = first) <input type="number" id="aes67-offset" min="0" max="62" /></label>
+            <label>Sender IP (optional; empty = any) <input type="text" id="aes67-source" placeholder="e.g. 192.168.1.50" /></label>
+            <label>Network interface IP (optional) <input type="text" id="aes67-iface" placeholder="this device's Ethernet IP" /></label>
+            <label>Network Buffer (ms) <input type="number" id="aes67-latency" min="10" max="1000" step="10" /></label>
+          </div>
+          <label class="checkbox-row"><input type="checkbox" id="aes67-sap" /> Listen for stream announcements (SAP) so streams can be picked from the list</label>
+          <p class="hint">Streams with more than two channels play one stereo pair. Playback uses the current resampling, volume (max-volume limit) and Room EQ settings.</p>
+        </div>
+
+        <div class="service-item">
+          <label class="checkbox-row">
             <input type="checkbox" id="gc-enabled" />
             <strong>Google Cast (shanocast — Experimental, Disabled by Default)</strong>
           </label>

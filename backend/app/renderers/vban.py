@@ -6,26 +6,14 @@ Hydra needs to see when a stream starts/stops (stream lock, Now Playing, DSP sam
 rate), to release the DAC when the sender goes quiet, and to accept any sender/stream
 name - none of which the stock receiver exposes.
 
-Audio path: UDP -> parse -> jitter buffer -> ``aplay`` (raw PCM on stdin) opened on the
-same ALSA target every other renderer uses, so resampling, software/hardware volume
-(max-volume limit), Room EQ and USB speaker protection apply exactly as for Spotify etc.
-The player is opened only while a stream is active and closed after ``IDLE_TIMEOUT_S``
-of silence on the wire, which frees the DAC for the other renderers.
+The shared audio path (jitter buffer, ``aplay`` player, stream lock) lives in
+``app.renderers.netaudio``; this module adds VBAN packet handling and loss detection.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-import queue
 import socket
-import subprocess
-import sys
-import threading
-import time
-import urllib.request
 
-from app.audio.alsa import format_named_alsa_device, plug_wrap_device
 from app.audio.vban import (
     REVIEWED_UPSTREAM_VERSION,
     UPSTREAM_REPO,
@@ -35,175 +23,19 @@ from app.audio.vban import (
     parse_packet,
 )
 from app.config import HydraConfig, VBANConfig
-from app.renderers.base import RendererAdapter, RendererMetadata
-from app.system.diagnostics import XRUNS, is_xrun_line
+from app.renderers.base import RendererMetadata
+from app.renderers.netaudio import (
+    MAX_LOSS_FILL_PACKETS,
+    SAME_COUNTER_LIMIT,
+    NetworkAudioRenderer,
+)
 
-logger = logging.getLogger(__name__)
-
-EVENT_URL = "http://127.0.0.1:8000/api/internal/event"
-LOCK_URL = "http://127.0.0.1:8000/api/internal/stream-lock"
-
-IDLE_TIMEOUT_S = 3.0  # no valid packets for this long -> stream ended
-RETRY_INTERVAL_S = 1.0  # how often a blocked stream re-checks the stream lock
-FAIL_COOLDOWN_S = 5.0  # pause after the player fails to start
-MAX_LOSS_FILL_PACKETS = 64  # lost packets replaced by silence (keeps timing)
-SAME_COUNTER_LIMIT = 3  # identical counters in a row => sender does not count frames
-WRITE_BLOCK_S = 0.02  # audio handed to aplay per write
-SILENCE_CHUNK_S = 0.01  # silence written when the jitter buffer runs dry
-HEALTH_LOG_INTERVAL_S = 15.0
-
-_SAMPLE_BYTES = {"S8": 1, "S16_LE": 2, "S24_3LE": 3, "S32_LE": 4}
 _SOURCE_BITS = {0: 8, 1: 16, 2: 24, 3: 32, 4: 32, 5: 64}
 
-# F_SETPIPE_SZ (Linux): keep the pipe to aplay tiny so latency stays in our jitter buffer.
-_F_SETPIPE_SZ = 1031
 
-
-class _PlayerSession:
-    """One ``aplay`` process fed from a bounded jitter buffer by a writer thread."""
-
-    def __init__(
-        self,
-        cmd: list[str],
-        fmt: tuple[int, int, str],
-        latency_ms: int,
-        tag: str,
-    ) -> None:
-        self.fmt = fmt
-        rate, channels, alsa_fmt = fmt
-        self.rate = rate
-        self.frame_bytes = channels * _SAMPLE_BYTES[alsa_fmt]
-        self.target_frames = max(1, rate * latency_ms // 1000)
-        self.max_frames = self.target_frames * 2
-        # Hand aplay whole blocks (~20 ms): tiny writes need many Python thread wakeups
-        # per ALSA period, which a busy interpreter cannot deliver on time (XRUN storm).
-        self.write_bytes = max(1, int(rate * WRITE_BLOCK_S)) * self.frame_bytes
-        self.tag = tag
-        self.dropped_frames = 0
-        self.starved = 0  # starvation episodes (buffer ran dry), not silence ticks
-        self._starving = False
-        self.failed = False
-        self._chunks: list[bytes] = []
-        self._buffered = 0  # frames
-        self._cond = threading.Condition()
-        self._closed = False
-        self._proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            bufsize=0,
-        )
-        try:
-            import fcntl
-
-            # ~2 write blocks: keeps latency in our jitter buffer, not in the pipe.
-            pipe_bytes = 4096
-            while pipe_bytes < 2 * self.write_bytes and pipe_bytes < 65536:
-                pipe_bytes *= 2
-            fcntl.fcntl(self._proc.stdin.fileno(), _F_SETPIPE_SZ, pipe_bytes)
-        except Exception:
-            pass  # not Linux / not permitted: only costs a little extra latency
-        # Python's default 5 ms thread switch interval delays the writer under load.
-        if sys.getswitchinterval() > 0.001:
-            sys.setswitchinterval(0.001)
-        self._writer = threading.Thread(target=self._write_loop, daemon=True)
-        self._writer.start()
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
-
-    # -- producer side ---------------------------------------------------
-
-    def feed(self, data: bytes) -> None:
-        frames = len(data) // self.frame_bytes
-        with self._cond:
-            self._chunks.append(data)
-            self._buffered += frames
-            # Sender clock faster than the DAC (or a burst): drop the oldest audio so
-            # latency stays bounded instead of growing until the socket overflows.
-            while self._buffered > self.max_frames and len(self._chunks) > 1:
-                old = self._chunks.pop(0)
-                n = len(old) // self.frame_bytes
-                self._buffered -= n
-                self.dropped_frames += n
-            self._cond.notify()
-
-    def feed_silence(self, frames: int) -> None:
-        self.feed(b"\x00" * (frames * self.frame_bytes))
-
-    # -- consumer side ---------------------------------------------------
-
-    def _write_loop(self) -> None:
-        silence = b"\x00" * (max(1, int(self.rate * SILENCE_CHUNK_S)) * self.frame_bytes)
-        with self._cond:  # pre-buffer (bounded wait) before the first write
-            self._cond.wait_for(
-                lambda: self._closed or self._buffered >= self.target_frames, timeout=2.0
-            )
-        while not self._closed:
-            chunk = None
-            with self._cond:
-                if not self._chunks:
-                    self._cond.wait(timeout=0.02)
-                if self._chunks:
-                    parts = [self._chunks.pop(0)]
-                    size = len(parts[0])
-                    while self._chunks and size < self.write_bytes:
-                        parts.append(self._chunks.pop(0))
-                        size += len(parts[-1])
-                    chunk = parts[0] if len(parts) == 1 else b"".join(parts)
-                    self._buffered -= size // self.frame_bytes
-            if chunk is None:
-                if self._closed:
-                    break
-                chunk = silence  # keep the DAC fed; avoids an ALSA underrun
-                if not self._starving:
-                    self._starving = True
-                    self.starved += 1
-            else:
-                self._starving = False
-            try:
-                self._proc.stdin.write(chunk)
-            except (BrokenPipeError, OSError, ValueError):
-                if not self._closed:
-                    self.failed = True
-                break
-
-    def _drain_stderr(self) -> None:
-        try:
-            for raw in self._proc.stderr:
-                line = raw.decode("utf-8", "replace").strip()
-                if not line or line.startswith("Playing raw data"):
-                    continue
-                if is_xrun_line(line):
-                    XRUNS.record("vban")
-                else:
-                    logger.warning("[vban] player: %s", line)
-        except Exception:
-            pass
-
-    def alive(self) -> bool:
-        return not self.failed and self._proc.poll() is None
-
-    def close(self) -> None:
-        with self._cond:
-            self._closed = True
-            self._cond.notify_all()
-        try:
-            self._proc.terminate()
-            # aplay sits in read(stdin) after SIGTERM; EOF lets it exit immediately.
-            try:
-                self._proc.stdin.close()
-            except Exception:
-                pass
-            try:
-                self._proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-        except Exception:
-            pass
-        self._writer.join(timeout=1.0)
-
-
-class VBANRenderer(RendererAdapter):
+class VBANRenderer(NetworkAudioRenderer):
+    SOURCE = "vban"
+    LABEL = "VBAN"
     meta = RendererMetadata(
         id="vban",
         display_name="VBAN",
@@ -217,66 +49,19 @@ class VBANRenderer(RendererAdapter):
         builtin=True,
     )
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._thread: threading.Thread | None = None
-        self._sock: socket.socket | None = None
-        self._stop_evt = threading.Event()
-        self._events: queue.Queue[dict] = queue.Queue()
-        self._sender: threading.Thread | None = None
-        self._sender_lock = threading.Lock()
-        self._reset_stream_state()
-        self.packets_lost = 0
+    reviewed_upstream = REVIEWED_UPSTREAM_VERSION
+
+    def get_installed_version(self) -> str | None:
+        return f"built in (VBAN protocol, reviewed against upstream {self.reviewed_upstream})"
 
     # ------------------------------------------------------------------
-    # RendererAdapter interface
+    # NetworkAudioRenderer hooks
     # ------------------------------------------------------------------
 
-    def is_enabled(self, cfg: HydraConfig) -> bool:
-        return cfg.renderers.vban.enabled
+    def _rcfg(self, cfg: HydraConfig) -> VBANConfig:
+        return cfg.renderers.vban
 
-    def build_command(
-        self,
-        cfg: HydraConfig,
-        alsa_device: str,
-        fmt: tuple[int, int, str] = (48000, 2, "S32_LE"),
-    ) -> list[str]:
-        """aplay command that plays raw PCM from stdin on the live pipeline target."""
-        rate, channels, alsa_fmt = fmt
-        target = alsa_device
-        if target != "camilladsp" and "loopback" not in target.lower():
-            is_hdmi = "hdmi" in cfg.audio.device_name.lower()
-            target = format_named_alsa_device(target, is_hdmi=is_hdmi)
-        buffer_us = max(40, cfg.renderers.vban.latency_ms // 2) * 1000
-        period_us = buffer_us // 4
-        if target == "camilladsp":
-            # alsa_cdsp hands audio to CamillaDSP in whole chunks (see
-            # scripts/camilla_cdsp_config.sh). A period shorter than one chunk makes the
-            # plugin XRUN continuously and leaves CamillaDSP stalled, so size the
-            # period to a chunk and the buffer to four of them.
-            chunk = 1024 if rate <= 48000 else 4096 if rate > 96000 else 2048
-            period_us = max(period_us, chunk * 1_000_000 // rate)
-            buffer_us = max(buffer_us, period_us * 4)
-        return [
-            "aplay",
-            "-D", plug_wrap_device(target),
-            "-t", "raw",
-            "-f", alsa_fmt,
-            "-r", str(rate),
-            "-c", str(channels),
-            "--buffer-time", str(buffer_us),
-            "--period-time", str(period_us),
-        ]  # fmt: skip
-
-    def start(self, cfg: HydraConfig, alsa_device: str) -> bool:
-        self.stop()
-        self._stopping = False
-        self._last_cfg = cfg
-        self._last_alsa_device = alsa_device
-        if not self.is_enabled(cfg):
-            self.connection_status = "disabled"
-            self.connection_detail = "Disabled"
-            return False
+    def _open_socket(self, cfg: HydraConfig) -> tuple[socket.socket, str]:
         vc = cfg.renderers.vban
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -289,94 +74,20 @@ class VBANRenderer(RendererAdapter):
             sock.settimeout(0.25)
         except OSError as exc:
             sock.close()
-            self.connection_status = "error"
-            self.connection_detail = f"Cannot listen on UDP {vc.port}: {exc.strerror or exc}"
-            logger.error("[vban] %s", self.connection_detail)
-            return False
-        self._sock = sock
-        self._stop_evt.clear()
-        self._reset_stream_state()
-        self._idle_detail = f"Listening on UDP {vc.port} for stream '{vc.stream_name or '*'}'"
-        self.connection_status = "advertising"
-        self.connection_detail = self._idle_detail
-        self._thread = threading.Thread(
-            target=self._run, args=(sock, cfg, alsa_device, vc), daemon=True, name="vban-rx"
-        )
-        self._thread.start()
-        logger.info("[vban] %s", self.connection_detail)
-        return True
+            raise OSError(exc.errno, f"UDP {vc.port}: {exc.strerror or exc}") from exc
+        return sock, f"Listening on UDP {vc.port} for stream '{vc.stream_name or '*'}'"
 
-    def stop(self) -> None:
-        self._stop_evt.set()
-        sock, self._sock = self._sock, None
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        thread, self._thread = self._thread, None
-        if thread is not None and thread is not threading.current_thread():
-            # Bounded: the thread may be inside an HTTP call back to this very process.
-            thread.join(timeout=1.5)
-        super().stop()
-
-    def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
-
-    reviewed_upstream = REVIEWED_UPSTREAM_VERSION
-
-    def get_installed_version(self) -> str | None:
-        return f"built in (VBAN protocol, reviewed against upstream {self.reviewed_upstream})"
-
-    # ------------------------------------------------------------------
-    # Receive loop
-    # ------------------------------------------------------------------
-
-    def _reset_stream_state(self) -> None:
-        self._session: _PlayerSession | None = None
-        self._active = False  # we hold the orchestrator's stream lock
-        self._blocked = False  # a stream is arriving but the lock is held elsewhere
-        self._next_try = 0.0
-        self._fail_until = 0.0
-        self._last_rx = 0.0
+    def _reset_protocol_state(self) -> None:
         self._expected: int | None = None
         self._last_counter = -1
         self._same_run = 0
         self._seq_valid = True
-        self._idle_detail = "Listening"
         self._other_stream = ""
-        self._last_health_log = 0.0
-        self._logged_drop = 0
-
-    def _run(self, sock: socket.socket, cfg: HydraConfig, alsa_device: str, vc: VBANConfig) -> None:
-        try:
-            while not self._stop_evt.is_set():
-                try:
-                    data, addr = sock.recvfrom(2048)
-                except TimeoutError:
-                    data, addr = None, None
-                except OSError:
-                    break  # socket closed by stop()
-                now = time.monotonic()
-                if data is not None:
-                    self._handle_datagram(data, addr[0], now, cfg, alsa_device, vc)
-                self._housekeeping(now)
-        except Exception:
-            logger.exception("[vban] receiver crashed")
-            self.connection_status = "error"
-            self.connection_detail = "Receiver crashed (see log)"
-        finally:
-            self._end_stream(report=True, detail=None)
 
     def _handle_datagram(
-        self,
-        data: bytes,
-        sender: str,
-        now: float,
-        cfg: HydraConfig,
-        alsa_device: str,
-        vc: VBANConfig,
+        self, data: bytes, sender: str, now: float, cfg: HydraConfig, alsa_device: str
     ) -> None:
+        vc = cfg.renderers.vban
         if vc.sender_ip and sender != vc.sender_ip:
             return
         pkt = parse_packet(data)
@@ -389,34 +100,8 @@ class VBANRenderer(RendererAdapter):
                     f"{self._idle_detail} - ignoring stream '{pkt.stream_name}' from {sender}"
                 )
             return
-        self._last_rx = now
-        if now < self._fail_until:
-            return
-
-        if self._session is not None and not self._session.alive():
-            logger.warning("[vban] player stopped unexpectedly; restarting it")
-            self._close_session()
-            self._fail_until = now + FAIL_COOLDOWN_S
-            return
-
-        if self._session is None:
-            if self._blocked:
-                if now < self._next_try:
-                    return
-                self._next_try = now + RETRY_INTERVAL_S
-                if not self._lock_available():
-                    return
-            if not self._acquire(pkt, sender, now):
-                return
-            if not self._open_session(pkt, sender, cfg, alsa_device, vc, now):
-                return
-        elif pkt.player_format != self._session.fmt:
-            logger.info("[vban] stream format changed to %s", pkt.player_format)
-            self._close_session()
-            self._post_async(self._format_fields(pkt, "metadata"))
-            if not self._open_session(pkt, sender, cfg, alsa_device, vc, now):
-                return
-        self._feed(pkt)
+        if self._accept_packet(pkt, sender, now, cfg, alsa_device):
+            self._feed(pkt)
 
     def _feed(self, pkt: VBANPacket) -> None:
         session = self._session
@@ -443,12 +128,7 @@ class VBANRenderer(RendererAdapter):
         self._expected = (pkt.counter + 1) & 0xFFFFFFFF
         session.feed(convert_payload(pkt))
 
-    # ------------------------------------------------------------------
-    # Stream lifecycle
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _format_fields(pkt: VBANPacket, event: str, sender: str = "") -> dict:
+    def _format_fields(self, pkt: VBANPacket, event: str, sender: str = "") -> dict:
         fields = {
             "event": event,
             "incoming_format": "VBAN",
@@ -460,177 +140,8 @@ class VBANRenderer(RendererAdapter):
             fields["artist"] = sender
         return fields
 
-    def _acquire(self, pkt: VBANPacket, sender: str, now: float) -> bool:
-        """Ask the orchestrator for the stream lock; False if another source holds it."""
-        if self._active:
-            return True
-        self._flush_events()
-        resp = self._post_sync(self._format_fields(pkt, "play", sender))
-        if resp is not None and resp.get("accepted"):
-            self._active = True
-            self._blocked = False
-            return True
-        holder = (resp or {}).get("active_source") or "the Hydra API"
-        if not self._blocked:
-            logger.info("[vban] stream from %s waiting: output in use by %s", sender, holder)
-        self._blocked = True
-        self._next_try = now + RETRY_INTERVAL_S
-        self.connection_status = "advertising"
-        self.connection_detail = f"Stream from {sender} waiting - output in use by {holder}"
-        return False
-
-    def _open_session(
-        self,
-        pkt: VBANPacket,
-        sender: str,
-        cfg: HydraConfig,
-        alsa_device: str,
-        vc: VBANConfig,
-        now: float,
-    ) -> bool:
-        fmt = pkt.player_format
-        try:
-            self._session = _PlayerSession(
-                self.build_command(cfg, alsa_device, fmt), fmt, vc.latency_ms, "vban"
-            )
-        except FileNotFoundError:
-            self.connection_status = "not_installed"
-            self.connection_detail = "aplay (alsa-utils) is not installed"
-            logger.error("[vban] %s", self.connection_detail)
-            self._fail_until = now + FAIL_COOLDOWN_S
-            self._end_stream(report=True, detail=None, keep_status=True)
-            return False
-        except OSError as exc:
-            self.connection_status = "error"
-            self.connection_detail = f"Cannot start player: {exc}"
-            logger.error("[vban] %s", self.connection_detail)
-            self._fail_until = now + FAIL_COOLDOWN_S
-            self._end_stream(report=True, detail=None, keep_status=True)
-            return False
-        self._expected = None
-        self._last_counter = -1
-        self._same_run = 0
-        self._seq_valid = True
-        self._logged_drop = 0
-        self.connection_status = "connected"
-        self.connection_detail = (
+    def _describe(self, pkt: VBANPacket, sender: str) -> str:
+        return (
             f"Receiving '{pkt.stream_name}' from {sender}: {pkt.sample_rate / 1000:g} kHz, "
             f"{pkt.format_label}, {pkt.channels} ch"
         )
-        logger.info("[vban] %s", self.connection_detail)
-        return True
-
-    def _close_session(self) -> None:
-        session, self._session = self._session, None
-        if session is None:
-            return
-        session.close()
-        if session.dropped_frames or session.starved or self.packets_lost:
-            logger.info(
-                "[vban] session ended: %d packets lost, %d ms dropped (overrun), %d buffer underruns",
-                self.packets_lost,
-                session.dropped_frames * 1000 // max(1, session.rate),
-                session.starved,
-            )
-        self.packets_lost = 0
-
-    def _end_stream(self, report: bool, detail: str | None, keep_status: bool = False) -> None:
-        """Release the player and, if we held it, the orchestrator's stream lock."""
-        self._close_session()
-        was_active = self._active
-        self._active = False
-        self._blocked = False
-        self._expected = None
-        self._last_rx = 0.0
-        if was_active and report:
-            self._post_async({"event": "stop"})
-        if not keep_status and not self._stop_evt.is_set():
-            self.connection_status = "advertising"
-            self.connection_detail = detail or self._idle_detail
-
-    def _housekeeping(self, now: float) -> None:
-        if self._last_rx and now - self._last_rx > IDLE_TIMEOUT_S:
-            logger.info("[vban] stream ended (no packets for %.0fs)", IDLE_TIMEOUT_S)
-            self._end_stream(report=True, detail=None)
-            return
-        session = self._session
-        if session is not None and now - self._last_health_log > HEALTH_LOG_INTERVAL_S:
-            self._last_health_log = now
-            if session.dropped_frames > self._logged_drop:
-                logger.warning(
-                    "[vban] jitter buffer overrun: dropped %d ms of audio "
-                    "(sender clock faster than the DAC, or a packet burst)",
-                    (session.dropped_frames - self._logged_drop) * 1000 // max(1, session.rate),
-                )
-                self._logged_drop = session.dropped_frames
-
-    # ------------------------------------------------------------------
-    # Hydra API (loopback HTTP, same mechanism as the DLNA adapter)
-    # ------------------------------------------------------------------
-
-    def _post_sync(self, payload: dict) -> dict | None:
-        try:
-            req = urllib.request.Request(
-                EVENT_URL,
-                data=json.dumps({"source": "vban", **payload}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            logger.debug("[vban] event post failed: %s", exc)
-            return None
-
-    def _get_lock(self) -> dict | None:
-        try:
-            with urllib.request.urlopen(LOCK_URL, timeout=3) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            return None
-
-    def _lock_available(self) -> bool:
-        """True when a blocked stream may ask for the lock again without stealing it."""
-        info = self._get_lock()
-        if info is None:
-            return False
-        holder = info.get("active_source")
-        if holder in (None, "vban"):
-            return True
-        return info.get("state") == "paused" and info.get("lock_mode") in (
-            "preempt_paused",
-            "last_wins",
-        )
-
-    def _post_async(self, payload: dict) -> None:
-        self._events.put({"source": "vban", **payload})
-        with self._sender_lock:
-            if self._sender is None or not self._sender.is_alive():
-                self._sender = threading.Thread(target=self._send_loop, daemon=True)
-                self._sender.start()
-
-    def _send_loop(self) -> None:
-        while True:
-            try:
-                payload = self._events.get(timeout=30)
-            except queue.Empty:
-                return
-            try:
-                req = urllib.request.Request(
-                    EVENT_URL,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=5):
-                    pass
-            except Exception:
-                pass
-            finally:
-                self._events.task_done()
-
-    def _flush_events(self, timeout: float = 1.0) -> None:
-        """Let queued stop/metadata events reach the orchestrator before a new 'play'."""
-        deadline = time.monotonic() + timeout
-        while self._events.unfinished_tasks and time.monotonic() < deadline:
-            time.sleep(0.02)

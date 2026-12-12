@@ -28,7 +28,7 @@ from app.audio.vban import (
 )
 from app.config import HydraConfig, VBANConfig
 from app.main import app
-from app.renderers import vban as vban_mod
+from app.renderers import netaudio as vban_mod
 from app.renderers.vban import VBANRenderer
 
 SR_INDEX = {rate: i for i, rate in enumerate(SR_LIST)}

@@ -1,0 +1,290 @@
+"""AES67 (RTP audio-over-IP) receiver built into Hydra Sound.
+
+Receive-only and kernel-module free: it joins the stream's multicast group, reassembles the
+L16/L24 RTP audio and plays it through the shared network-audio path (jitter buffer ->
+``aplay`` on the live pipeline target), so resampling, software volume (max-volume limit),
+Room EQ and USB speaker protection apply as for every other source.
+
+Hydra does not run a PTP clock. Playback timing comes from the DAC; the jitter buffer
+absorbs network jitter and, over minutes, the small clock difference to the sender (an
+overfull buffer drops the oldest audio, an empty one is padded with silence). That is the
+right trade-off for listening. It is not sample-accurate synchronisation with other AES67
+devices, which would need PTP and a kernel driver.
+
+Streams are selected by SDP (pasted, or picked from SAP announcements heard on the
+network) or by manual group/port/encoding settings. See ``app.audio.aes67``.
+"""
+
+from __future__ import annotations
+
+import logging
+import socket
+import struct
+import threading
+import time
+from dataclasses import dataclass
+
+from app.audio.aes67 import (
+    SAP_GROUP,
+    SAP_PORT,
+    AES67Stream,
+    RTPPacket,
+    SDPError,
+    convert_payload,
+    parse_rtp,
+    parse_sap,
+    parse_sdp,
+    signed_diff,
+)
+from app.config import AES67Config, HydraConfig
+from app.renderers.base import RendererMetadata
+from app.renderers.netaudio import MAX_LOSS_FILL_PACKETS, NetworkAudioRenderer
+
+logger = logging.getLogger(__name__)
+
+SAP_EXPIRY_S = 600.0  # forget announcements not refreshed for this long
+SSRC_SWITCH_S = 0.5  # a second sender is ignored while the first one is this recently heard
+
+
+@dataclass(frozen=True)
+class _RxPacket:
+    """A validated RTP packet plus the stream it belongs to (what the base class sees)."""
+
+    stream: AES67Stream
+    rtp: RTPPacket
+
+    @property
+    def player_format(self) -> tuple[int, int, str]:
+        return self.stream.player_format()
+
+
+class AES67Renderer(NetworkAudioRenderer):
+    SOURCE = "aes67"
+    LABEL = "AES67"
+    meta = RendererMetadata(
+        id="aes67",
+        display_name="AES67",
+        binary_name="aplay",
+        github_repo="",
+        update_script="",
+        quality_note=(
+            "AES67 / RTP network audio (L16/L24 PCM, 44.1-192 kHz). Receive only, no PTP clock "
+            "lock: a jitter buffer absorbs network timing, so it is not sample-synchronous "
+            "with other AES67 devices."
+        ),
+        builtin=True,
+    )
+
+    def __init__(self) -> None:
+        self._stream: AES67Stream | None = None
+        self._channel_offset = 0
+        self._sap_sock: socket.socket | None = None
+        self._sap_thread: threading.Thread | None = None
+        self._discovered: dict[tuple[str, int], dict] = {}
+        self._discovered_lock = threading.Lock()
+        super().__init__()
+
+    def get_installed_version(self) -> str | None:
+        return "built in (AES67 / RTP L16-L24 receive, no PTP)"
+
+    # ------------------------------------------------------------------
+    # NetworkAudioRenderer hooks
+    # ------------------------------------------------------------------
+
+    def _rcfg(self, cfg: HydraConfig) -> AES67Config:
+        return cfg.renderers.aes67
+
+    def _open_socket(self, cfg: HydraConfig) -> tuple[socket.socket, str]:
+        rc = cfg.renderers.aes67
+        try:
+            stream = rc.stream()
+        except SDPError as exc:
+            raise OSError(0, f"stream settings invalid: {exc}") from exc
+        sock = _make_rtp_socket(stream, rc.interface_ip)
+        self._stream = stream
+        self._start_sap(rc)
+        label = stream.name if rc.sdp.strip() else stream.group
+        self._channel_offset = rc.channel_offset
+        return sock, f"Listening for AES67 stream '{label}' ({stream.describe()})"
+
+    def _reset_protocol_state(self) -> None:
+        self._ssrc: int | None = None
+        self._expected_ts: int | None = None
+
+    def _handle_datagram(
+        self, data: bytes, sender: str, now: float, cfg: HydraConfig, alsa_device: str
+    ) -> None:
+        stream = self._stream
+        if stream is None:
+            return
+        if stream.source_ip and sender != stream.source_ip:
+            return
+        rtp = parse_rtp(data)
+        if rtp is None:
+            return
+        if stream.payload_type is not None and rtp.payload_type != stream.payload_type:
+            return
+        if len(rtp.payload) % (stream.sample_bytes * stream.channels):
+            return  # not whole frames of this stream
+        if self._ssrc is not None and rtp.ssrc != self._ssrc:
+            if now - self._last_rx < SSRC_SWITCH_S:
+                return  # another sender on the same group while the first is active
+            self._expected_ts = None  # the sender restarted: resync, keep the player
+        pkt = _RxPacket(stream=stream, rtp=rtp)
+        if self._accept_packet(pkt, sender, now, cfg, alsa_device):
+            self._ssrc = rtp.ssrc
+            self._feed(pkt)
+
+    def _feed(self, pkt: _RxPacket) -> None:
+        session = self._session
+        if session is None:
+            return
+        stream, rtp = pkt.stream, pkt.rtp
+        frames = len(rtp.payload) // (stream.sample_bytes * stream.channels)
+        if self._expected_ts is not None:
+            diff = signed_diff(rtp.timestamp, self._expected_ts, 32)
+            if diff < 0 and diff > -MAX_LOSS_FILL_PACKETS * frames:
+                return  # duplicate / late packet: its slot was already played
+            if 0 < diff <= MAX_LOSS_FILL_PACKETS * frames:
+                self.packets_lost += -(-diff // frames)
+                session.feed_silence(diff)  # keep timing across the loss
+            # diff == 0: in order. Larger jumps (sender restarted): resync, no fill.
+        self._expected_ts = (rtp.timestamp + frames) & 0xFFFFFFFF
+        pcm = convert_payload(stream, rtp.payload, self._channel_offset)
+        if pcm:
+            session.feed(pcm)
+
+    def _format_fields(self, pkt: _RxPacket, event: str, sender: str = "") -> dict:
+        fields = {
+            "event": event,
+            "incoming_format": "AES67",
+            "incoming_rate": pkt.stream.sample_rate,
+            "incoming_bit_depth": pkt.stream.bit_depth,
+        }
+        if sender:
+            fields["title"] = f"AES67 stream '{pkt.stream.name}'"
+            fields["artist"] = sender
+        return fields
+
+    def _describe(self, pkt: _RxPacket, sender: str) -> str:
+        s = pkt.stream
+        return (
+            f"Receiving '{s.name}' from {sender}: {s.sample_rate / 1000:g} kHz, "
+            f"{s.bit_depth}-bit, {s.channels} ch"
+        )
+
+    # ------------------------------------------------------------------
+    # SAP discovery (streams announced on the network, for the settings UI)
+    # ------------------------------------------------------------------
+
+    def _start_sap(self, rc: AES67Config) -> None:
+        self._stop_sap()
+        if not rc.sap_discovery:
+            return
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            sock.bind(("", SAP_PORT))
+            _join_group(sock, SAP_GROUP, rc.interface_ip)
+            sock.settimeout(0.5)
+        except OSError as exc:
+            logger.info("[aes67] SAP discovery unavailable: %s", exc.strerror or exc)
+            return
+        self._sap_sock = sock
+        self._sap_thread = threading.Thread(
+            target=self._sap_loop, args=(sock,), daemon=True, name="aes67-sap"
+        )
+        self._sap_thread.start()
+
+    def _stop_sap(self) -> None:
+        sock, self._sap_sock = self._sap_sock, None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        thread, self._sap_thread = self._sap_thread, None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+
+    def _sap_loop(self, sock: socket.socket) -> None:
+        while self._sap_sock is sock:
+            try:
+                data, _addr = sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            ann = parse_sap(data)
+            if ann is None:
+                continue
+            key = (ann.origin, ann.msg_id)
+            with self._discovered_lock:
+                if ann.deleted:
+                    self._discovered.pop(key, None)
+                    continue
+            try:
+                stream = parse_sdp(ann.sdp)
+            except SDPError:
+                continue  # not a stream we can play (other encoding, IPv6, ...)
+            entry = {
+                "name": stream.name,
+                "group": stream.group,
+                "port": stream.port,
+                "encoding": stream.encoding,
+                "sample_rate": stream.sample_rate,
+                "channels": stream.channels,
+                "origin": ann.origin,
+                "sdp": ann.sdp,
+                "last_seen": time.monotonic(),
+            }
+            with self._discovered_lock:
+                self._discovered[key] = entry
+
+    def get_discovered(self) -> list[dict]:
+        """Streams announced via SAP recently (for the settings page), newest names first."""
+        cutoff = time.monotonic() - SAP_EXPIRY_S
+        with self._discovered_lock:
+            for key in [k for k, v in self._discovered.items() if v["last_seen"] < cutoff]:
+                del self._discovered[key]
+            items = [
+                {k: v for k, v in e.items() if k != "last_seen"} for e in self._discovered.values()
+            ]
+        return sorted(items, key=lambda e: (e["name"].lower(), e["group"]))
+
+    def stop(self) -> None:
+        self._stop_sap()
+        with self._discovered_lock:
+            self._discovered.clear()
+        super().stop()
+
+
+def _join_group(sock: socket.socket, group: str, interface_ip: str) -> None:
+    mreq = struct.pack("4s4s", socket.inet_aton(group), socket.inet_aton(interface_ip or "0.0.0.0"))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+
+
+def _make_rtp_socket(stream: AES67Stream, interface_ip: str) -> socket.socket:
+    """UDP socket receiving ``stream`` (joined to its group when multicast). Raises OSError."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 << 20)
+        except OSError:
+            pass
+        if stream.is_multicast:
+            # Binding to the group address makes the kernel deliver only this group's traffic.
+            sock.bind((stream.group, stream.port))
+            _join_group(sock, stream.group, interface_ip)
+        else:
+            sock.bind(("", stream.port))
+        sock.settimeout(0.25)
+    except OSError as exc:
+        sock.close()
+        raise OSError(exc.errno, f"{stream.group}:{stream.port}: {exc.strerror or exc}") from exc
+    return sock
