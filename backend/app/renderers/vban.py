@@ -231,6 +231,15 @@ class VBANRenderer(RendererAdapter):
             is_hdmi = "hdmi" in cfg.audio.device_name.lower()
             target = format_named_alsa_device(target, is_hdmi=is_hdmi)
         buffer_us = max(40, cfg.renderers.vban.latency_ms // 2) * 1000
+        period_us = buffer_us // 4
+        if target == "camilladsp":
+            # alsa_cdsp hands audio to CamillaDSP in whole chunks (see
+            # scripts/camilla_cdsp_config.sh). A period shorter than one chunk makes the
+            # plugin XRUN continuously and leaves CamillaDSP stalled, so size the
+            # period to a chunk and the buffer to four of them.
+            chunk = 1024 if rate <= 48000 else 4096 if rate > 96000 else 2048
+            period_us = max(period_us, chunk * 1_000_000 // rate)
+            buffer_us = max(buffer_us, period_us * 4)
         return [
             "aplay",
             "-D", plug_wrap_device(target),
@@ -239,7 +248,7 @@ class VBANRenderer(RendererAdapter):
             "-r", str(rate),
             "-c", str(channels),
             "--buffer-time", str(buffer_us),
-            "--period-time", str(buffer_us // 4),
+            "--period-time", str(period_us),
         ]  # fmt: skip
 
     def start(self, cfg: HydraConfig, alsa_device: str) -> bool:

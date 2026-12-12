@@ -411,6 +411,22 @@ def test_player_command_uses_live_target_and_rate() -> None:
     assert loop[2] == "plughw:CARD=Loopback,DEV=0"
 
 
+@pytest.mark.parametrize(
+    ("rate", "chunk"), [(44100, 1024), (48000, 1024), (96000, 2048), (192000, 4096)]
+)
+def test_camilladsp_period_covers_one_cdsp_chunk(rate: int, chunk: int) -> None:
+    """A period shorter than the alsa_cdsp chunk XRUNs continuously (seen on a Pi)."""
+    cfg = HydraConfig()  # default 100 ms latency -> 50 ms buffer / 12.5 ms period
+    cmd = VBANRenderer().build_command(cfg, "camilladsp", (rate, 2, "S16_LE"))
+    period = int(cmd[cmd.index("--period-time") + 1])
+    buffer = int(cmd[cmd.index("--buffer-time") + 1])
+    assert period * rate // 1_000_000 >= chunk - 1
+    assert buffer >= 4 * period
+    # Non-camilladsp targets keep the small low-latency buffer.
+    hw = VBANRenderer().build_command(cfg, "plughw:CARD=Loopback,DEV=0", (96000, 2, "S16_LE"))
+    assert int(hw[hw.index("--period-time") + 1]) == 12500
+
+
 @pytest.mark.skipif(
     shutil.which("aplay") is None or shutil.which("pgrep") is None,
     reason="alsa-utils (aplay) / pgrep not installed",
