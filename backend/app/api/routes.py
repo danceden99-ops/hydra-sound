@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
+from pathlib import Path
 
 from app.audio.alsa import (
     format_named_alsa_device,
@@ -12,6 +13,7 @@ from app.audio.alsa import (
     get_usb_device_identity,
     invalidate_usb_cache,
     list_audio_devices,
+    plug_wrap_device,
     select_best_pcm_format,
 )
 from app.audio.camilladsp import (
@@ -31,6 +33,13 @@ from app.audio.eq import (
     target_curve_db,
 )
 from app.audio.pipeline import has_alsa_cdsp
+from app.audio.testtones import (
+    MAX_TONE_BYTES,
+    MAX_TONE_FILES,
+    ToneLibrary,
+    ToneLibraryError,
+)
+from app.audio.vban import REVIEWED_UPSTREAM_VERSION, UPSTREAM_REPO
 from app.config import (
     AudioOutputConfig,
     EQBand,
@@ -66,6 +75,7 @@ from app.system.monitor import (
     get_pi_hardware_info,
     get_ssh_status,
     get_system_metrics,
+    get_upstream_review_status,
     install_github_release,
     list_github_releases,
     run_module_update,
@@ -147,6 +157,7 @@ async def get_status(request: Request) -> dict:
         "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
         "hardware_volume_error": state.volume_controller.hardware_error,
         "test_tone_active": _is_test_tone_running(state),
+        "test_tone_file": get_active_test_tone_file(state),
         "renderers": state.orchestrator.get_renderers_status(cfg),
         "audio_health": await get_audio_health(state, cfg),
     }
@@ -221,6 +232,13 @@ def _is_test_tone_running(state) -> bool:
     return proc is not None and proc.poll() is None
 
 
+def get_active_test_tone_file(state) -> str | None:
+    """Name of the uploaded file being played, or None (built-in sine / nothing playing)."""
+    if not _is_test_tone_running(state):
+        return None
+    return getattr(state, "test_tone_file", None)
+
+
 def _stop_test_tone(state) -> None:
     import subprocess
 
@@ -232,6 +250,29 @@ def _stop_test_tone(state) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
     state.test_tone_proc = None
+    state.test_tone_file = None
+
+
+def _tone_library(request: Request) -> ToneLibrary:
+    store = request.app.state.config_store
+    return ToneLibrary(Path(store.path).parent / "test_tones")
+
+
+# Seconds to wait after launching aplay so an immediate failure (bad device, busy,
+# unsupported rate) is reported to the user instead of silently doing nothing.
+_TONE_START_CHECK_S = 0.5
+
+
+class TonePlayRequest(BaseModel):
+    file: str | None = None  # uploaded WAV name; None = built-in 440 Hz sine
+    # False (default): test volume is capped at 50 %. True: the cap is lifted and only
+    # the max safety volume (max_volume / HYDRA_HARD_MAX_VOLUME) limits it.
+    override_test_cap: bool = False
+
+
+class ToneUploadRequest(BaseModel):
+    filename: str
+    content_b64: str
 
 
 @router.get("/audio/capabilities")
@@ -239,8 +280,62 @@ async def get_audio_capabilities(device_id: str) -> dict:
     return get_device_capabilities(device_id)
 
 
+def _tone_library_payload(request: Request) -> dict:
+    return {
+        "files": _tone_library(request).list(),
+        "max_files": MAX_TONE_FILES,
+        "max_bytes": MAX_TONE_BYTES,
+    }
+
+
+@router.get("/audio/test-tones")
+async def list_test_tones(request: Request) -> dict:
+    return _tone_library_payload(request)
+
+
+@router.post("/audio/test-tones")
+async def upload_test_tone(payload: ToneUploadRequest, request: Request) -> dict:
+    import base64
+    import binascii
+
+    # Reject oversized payloads before decoding them into memory.
+    if len(payload.content_b64) > (MAX_TONE_BYTES * 4) // 3 + 8:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large (max {MAX_TONE_BYTES // (1024 * 1024)} MB).",
+        )
+    try:
+        raw = base64.b64decode(payload.content_b64, validate=False)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 payload") from exc
+    try:
+        saved = await asyncio.to_thread(_tone_library(request).save, payload.filename, raw)
+    except ToneLibraryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"ok": True, "uploaded": saved, **_tone_library_payload(request)}
+
+
+@router.delete("/audio/test-tones/{name}")
+async def delete_test_tone(name: str, request: Request) -> dict:
+    state = request.app.state
+    lib = _tone_library(request)
+    try:
+        lib.resolve(name)
+        if get_active_test_tone_file(state) == name:
+            _stop_test_tone(state)
+        lib.delete(name)
+    except ToneLibraryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return {"ok": True, **_tone_library_payload(request)}
+
+
 @router.post("/audio/test-tone")
-async def toggle_test_tone(request: Request) -> dict:
+async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = None) -> dict:
+    """Start/stop the test signal: built-in 440 Hz sine or an uploaded WAV file.
+
+    Both go through the normal renderer ALSA target, so resampling, software/hardware
+    volume (and its max-volume cap), Room EQ and USB speaker protection all apply.
+    """
     import subprocess
 
     state = request.app.state
@@ -248,7 +343,16 @@ async def toggle_test_tone(request: Request) -> dict:
 
     if _is_test_tone_running(state):
         _stop_test_tone(state)
-        return {"ok": True, "playing": False, "volume": cfg.volume.model_dump()}
+        return {"ok": True, "playing": False, "file": None, "volume": cfg.volume.model_dump()}
+
+    tone_path: Path | None = None
+    tone_name: str | None = None
+    if payload is not None and payload.file:
+        try:
+            tone_path = _tone_library(request).resolve(payload.file)
+        except ToneLibraryError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        tone_name = tone_path.name
 
     if state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume):
         raise HTTPException(
@@ -259,7 +363,11 @@ async def toggle_test_tone(request: Request) -> dict:
         raise HTTPException(status_code=409, detail=state.volume_controller.hardware_error)
 
     if cfg.volume.mode != "disabled":
-        safe_vol = min(cfg.volume.current_volume, 50)
+        # set_volume() always clamps to the effective max (config max_volume and the OS-level
+        # HYDRA_HARD_MAX_VOLUME), so test playback can never exceed the safety limit,
+        # even when the 50 % test cap is overridden.
+        override = bool(payload is not None and payload.override_test_cap)
+        safe_vol = cfg.volume.current_volume if override else min(cfg.volume.current_volume, 50)
         await state.volume_controller.set_volume(
             safe_vol, cfg.audio, cfg.volume, unmute=True
         )
@@ -270,23 +378,45 @@ async def toggle_test_tone(request: Request) -> dict:
     if target not in ("camilladsp",) and "loopback" not in target.lower():
         target = format_named_alsa_device(target, is_hdmi=is_hdmi)
 
-    fmt = select_best_pcm_format(cfg.audio.device_id)
-    if fmt == "S24_4_RJ_LE":
-        fmt = "S24_LE"
-    elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
-        fmt = "S32_LE"
-
-    cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt]
+    if tone_path is not None:
+        cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tone_path)]
+        stderr = subprocess.PIPE
+    else:
+        fmt = select_best_pcm_format(cfg.audio.device_id)
+        if fmt == "S24_4_RJ_LE":
+            fmt = "S24_LE"
+        elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
+            fmt = "S32_LE"
+        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt]
+        stderr = subprocess.DEVNULL
     try:
         state.test_tone_proc = await asyncio.to_thread(
             subprocess.Popen,
             cmd,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=stderr,
         )
     except FileNotFoundError:
-        raise HTTPException(status_code=500, detail="speaker-test (alsa-utils) is not installed")
-    return {"ok": True, "playing": True, "volume": cfg.volume.model_dump()}
+        pkg = "aplay" if tone_path is not None else "speaker-test"
+        raise HTTPException(status_code=500, detail=f"{pkg} (alsa-utils) is not installed")
+    state.test_tone_file = tone_name
+
+    if tone_path is not None:
+        await asyncio.sleep(_TONE_START_CHECK_S)
+        proc = state.test_tone_proc
+        if proc.poll() is not None and proc.returncode != 0:
+            err = ""
+            try:
+                err = (proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+            except Exception:
+                pass
+            state.test_tone_proc = None
+            state.test_tone_file = None
+            raise HTTPException(
+                status_code=500,
+                detail=f"Test tone playback failed: {err or 'aplay exited with an error'}",
+            )
+    return {"ok": True, "playing": True, "file": tone_name, "volume": cfg.volume.model_dump()}
 
 
 @router.put("/config/audio")
@@ -483,6 +613,21 @@ async def internal_renderer_event(payload: RendererEventRequest, request: Reques
         incoming_rate=payload.incoming_rate,
         incoming_bit_depth=payload.incoming_bit_depth,
     )
+
+
+@router.get("/internal/stream-lock")
+async def internal_stream_lock(request: Request) -> dict:
+    """Who holds the stream lock (loopback only). Lets network receivers (VBAN) wait politely."""
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="Internal endpoint restricted to loopback")
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    return {
+        "active_source": state.orchestrator.stream.active_source,
+        "state": state.orchestrator.stream.state,
+        "lock_mode": cfg.renderers.lock_mode,
+    }
 
 
 @router.get("/ir/status")
@@ -965,6 +1110,12 @@ async def get_module_updates(request: Request) -> list[dict]:
     return await check_all_module_updates(request.app.state.orchestrator.renderers)
 
 
+@router.get("/modules/vban-upstream")
+async def get_vban_upstream_status() -> dict:
+    """Is there a VBAN release newer than the one the built-in receiver was reviewed against?"""
+    return await get_upstream_review_status(UPSTREAM_REPO, REVIEWED_UPSTREAM_VERSION)
+
+
 @router.post("/modules/{module_id}/update")
 async def trigger_module_update(module_id: str, request: Request) -> dict:
     import asyncio
@@ -984,6 +1135,10 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
     if module_id not in renderers:
         raise HTTPException(status_code=404, detail="Unknown module")
     adapter = renderers[module_id]
+    if adapter.meta.builtin:
+        raise HTTPException(
+            status_code=400, detail=f"{adapter.meta.display_name} is built in and has no separate update"
+        )
     adapter.stop()
     res = await asyncio.to_thread(run_module_update, adapter)
     if adapter.is_enabled(cfg):

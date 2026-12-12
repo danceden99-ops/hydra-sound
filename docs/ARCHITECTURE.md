@@ -45,6 +45,8 @@ Only one streaming protocol may own the audio output at a time:
 
 > **DLNA note:** `gmediarender` has no event-hook option, so `DLNARenderer` runs it with `--logfile=stdout` and watches the `TransportState` lines (`PLAYING`, `PAUSED_PLAYBACK`, `STOPPED`) it prints. Each change is posted to `/api/internal/event` as `play` / `pause` / `stop`, with the codec taken from the stream URL's file extension. Sample rate and bit depth are not logged by gmediarender, so DLNA shows no incoming rate. DLNA cannot be blocked by the stream lock, because it starts playing before Hydra hears about it.
 
+> **VBAN note:** `VBANRenderer` is implemented inside Hydra (no external binary; protocol per [quiniouben/vban](https://github.com/quiniouben/vban)) so it can see stream start/stop. It listens on a UDP port, validates VBAN PCM packets (optionally filtered by stream name and sender IP) and, on the first valid packet, asks the Orchestrator for the stream lock with a `play` event (rate and bit depth included). If another source holds the lock it drops the stream and re-checks `GET /api/internal/stream-lock` about once a second, so it never steals the lock in `last_wins` mode. While it owns the lock, audio goes through a bounded jitter buffer into `aplay` (raw PCM on stdin, wrapped in `plug`) on the same ALSA target as every other renderer; lost packets (frame-counter gaps) become silence, an overfull buffer drops the oldest audio, and a rate/format change restarts the player and sends a `metadata` event. After 3 s without packets it closes the player (freeing the DAC) and sends `stop`.
+
 ---
 
 ## 4. Volume Control & Bidirectional Client Sync

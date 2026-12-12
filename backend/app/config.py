@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class AudioOutputConfig(BaseModel):
@@ -105,6 +106,38 @@ class GoogleCastConfig(BaseModel):
     device_name: str = "Hydra Sound"
 
 
+class VBANConfig(BaseModel):
+    """VBAN network audio receiver (VB-Audio protocol, UDP). Off by default."""
+
+    enabled: bool = False
+    port: int = Field(default=6980, ge=1024, le=65535)
+    # VBAN stream name to accept (max 16 ASCII chars). Empty accepts any stream name.
+    stream_name: str = "Stream1"
+    # Only accept packets from this sender IP. Empty accepts any sender on the network.
+    sender_ip: str = ""
+    # Jitter buffer: audio queued before/while playing, absorbs network timing jitter.
+    latency_ms: int = Field(default=100, ge=20, le=1000)
+
+    @field_validator("stream_name")
+    @classmethod
+    def _check_stream_name(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) > 16 or not v.isascii() or not v.isprintable():
+            raise ValueError("VBAN stream name must be at most 16 printable ASCII characters")
+        return v
+
+    @field_validator("sender_ip")
+    @classmethod
+    def _check_sender_ip(cls, v: str) -> str:
+        v = v.strip()
+        if v:
+            try:
+                return str(ipaddress.IPv4Address(v))
+            except ValueError as exc:
+                raise ValueError("Sender IP must be a valid IPv4 address (or empty)") from exc
+        return v
+
+
 class RenderersConfig(BaseModel):
     device_name: str = "Hydra Sound"
     lock_mode: Literal["preempt_paused", "strict", "last_wins"] = "preempt_paused"
@@ -114,6 +147,7 @@ class RenderersConfig(BaseModel):
     airplay: AirPlayConfig = Field(default_factory=AirPlayConfig)
     dlna: DLNAConfig = Field(default_factory=DLNAConfig)
     googlecast: GoogleCastConfig = Field(default_factory=GoogleCastConfig)
+    vban: VBANConfig = Field(default_factory=VBANConfig)
 
 
 class SystemConfig(BaseModel):

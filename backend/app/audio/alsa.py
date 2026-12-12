@@ -89,6 +89,13 @@ def format_named_alsa_device(alsa_device: str, is_hdmi: bool = False) -> str:
     return f"hw:CARD={card_id},DEV={dev}"
 
 
+def plug_wrap_device(device: str) -> str:
+    """Wrap an ALSA device in `plug` so format/channel count are converted only if needed."""
+    if device.startswith(("plug:", "plughw:")):
+        return device
+    return f"plug:'{device}'"
+
+
 def list_mixers(card: int) -> list[str]:
     """Return available simple ALSA mixer controls for a card."""
     try:

@@ -65,6 +65,87 @@ async def check_github_latest_release(repo: str) -> str | None:
     return None
 
 
+_VERSION_TAG_RE = re.compile(r"^v?(\d+(?:\.\d+)*)$")
+
+
+def version_tuple(tag: str | None) -> tuple[int, ...] | None:
+    """'v2.10.1' -> (2, 10, 1); None for anything that is not a plain numeric version."""
+    match = _VERSION_TAG_RE.match((tag or "").strip())
+    return tuple(int(x) for x in match.group(1).split(".")) if match else None
+
+
+def is_newer_version(latest: str | None, reviewed: str | None) -> bool:
+    new, old = version_tuple(latest), version_tuple(reviewed)
+    return bool(new and old and new > old)
+
+
+async def check_github_latest_tag(repo: str) -> str | None:
+    """Newest numeric version for a repo: latest GitHub release, else the highest tag.
+
+    Some projects (e.g. quiniouben/vban) publish tags without GitHub Releases, in which
+    case /releases/latest is a 404.
+    """
+    release = await check_github_latest_release(repo)
+    if release:
+        return release
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(
+                f"https://api.github.com/repos/{repo}/tags",
+                params={"per_page": 50},
+                headers={"Accept": "application/vnd.github+json"},
+            )
+            if resp.status_code == 200:
+                tags = [t.get("name") for t in resp.json() if version_tuple(t.get("name"))]
+                return max(tags, key=version_tuple) if tags else None
+    except Exception as exc:
+        logger.debug("GitHub tag check failed for %s: %s", repo, exc)
+    return None
+
+
+_UPSTREAM_TTL_OK_S = 6 * 3600
+_UPSTREAM_TTL_FAIL_S = 600
+_upstream_cache: dict[str, tuple[float, dict]] = {}
+_upstream_warned: set[str] = set()
+
+
+async def get_upstream_review_status(
+    repo: str, reviewed: str, force: bool = False
+) -> dict[str, object]:
+    """Compare the upstream release Hydra's built-in implementation was reviewed against.
+
+    Cached (6 h; 10 min after a failed lookup) so the UI can poll it cheaply. Logs one
+    warning per newly seen upstream version.
+    """
+    import time
+
+    now = time.monotonic()
+    cached = _upstream_cache.get(repo)
+    if cached and not force and now < cached[0]:
+        return cached[1]
+    latest = await check_github_latest_tag(repo)
+    newer = is_newer_version(latest, reviewed)
+    status = {
+        "repo": repo,
+        "reviewed_version": reviewed,
+        "latest_version": latest,
+        "checked": latest is not None,
+        "newer_available": newer,
+    }
+    if newer and latest not in _upstream_warned:
+        _upstream_warned.add(str(latest))
+        logger.warning(
+            "Upstream %s has a newer release (%s) than the one Hydra's built-in "
+            "implementation was reviewed against (%s). Review the changes for protocol updates.",
+            repo,
+            latest,
+            reviewed,
+        )
+    ttl = _UPSTREAM_TTL_OK_S if latest else _UPSTREAM_TTL_FAIL_S
+    _upstream_cache[repo] = (now + ttl, status)
+    return status
+
+
 def _check_apt_package_versions(pkg: str) -> tuple[str | None, str | None]:
     """Return (installed, candidate) versions from `apt-cache policy <pkg>`."""
     try:
@@ -113,6 +194,8 @@ def get_installed_module_versions(
     """Return local installed versions for all modular renderers + CamillaDSP (offline)."""
     versions: dict[str, str] = {}
     for rid, adapter in renderers.items():
+        if adapter.meta.builtin:
+            continue  # implemented inside Hydra; versioned with the app itself
         ver = adapter.get_installed_version()
         if not ver and rid in _APT_MANAGED_PACKAGES:
             ver, _ = _check_apt_package_versions(_APT_MANAGED_PACKAGES[rid])
@@ -127,6 +210,24 @@ async def check_all_module_updates(
     """Return installed vs latest upstream versions for all modular renderers + CamillaDSP."""
     results: list[dict[str, object]] = []
     for rid, adapter in renderers.items():
+        if adapter.meta.builtin:
+            # Nothing to install: report whether upstream moved past what was reviewed.
+            reviewed = getattr(adapter, "reviewed_upstream", "")
+            status = await get_upstream_review_status(adapter.meta.github_repo, reviewed)
+            results.append(
+                {
+                    "id": rid,
+                    "display_name": f"{adapter.meta.display_name} (built in)",
+                    "github_repo": adapter.meta.github_repo,
+                    "installed_version": adapter.get_installed_version(),
+                    "latest_version": status["latest_version"] or "Unknown",
+                    "update_available": bool(status["newer_available"]),
+                    "update_script": "",
+                    "info_only": True,
+                    "quality_note": adapter.meta.quality_note,
+                }
+            )
+            continue
         installed = adapter.get_installed_version()
         apt_pkg = _APT_MANAGED_PACKAGES.get(rid)
         if apt_pkg:

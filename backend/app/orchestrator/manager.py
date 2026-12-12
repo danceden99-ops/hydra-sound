@@ -22,6 +22,7 @@ from app.renderers.dlna import DLNARenderer
 from app.renderers.googlecast import GoogleCastRenderer
 from app.renderers.qobuz import QobuzRenderer
 from app.renderers.spotify import SpotifyRenderer
+from app.renderers.vban import VBANRenderer
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ class StreamOrchestrator:
             "airplay": AirPlayRenderer(),
             "dlna": DLNARenderer(),
             "googlecast": GoogleCastRenderer(),
+            "vban": VBANRenderer(),
         }
         self.stream = StreamInfo()
         self._pause_task: asyncio.Task | None = None

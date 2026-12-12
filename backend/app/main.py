@@ -12,7 +12,7 @@ import psutil
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import get_audio_health, router
+from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.audio.alsa import get_usb_device_identity
 from app.audio.camilladsp import (
     CamillaDSPManager,
@@ -351,6 +351,7 @@ async def ws_status(websocket: WebSocket) -> None:
                         getattr(state, "test_tone_proc", None) is not None
                         and state.test_tone_proc.poll() is None
                     ),
+                    "test_tone_file": get_active_test_tone_file(state),
                     "renderers": state.orchestrator.get_renderers_status(cfg),
                     "audio_health": await get_audio_health(state, cfg),
                 }

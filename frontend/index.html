@@ -149,7 +149,29 @@
       <div class="row-actions">
         <button class="btn btn-primary" id="save-audio">Apply Audio Settings</button>
         <button class="btn btn-outline" id="btn-audio-caps">Show Device Capabilities</button>
-        <button class="btn btn-outline" id="btn-test-tone">Play Test Tone (440 Hz)</button>
+      </div>
+      <div class="service-item" id="test-tone-panel" style="margin-top: 12px;">
+        <strong>Test Tone</strong>
+        <p class="hint">Plays through the same path as normal audio: current resampling, volume (including the max-volume limit) and Room EQ all apply. Upload WAV files made with REW's signal generator (pink noise, sweeps, etc.) — up to <span id="test-tone-max">10</span> files, mono or stereo, 16/24/32-bit PCM or 32-bit float.</p>
+        <div class="form-grid compact">
+          <label>
+            Test Signal
+            <select id="test-tone-select"></select>
+          </label>
+        </div>
+        <label class="checkbox-row" style="margin-top: 8px;">
+          <input type="checkbox" id="test-tone-override" />
+          <span>Allow test volume above 50% (up to the max safety volume setting)</span>
+        </label>
+        <div class="row-actions" style="margin-top: 8px;">
+          <button class="btn btn-outline" id="btn-test-tone">Play Test Tone (440 Hz)</button>
+          <button class="btn btn-sm btn-danger" id="btn-test-tone-delete" hidden>Delete File</button>
+        </div>
+        <div class="row-actions" style="margin-top: 8px;">
+          <input type="file" id="test-tone-file" accept=".wav,audio/wav,audio/x-wav" />
+          <button class="btn btn-sm btn-outline" id="btn-test-tone-upload">Upload WAV</button>
+          <span class="hint" id="test-tone-count" style="margin: 0;"></span>
+        </div>
       </div>
       <pre id="audio-caps-output" class="service-item hint" hidden style="margin-top: 12px; white-space: pre-wrap; overflow-x: auto;"></pre>
     </section>
@@ -349,6 +371,8 @@
         <h2>Streaming Services &amp; Module Updates</h2>
       </div>
 
+      <div id="vban-upstream-banner" class="hint" hidden style="margin-bottom: 10px; padding: 10px; border-radius: 6px; border: 1px solid #f59e0b; background: rgba(245, 158, 11, 0.12); color: #fde68a;"></div>
+
       <div class="form-grid">
         <label>
           Advertised Device Name (Spotify / Qobuz / AirPlay / DLNA / Cast)
@@ -423,6 +447,21 @@
             <strong>DLNA / UPnP (gmrender-resurrect)</strong>
           </label>
           <p class="hint">Bit-perfect Hi-Res PCM/FLAC.</p>
+        </div>
+
+        <div class="service-item">
+          <label class="checkbox-row">
+            <input type="checkbox" id="vban-enabled" />
+            <strong>VBAN Receiver (VB-Audio network audio)</strong>
+          </label>
+          <p class="hint">Receive uncompressed PCM from Voicemeeter or any VBAN emitter. In the sender, set the IP address to this device, the same port and the same stream name. VBAN has no authentication: keep this off on untrusted networks, or restrict it to one sender IP.</p>
+          <div class="form-grid compact">
+            <label>UDP Port <input type="number" id="vban-port" min="1024" max="65535" /></label>
+            <label>Stream Name (max 16 chars; empty = accept any) <input type="text" id="vban-stream" maxlength="16" /></label>
+            <label>Sender IP (optional; empty = any) <input type="text" id="vban-sender" placeholder="e.g. 192.168.1.20" /></label>
+            <label>Network Buffer (ms) <input type="number" id="vban-latency" min="20" max="1000" step="10" /></label>
+          </div>
+          <p class="hint">A larger buffer rides out Wi-Fi/network jitter at the cost of delay. Playback uses the current resampling, volume (max-volume limit) and Room EQ settings.</p>
         </div>
 
         <div class="service-item">

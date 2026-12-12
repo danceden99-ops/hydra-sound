@@ -203,13 +203,8 @@ function updateLiveUI(data) {
       hwBanner.hidden = true;
     }
   }
-  const toneBtn = $("btn-test-tone");
-  if (toneBtn) {
-    const active = Boolean(data.test_tone_active);
-    toneBtn.textContent = active ? "Stop Test Tone" : "Play Test Tone (440 Hz)";
-    toneBtn.classList.toggle("btn-danger", active);
-    toneBtn.classList.toggle("btn-outline", !active);
-  }
+  toneActive = Boolean(data.test_tone_active);
+  updateToneControls();
   const disabled = volume.mode === "disabled";
   $("vol-slider").disabled = disabled;
   $("btn-mute").disabled = disabled;
@@ -374,6 +369,12 @@ async function loadInitialConfig() {
   $("ap-enabled").checked = cfg.renderers.airplay.enabled;
   $("dlna-enabled").checked = cfg.renderers.dlna.enabled;
   $("gc-enabled").checked = cfg.renderers.googlecast.enabled;
+  const vb = cfg.renderers.vban || {};
+  $("vban-enabled").checked = Boolean(vb.enabled);
+  $("vban-port").value = vb.port ?? 6980;
+  $("vban-stream").value = vb.stream_name ?? "Stream1";
+  $("vban-sender").value = vb.sender_ip || "";
+  $("vban-latency").value = vb.latency_ms ?? 100;
 
   $("ir-mode").value = cfg.ir.mode;
   $("ir-gpio-pin").value = cfg.ir.gpio_pin;
@@ -478,23 +479,134 @@ $("btn-audio-caps").addEventListener("click", async () => {
   out.textContent = text;
 });
 
+// ---- Test tone (built-in 440 Hz sine or uploaded WAV files) ----
+let toneActive = false;
+let toneFiles = [];
+const TONE_MAX_BYTES_FALLBACK = 50 * 1024 * 1024;
+let toneMaxBytes = TONE_MAX_BYTES_FALLBACK;
+
+function selectedToneFile() {
+  return $("test-tone-select")?.value || "";
+}
+
+function describeToneFile(f) {
+  const ch = f.channels === 1 ? "mono" : "stereo";
+  return `${f.name} — ${f.duration_s}s, ${(f.sample_rate / 1000).toFixed(1)} kHz, ${f.format}, ${ch}`;
+}
+
+function updateToneControls() {
+  const btn = $("btn-test-tone");
+  if (!btn) return;
+  const file = selectedToneFile();
+  btn.textContent = toneActive
+    ? "Stop Test Tone"
+    : file ? "Play Test File" : "Play Test Tone (440 Hz)";
+  btn.classList.toggle("btn-danger", toneActive);
+  btn.classList.toggle("btn-outline", !toneActive);
+  $("test-tone-select").disabled = toneActive;
+  $("btn-test-tone-upload").disabled = toneActive;
+  $("test-tone-override").disabled = toneActive;
+  $("btn-test-tone-delete").hidden = !file;
+  $("btn-test-tone-delete").disabled = toneActive;
+}
+
+async function refreshToneLibrary(selectName = null) {
+  const select = $("test-tone-select");
+  if (!select) return;
+  const res = await api("/api/audio/test-tones");
+  toneFiles = Array.isArray(res.files) ? res.files : [];
+  toneMaxBytes = res.max_bytes || TONE_MAX_BYTES_FALLBACK;
+  const keep = selectName ?? select.value;
+  select.replaceChildren();
+  const builtin = document.createElement("option");
+  builtin.value = "";
+  builtin.textContent = "440 Hz sine (built-in)";
+  select.appendChild(builtin);
+  toneFiles.forEach((f) => {
+    const opt = document.createElement("option");
+    opt.value = f.name;
+    opt.textContent = describeToneFile(f);  // textContent: filenames are untrusted
+    select.appendChild(opt);
+  });
+  select.value = toneFiles.some((f) => f.name === keep) ? keep : "";
+  const max = res.max_files || 10;
+  $("test-tone-max").textContent = String(max);
+  $("test-tone-count").textContent = `${toneFiles.length}/${max} files stored`;
+  updateToneControls();
+}
+
+$("test-tone-select")?.addEventListener("change", updateToneControls);
+
 $("btn-test-tone").addEventListener("click", async () => {
-  const isStopping = $("btn-test-tone").classList.contains("btn-danger");
-  if (!isStopping && currentVolumeMode === "disabled") {
+  const file = selectedToneFile();
+  if (!toneActive && currentVolumeMode === "disabled") {
+    const what = file ? `The test file "${file}"` : "The 440 Hz test tone";
     const ok = window.confirm(
       "Volume Mode is set to Disabled (0 dB full-scale pass-through).\n\n" +
-      "The 440 Hz test tone will play at 0 dBFS. Make sure your downstream amplifier or preamp volume is turned down before continuing."
+      `${what} will play at the level stored in the signal (up to 0 dBFS). Make sure your downstream amplifier or preamp volume is turned down before continuing.`
     );
     if (!ok) return;
   }
-  const res = await api("/api/audio/test-tone", "POST");
+  const res = await api("/api/audio/test-tone", "POST", toneActive ? null : {
+    file: file || null,
+    override_test_cap: Boolean($("test-tone-override")?.checked),
+  });
+  if (res.detail) {
+    showToast(typeof res.detail === "string" ? res.detail : "Test tone failed");
+    return;
+  }
   if (res.playing) {
+    const name = res.file ? `Playing "${res.file}"` : "Test tone playing";
     const msg = currentVolumeMode === "disabled"
-      ? "Test tone playing (0 dB pass-through)"
-      : `Test tone playing at ${res.volume.current_volume}% volume`;
+      ? `${name} (0 dB pass-through)`
+      : `${name} at ${res.volume.current_volume}% volume`;
     showToast(msg);
   } else {
     showToast("Test tone stopped");
+  }
+});
+
+$("btn-test-tone-upload")?.addEventListener("click", async () => {
+  const input = $("test-tone-file");
+  const f = input.files?.[0];
+  if (!f) { showToast("Choose a .wav file first"); return; }
+  if (!/\.wav$/i.test(f.name)) { showToast("Only .wav files are supported"); return; }
+  if (f.size > toneMaxBytes) {
+    showToast(`File too large (max ${Math.round(toneMaxBytes / 1048576)} MB)`);
+    return;
+  }
+  const btn = $("btn-test-tone-upload");
+  btn.disabled = true;
+  try {
+    const picked = await readFileAsBase64(input);
+    const res = await api("/api/audio/test-tones", "POST", {
+      filename: picked.name,
+      content_b64: picked.b64,
+    });
+    if (res.ok) {
+      input.value = "";
+      await refreshToneLibrary(res.uploaded.name);
+      showToast(`Uploaded "${res.uploaded.name}"`);
+    } else {
+      showToast(typeof res.detail === "string" ? res.detail : "Upload failed");
+    }
+  } catch (err) {
+    showToast("Upload failed");
+  } finally {
+    btn.disabled = toneActive;
+  }
+});
+
+$("btn-test-tone-delete")?.addEventListener("click", async () => {
+  const file = selectedToneFile();
+  if (!file) return;
+  if (!window.confirm(`Delete test tone file "${file}"?`)) return;
+  const res = await api(`/api/audio/test-tones/${encodeURIComponent(file)}`, "DELETE");
+  if (res.ok) {
+    await refreshToneLibrary("");
+    showToast(`Deleted "${file}"`);
+  } else {
+    showToast(typeof res.detail === "string" ? res.detail : "Delete failed");
   }
 });
 
@@ -578,7 +690,7 @@ $("btn-confirm-usb-disabled").addEventListener("click", async () => {
 
 $("save-services").addEventListener("click", async () => {
   const devName = $("renderer-device-name").value.trim() || "Hydra Sound";
-  await api("/api/config/renderers", "PUT", {
+  const saveRes = await api("/api/config/renderers", "PUT", {
     device_name: devName,
     lock_mode: $("lock-mode").value,
     pause_timeout_seconds: Number($("pause-timeout").value),
@@ -601,7 +713,22 @@ $("save-services").addEventListener("click", async () => {
     airplay: { enabled: $("ap-enabled").checked, device_name: devName, version: "1" },
     dlna: { enabled: $("dlna-enabled").checked, device_name: devName },
     googlecast: { enabled: $("gc-enabled").checked, device_name: devName },
+    vban: {
+      enabled: $("vban-enabled").checked,
+      port: Number($("vban-port").value) || 6980,
+      stream_name: $("vban-stream").value.trim(),
+      sender_ip: $("vban-sender").value.trim(),
+      latency_ms: Number($("vban-latency").value) || 100,
+    },
   });
+  if (saveRes && saveRes.detail) {
+    const d = saveRes.detail;
+    const msg = Array.isArray(d)
+      ? d.map((e) => (e.msg || "").replace(/^Value error, /, "")).filter(Boolean).join("; ")
+      : String(d);
+    showToast(`Not saved: ${msg || "invalid settings"}`);
+    return;
+  }
   showToast("Service settings saved");
 });
 
@@ -613,6 +740,24 @@ $("btn-check-updates").addEventListener("click", async () => {
   mods.forEach((m) => {
     const row = document.createElement("div");
     row.className = "module-row";
+    if (m.info_only) {
+      // Built into Hydra: nothing to install. Flag when upstream is newer than reviewed.
+      row.innerHTML = `
+        <div>
+          <strong></strong>
+          <div class="hint"></div>
+        </div>
+        <span class="badge ${m.update_available ? "badge-accent" : ""}"></span>
+      `;
+      row.querySelector("strong").textContent = m.display_name;
+      row.querySelector(".hint").textContent =
+        `${m.installed_version} | Upstream latest: ${m.latest_version}`;
+      row.querySelector(".badge").textContent = m.update_available
+        ? "Upstream newer - review"
+        : "Up to date";
+      list.appendChild(row);
+      return;
+    }
     row.innerHTML = `
       <div>
         <strong>${m.display_name}</strong>
@@ -1868,3 +2013,27 @@ $("btn-eq-import-fir")?.addEventListener("click", async () => {
 });
 
 loadInitialConfig().then(connectWebSocket);
+refreshToneLibrary();
+
+// Alert when the upstream VBAN project has a release newer than the one Hydra's built-in
+// receiver was reviewed against (server caches the GitHub lookup).
+async function checkVbanUpstream() {
+  const banner = $("vban-upstream-banner");
+  if (!banner) return;
+  try {
+    const res = await api("/api/modules/vban-upstream");
+    if (res.newer_available) {
+      banner.textContent =
+        `VBAN: upstream ${res.repo} has a newer release (${res.latest_version}) than the one ` +
+        `Hydra's built-in VBAN receiver was reviewed against (${res.reviewed_version}). ` +
+        "Review the upstream changes for protocol updates.";
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+    }
+  } catch (err) {
+    banner.hidden = true;
+  }
+}
+checkVbanUpstream();
+setInterval(checkVbanUpstream, 6 * 60 * 60 * 1000);

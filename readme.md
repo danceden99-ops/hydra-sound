@@ -11,6 +11,9 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
 ## Features
 
 - **Audio Output Selection & Capabilities:** Selectable via Web GUI between **USB DAC**, **HDMI**, or built-in audio interfaces (note: Raspberry Pi 5 has HDMI and USB/HAT only), with live **Show Device Capabilities** (`hw_params` & ALSA mixer probing). Selecting an output device automatically probes its `Playback:` rates and bit depths, disables unsupported resampling choices, and marks the highest-quality rate and bit depth with `★ Recommended`.
+- **Test Tone & REW Test Files:** On the Audio tab, play the built-in 440 Hz tone or **upload WAV files made with REW's signal generator** (pink noise, measurement sweeps, etc.) and pick one from the **Test Signal** drop-down. Up to **10 files** with unique names (case-insensitive; duplicates are refused until you delete one) are stored in a `test_tones` folder next to `config.json`. Accepted files are mono or stereo, 16/24/32-bit PCM or 32-bit float (including WAVE_FORMAT_EXTENSIBLE), 8 kHz – 384 kHz, up to 50 MB each; files are validated on upload and playback stops on the Stop button or when the file ends.
+  - **Same path as normal audio:** test files play through the live pipeline target, so the current **resampling**, **volume mode**, **max-volume limit** (including `HYDRA_HARD_MAX_VOLUME`), **Room EQ/FIR** and USB speaker protection all apply. If the output device rejects a file's format or rate, the error from `aplay` is shown in the UI.
+  - **Safe by default:** test playback volume is capped at **50 %**. Tick **Allow test volume above 50 %** to use your current volume instead; it is still clamped to the max safety volume. In *Volume: Disabled* mode (no volume control) a confirmation warns that the signal plays at its own level, so set REW's output level conservatively.
 - **Dynamic Bypass Audio Pipeline:**
   - **Bit-Perfect Mode (Default):** When Resampling is off and Volume is set to *Disabled* or *Hardware*, audio streams bypass all mixing and DSP directly to ALSA `hw:X,Y` (automatically resolving ALSA card IDs and `plughw`/`hdmi` IEC958 framing for Raspberry Pi `vc4-hdmi` outputs), matching the source bit depth, sample rate, and channel count bit-for-bit.
   - **DSP Mode (Optional):** When *Software Volume*, *Resampling*, or *Room EQ* is enabled, streams route through `alsa_cdsp` (or `snd-aloop` fallback) → **CamillaDSP 4.x** (64-bit floating-point internal processing) with selectable target sample rate (44.1 kHz – 384 kHz), bit depth (16/24/32-bit, `S24_3_LE` / `S24_4_RJ_LE` for 24-bit), `Synchronous` resampling in `alsa_cdsp` mode (`AsyncSinc` in Loopback mode), and dynamic per-rate chunking.
@@ -19,6 +22,12 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
   - **Qobuz Connect** (`pibuz`) — Native LAN discovery & Hi-Res FLAC up to 24-bit/192 kHz via direct ALSA backend.
   - **Apple AirPlay 1** (`shairport-sync`) — Lossless 16-bit/44.1 kHz ALAC.
   - **DLNA / UPnP** (`gmrender-resurrect`) — Bit-perfect Hi-Res PCM/FLAC.
+  - **VBAN Receiver** (built in, optional, **off by default**) — Receives uncompressed network audio from Voicemeeter or any [VBAN](https://github.com/quiniouben/vban) emitter on the LAN (PCM 8/16/24/32-bit integer or 32/64-bit float, 6 kHz – 705.6 kHz). Enable it on the **Services & Updates** tab, then in the sender set the destination IP to Hydra Sound, the same UDP port (default `6980`) and the same stream name.
+    - **Settings:** UDP port, stream name (max 16 characters; empty accepts any), optional **sender IP** filter, and a **network buffer** (20–1000 ms) that absorbs network jitter at the cost of delay.
+    - **Integrates like any other renderer:** joins the Stream Lock (it waits while another source plays and takes over when the output frees, without stealing it in *Last-Wins* mode), appears in Now Playing with its sample rate and bit depth, and uses the current resampling, volume (max-volume limit), Room EQ and USB speaker protection settings.
+    - **Robust streaming:** lost packets are replaced by silence to keep timing, late/duplicate packets are dropped, sample-rate or format changes are followed automatically, and the DAC is released after 3 s without packets. Streams with more than 2 channels play channels 1–2. There is no adaptive resampling, so very long streams may see an occasional tiny glitch from sender/DAC clock drift (logged).
+    - **Security:** VBAN has no authentication. Keep it on trusted networks or set a sender IP.
+    - **Upstream tracking:** the receiver is implemented inside Hydra (nothing to install or update). The Services tab shows a banner, and the module list a *Upstream newer - review* row, when `quiniouben/vban` publishes a release newer than the one Hydra was last reviewed against; a weekly GitHub Action also compares the protocol against the upstream header.
   - **Google Cast** (`shanocast`) — *Optional, disabled by default in Web GUI.*
 - **USB DAC Hotplug & Stable Identity (`pyudev`):**
   - Matches USB DACs by USB serial number and ALSA card ID rather than fragile numeric `hw:X,0` indices across reboots or replugs.
@@ -66,6 +75,7 @@ Hydra Sound is designed to **fail closed** so a misconfiguration, reboot, or hot
 - **Fail-Closed CamillaDSP Startup, Rate-Change Re-apply & YAML Ceiling:** In Software Volume mode, CamillaDSP launches with `--gain=-80.0 --mute --gain1=-80.0 --mute1` (muting both `Main` and `Aux1`) and only unmutes once the WebSocket connection applies the clamped level. The `Aux1` `Volume` filter embeds `limit` (in dB) directly in YAML using the unified `percent_to_db()` curve, reloads automatically if `max_volume` or `curve` changes, and re-applies volume immediately after any sample-rate restart.
 - **Sysfs/Procfs USB DAC Speaker Protection (Disabled Mode):** USB DACs are detected via `/proc/asound/cardX/usbid` and `/sys/class/sound/cardX/device` (even if the model name omits `"usb"`), engaging a `-80.0 dB` muted CamillaDSP `safety_mute` stage in Disabled mode until you explicitly click **I Confirm — Unmute 0 dB Pass-Through** in the Web GUI. This confirmation automatically re-arms if you change devices or unplug/replug the USB DAC.
 - **Hardware Mixer Capability Validation & dB Scaling:** In Hardware mode, non-volume controls (such as `clock`, `source`, `sync`, or `mic` controls) are filtered out and `amixer sget` verifies `pvolume` capability. When the mixer reports a dB scale, Hydra Sound applies explicit `dB` values matching the selected `logarithmic`/`linear` curve; if a device has no usable playback mixer (e.g. HDMI) or `amixer` fails, an explicit warning banner is surfaced in the Web GUI instead of silently failing open.
+- **Test Signals & Network Audio Obey the Same Limits:** Test tone/REW file playback and the VBAN receiver play through the normal output path, so the central max-volume clamp, `HYDRA_HARD_MAX_VOLUME`, and USB speaker protection apply to them too. Test playback is additionally capped at 50 % unless you explicitly opt out (still limited by max volume). VBAN ships disabled and can be locked to a single sender IP.
 
 ---
 
@@ -198,6 +208,15 @@ pip install -r backend/requirements.txt
 pytest backend/tests -v
 ```
 
+VBAN protocol conformance can also be checked against a current upstream checkout (this is what the weekly `vban-upstream` workflow does):
+
+```bash
+git clone https://github.com/quiniouben/vban /tmp/vban-upstream
+VBAN_UPSTREAM_DIR=/tmp/vban-upstream pytest backend/tests/test_vban_conformance.py -v
+```
+
+After reviewing a newer upstream release, bump `REVIEWED_UPSTREAM_VERSION` in `backend/app/audio/vban.py`. Tests that exercise the real audio player are skipped automatically when `alsa-utils` is not installed.
+
 ---
 
 ## Acknowledgments & Open-Source Credits
@@ -211,6 +230,7 @@ Hydra Sound would not be possible without the extraordinary work of the open-sou
 - **[gmrender-resurrect](https://github.com/hzeller/gmrender-resurrect)** (`hzeller/gmrender-resurrect`) — Lightweight DLNA / UPnP media renderer.
 - **[shanocast](https://github.com/rgerganov/shanocast)** (`rgerganov/shanocast`) — Open-source Google Cast receiver implementation.
 - **[CamillaDSP](https://github.com/HEnquist/camilladsp)** (`HEnquist/camilladsp`) — High-precision 64-bit floating-point DSP and resampling engine.
+- **[VBAN](https://github.com/quiniouben/vban)** (`quiniouben/vban`) — Reference implementation of VB-Audio's VBAN network audio protocol that Hydra's built-in VBAN receiver follows.
 
 ### Supporting Libraries & Tooling
 

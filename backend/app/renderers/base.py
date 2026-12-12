@@ -27,6 +27,7 @@ class RendererMetadata:
     github_repo: str
     update_script: str
     quality_note: str
+    builtin: bool = False  # implemented inside Hydra: nothing to install or update
 
 
 class RendererAdapter(ABC):

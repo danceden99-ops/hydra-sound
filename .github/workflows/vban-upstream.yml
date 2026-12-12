@@ -1,0 +1,41 @@
+name: VBAN upstream check
+
+# Weekly: compare Hydra's built-in VBAN implementation with the current upstream
+# header (quiniouben/vban) and flag a newer upstream release. A failing run means the
+# protocol changed upstream or a new release should be reviewed, then
+# REVIEWED_UPSTREAM_VERSION in backend/app/audio/vban.py bumped.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  vban-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: Clone upstream VBAN
+        run: git clone https://github.com/quiniouben/vban "$RUNNER_TEMP/vban-upstream"
+      - name: Protocol conformance against upstream header
+        env:
+          VBAN_UPSTREAM_DIR: ${{ runner.temp }}/vban-upstream
+        run: pytest backend/tests/test_vban_conformance.py -v
+      - name: Fail if upstream has a newer release than the reviewed one
+        run: |
+          cd "$RUNNER_TEMP/vban-upstream"
+          git fetch --tags --quiet
+          latest=$(git tag --list 'v[0-9]*' | sort -V | tail -n1)
+          reviewed=$(grep -oP 'REVIEWED_UPSTREAM_VERSION = "\K[^"]+' "$GITHUB_WORKSPACE/backend/app/audio/vban.py")
+          echo "upstream latest: ${latest:-none}, reviewed: $reviewed"
+          if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "$reviewed" "$latest" | sort -V | tail -n1)" != "$reviewed" ]; then
+            echo "::error::Upstream VBAN $latest is newer than reviewed $reviewed - review changes and bump REVIEWED_UPSTREAM_VERSION"
+            exit 1
+          fi
