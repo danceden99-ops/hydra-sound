@@ -451,6 +451,23 @@
 
         <div class="service-item">
           <label class="checkbox-row">
+            <input type="checkbox" id="slim-enabled" />
+            <strong>Slimproto player (squeezelite: Lyrion / Music Assistant / swyh-rs)</strong>
+          </label>
+          <p class="hint">Appears as a Squeezebox player named after this device. Pick it in Lyrion Music Server, Music Assistant or swyh-rs and play. Bit-perfect FLAC/PCM up to 768 kHz. In your server, set this player&rsquo;s volume to fixed 100% so only Hydra&rsquo;s volume applies. Slimproto has no authentication: keep it off on untrusted networks.</p>
+          <div class="form-grid compact">
+            <label>Server (optional: host or host:port; empty = find it on the network) <input type="text" id="slim-server" placeholder="e.g. lyrion.local or 192.168.1.10:3483" /></label>
+            <label>DSD
+              <select id="slim-dsd"><option value="off">Off</option><option value="dop">DSD over PCM (DoP)</option></select>
+            </label>
+            <label>Release DAC after idle (seconds) <input type="number" id="slim-idle" min="1" max="600" /></label>
+            <label class="checkbox-row"><input type="checkbox" id="slim-debug" /> Log everything squeezelite prints (for bug reports)</label>
+          </div>
+          <p class="hint">DoP needs a DAC that accepts it and a server that sends DSD files. If something misbehaves, turn on the full squeezelite log, reproduce it, then download the log from the Logs panel and attach it to your bug report.</p>
+        </div>
+
+        <div class="service-item">
+          <label class="checkbox-row">
             <input type="checkbox" id="vban-enabled" />
             <strong>VBAN Receiver (VB-Audio network audio)</strong>
           </label>

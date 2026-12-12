@@ -7,6 +7,10 @@ import logging
 from dataclasses import asdict
 from pathlib import Path
 
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel
+
 from app.audio.alsa import (
     format_named_alsa_device,
     get_device_capabilities,
@@ -66,10 +70,12 @@ from app.system.diagnostics import (
     get_throttled,
 )
 from app.system.health import evaluate_health
+from app.system.logheader import build_log_header
 from app.system.monitor import (
     check_all_module_updates,
     get_app_version_info,
     get_cpu_temperature_c,
+    get_installed_module_versions,
     get_os_package_update_status,
     get_pi_firmware_info,
     get_pi_hardware_info,
@@ -91,9 +97,6 @@ from app.system.speedtest import (
     list_test_interfaces,
     start_speed_test,
 )
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel
 
 router = APIRouter(prefix="/api")
 
@@ -578,6 +581,7 @@ async def update_renderers_config(payload: RenderersConfig, request: Request) ->
     payload.qobuz.device_name = name
     payload.airplay.device_name = name
     payload.dlna.device_name = name
+    payload.slimproto.device_name = name
     payload.googlecast.device_name = name
     previous_renderers = cfg.renderers.model_copy(deep=True)
     cfg.renderers = payload
@@ -821,9 +825,28 @@ async def clear_system_logs(request: Request) -> dict:
 
 @router.get("/system/logs/download")
 async def download_system_logs(request: Request) -> PlainTextResponse:
-    handler = getattr(request.app.state, "log_handler", None)
+    import asyncio
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    handler = getattr(state, "log_handler", None)
     lines = (handler.get_lines() if handler else []) + _read_camilladsp_log_lines(limit=250)
-    content = "\n".join(lines) + ("\n" if lines else "")
+    try:
+        renderers = state.orchestrator.renderers
+        header = build_log_header(
+            cfg,
+            renderers,
+            await get_app_version_info(request.app.version, configured_repo=cfg.system.github_repo),
+            await asyncio.to_thread(get_installed_module_versions, renderers),
+            slimproto_build_options=renderers["slimproto"].get_build_options()
+            if "slimproto" in renderers
+            else None,
+            pi_model=str(get_pi_hardware_info().get("model", "")),
+        )
+    except Exception as exc:  # never let a diagnostics problem block the log download
+        header = [f"# (diagnostic header unavailable: {exc})"]
+    lines = [*header, "", *lines]
+    content = "\n".join(lines) + "\n"
     return PlainTextResponse(
         content=content,
         media_type="text/plain",

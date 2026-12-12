@@ -22,7 +22,14 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
   - **Spotify Connect** (`go-librespot` primary with `librespot` fallback) — Zeroconf or username/password auth, Now Playing album art, and bidirectional Spotify app volume sync.
   - **Qobuz Connect** (`pibuz`) — Native LAN discovery & Hi-Res FLAC up to 24-bit/192 kHz via direct ALSA backend.
   - **Apple AirPlay 1** (`shairport-sync`) — Lossless 16-bit/44.1 kHz ALAC.
-  - **DLNA / UPnP** (`gmrender-resurrect`) — Bit-perfect Hi-Res PCM/FLAC.
+  - **DLNA / UPnP** (`gmrender-resurrect`) — Bit-perfect Hi-Res PCM/FLAC. Each unit advertises its own stable device UUID (derived from `/etc/machine-id`, so it survives renames and restarts and two Hydra units on one LAN no longer look like the same renderer), and play/pause/stop events are retried if delivery to the app fails so a lost "stop" cannot leave the stream lock stuck. *After updating to v3.0.0 the renderer appears to control points as a new device: remove the old "Hydra Sound" entry and add it again.* The DLNA control point's own volume slider is applied in software by GStreamer and is not synced with Hydra's volume; leave it at 100 %.
+  - **Slimproto player** (`squeezelite`, optional, **off by default**) — Hydra Sound shows up as a Squeezebox player for **Lyrion Music Server (LMS)**, **Music Assistant**, and **[swyh-rs](https://github.com/dheijl/swyh-rs)** (which speaks Slimproto directly and needs no Lyrion server). Bit-perfect FLAC/PCM up to 32-bit / 768 kHz written straight to the DAC, plus optional **DSD over PCM (DoP)**.
+    - **Using it:** enable it on the **Services & Updates** tab. With a server on the LAN the player is found automatically (or enter `host[:port]`); then pick **Hydra Sound** as the player in Lyrion / Music Assistant. With swyh-rs, choose the *Slimproto* output and select Hydra Sound.
+    - **Volume:** squeezelite applies the server's player volume in software on top of Hydra's volume. For bit-perfect playback set the player to **fixed 100 % volume** in your server (in Lyrion look for the fixed-output / digital volume setting under *Player Settings → Audio*; the exact label varies by version). Hydra logs a warning when the server lowers it.
+    - **Player identity:** the player's MAC address is derived from `/etc/machine-id`, so Lyrion keeps its name, settings and sync group across restarts, and Ethernet/Wi-Fi changes.
+    - **Stream Lock & Now Playing:** takes part like any other renderer (play/pause/stop, incoming codec and sample rate). The DAC is released after the idle time you set (default 5 s). Track titles and cover art come from the server, not from the audio stream, so Now Playing shows the codec and rate only.
+    - **Not synced:** Hydra's volume is not pushed back to the server, and squeezelite's multi-room sync is not exposed in the GUI.
+    - **Updates:** squeezelite publishes no GitHub Releases, so Hydra compares the installed build number (`squeezelite -t`) with upstream `master` and shows **Update available** on the Services tab. Nothing updates silently: one click installs the prebuilt bundle if it already carries the newest build, otherwise builds upstream from source on the Pi (a few minutes). The previous binary is kept as `/usr/local/bin/squeezelite.prev` and a binary that fails to start is rolled back automatically. A weekly GitHub Action (`squeezelite-upstream`) fails when upstream moves past the build pinned in `scripts/modules/squeezelite.pin`, which is the cue to review and bump the release bundle.
   - **VBAN Receiver** (built in, optional, **off by default**) — Receives uncompressed network audio from Voicemeeter or any [VBAN](https://github.com/quiniouben/vban) emitter on the LAN (PCM 8/16/24/32-bit integer or 32/64-bit float, 6 kHz – 705.6 kHz). Enable it on the **Services & Updates** tab, then in the sender set the destination IP to Hydra Sound, the same UDP port (default `6980`) and the same stream name.
     - **Settings:** UDP port, stream name (max 16 characters; empty accepts any), optional **sender IP** filter, and a **network buffer** (20–1000 ms) that absorbs network jitter at the cost of delay.
     - **Integrates like any other renderer:** joins the Stream Lock (it waits while another source plays and takes over when the output frees, without stealing it in *Last-Wins* mode), appears in Now Playing with its sample rate and bit depth, and uses the current resampling, volume (max-volume limit), Room EQ and USB speaker protection settings.
@@ -67,6 +74,8 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
 - **System Updater, Power Control & SD-Safe Logging:**
   - **Web GUI Release & Branch Updater:** Check GitHub Releases (or `main`) and install updates + restart `hydrasound.service` directly from the **System** tab without SSH, plus per-module upstream updates in the **Renderers** tab.
   - **SD-Safe File Logging:** Bounded 2,000-entry rolling log (`hydrasound.log`) using batched appends and periodic compaction, with View, Download, and Clear controls — **Off by default** to prevent SD card wear, toggleable live in the **System** tab.
+  - **Readable by default:** each renderer's own output is filtered so routine chatter (Qobuz position ticks and queue dumps, DLNA UPnP event XML, squeezelite protocol packets) stays out of the log, a single line is capped at 600 characters, and floods of one repeating message are summarised. Warnings, errors, format/rate changes and play/pause/stop transitions are always kept. Renderers log lifecycle lines like `[slimproto] state: playing`, `[slimproto] track start: FLAC 96000 Hz`, `[slimproto] connected to server …` and `[dlna] advertising as … with device uuid …`.
+  - **Bug-report-ready downloads:** the downloaded `hydrasound.log` starts with a `#` header giving the Hydra version/commit, Pi model and OS, installed module builds (including squeezelite's build options), which renderers are enabled with their non-secret settings and their live status. Passwords and account names are never included.
   - **Reduced SD-Card Writes During Playback:** The systemd journal is kept in RAM (`Storage=volatile`, capped at 64 MB; set `system.volatile_journal: false` in `config.json` to keep it on disk), the CamillaDSP log lives in `/run/hydrasound/`, and the Qobuz (`pibuz`) playback cache is reduced to 256 MB in RAM (`/dev/shm/hydrasound-cache`). RAM-only logs are cleared on reboot.
   - Safe **Reboot** and **Shutdown** buttons for headless operation.
 
@@ -132,6 +141,12 @@ Notes:
 - **Power flags clear only on reboot.** A yellow Power readout after a single brief undervoltage stays yellow until the next reboot, by design, so a weak power supply isn't missed.
 - **What isn't covered:** faults inside the DAC itself, network stalls that pause a stream without an XRUN (for example a renderer re-buffering), and analog problems such as ground-loop hum.
 
+### Reporting a bug
+
+1. On the **System** tab turn on **SD-Safe File Logging**. For a Slimproto problem also tick *Log everything squeezelite prints* on the Slimproto service (it logs every protocol packet; turn it off again afterwards).
+2. Reproduce the problem, then **Download** the log (`hydrasound.log`) from the same tab. The header already says what was running.
+3. Open an issue at [github.com/danceden99-ops/hydra-sound/issues](https://github.com/danceden99-ops/hydra-sound/issues) and attach the log, plus which server you use (Lyrion version, Music Assistant, swyh-rs) and what you expected.
+
 ### Health events in the program log
 
 When **SD-Safe File Logging** is enabled (**System** tab), Hydra Sound records yellow and red events in `hydrasound.log`. Nothing is written while logging is off. A background check runs every 2 seconds, so events are captured even when no browser is open.
@@ -168,6 +183,7 @@ Most services rely on open-source protocol implementations, so please note these
 | **Qobuz Connect** | `pibuz` | Qobuz subscription | Supports **bit-perfect Hi-Res FLAC up to 24-bit / 192 kHz**. Community reverse-engineered; may require module updates if Qobuz changes protocol. |
 | **Apple AirPlay** | `shairport-sync` | Apple / AirPlay sender | Configured for **AirPlay 1** for **lossless 16-bit / 44.1 kHz ALAC** (AirPlay 2 often transcodes to 256 kbps AAC). |
 | **DLNA / UPnP** | `gmrender-resurrect` | UPnP control point | Open standard; **bit-perfect PCM/FLAC** up to DAC hardware limits. |
+| **Slimproto** | `squeezelite` (GPLv3) | Lyrion Music Server, Music Assistant or swyh-rs on the LAN | **Bit-perfect FLAC/PCM up to 32-bit / 768 kHz**; MP3, AAC, Ogg, Opus, ALAC and WMA are decoded locally. **DSD over PCM (DoP)** needs a DoP-capable DAC and a server that sends DSD. Server-side volume is applied in software (set the player to fixed 100 %); sample-rate changes between tracks reopen the DAC (a brief gap). Titles and artwork are not available to Hydra. Slimproto has no authentication. |
 | **Google Cast** | `shanocast` | Chrome / Cast sender | **Disabled by default.** Google Cast requires Google-signed hardware DRM certificates; native mobile apps frequently reject unofficial receivers. Best-effort for desktop Chrome tab casting only. |
 | **VBAN** | native (built in, VB-Audio VBAN spec) | A VBAN emitter such as Voicemeeter | **Uncompressed PCM only:** 8/16/24/32-bit integer and 32/64-bit float. **Sample rates 6 kHz – 705.6 kHz** (the 21 rates defined by VBAN: 6, 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48, 64, 88.2, 96, 128, 176.4, 192, 256, 352.8, 384, 512 and 705.6 kHz), up to 256 channels per packet with channels 1–2 played. 24-bit and 16-bit integer streams are passed through unchanged; float is converted to 32-bit integer, so there is no resolution beyond 32 bit. The 12/10-bit packed formats, the VBCA/VBCV codecs and the text/serial sub-protocols are not supported. A packet carries at most 256 frames (about 1436 bytes) and the protocol has no authentication or clock sync. What reaches the DAC is still limited by the DAC and your resampling/EQ settings. |
 | **AES67** | native (built in, AES67-2018 / RTP RFC 3550 / SDP RFC 4566 / SAP RFC 2974) | An AES67 sender (Dante in AES67 mode, RAVENNA, Livewire+ …) on the same network | **L16 and L24 PCM over IPv4 RTP/AVP, 44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz**, 1–64 channels (one stereo pair is played; choose the first channel). 16- and 24-bit are passed through unchanged. L32, AM824, IPv6 and encrypted (SRTP) streams are rejected, and there is no PTP clock lock: a jitter buffer (10–1000 ms) absorbs timing and clock drift, so it is not sample-synchronous with other AES67 devices. Multicast is unreliable over Wi-Fi, so use Ethernet. |
@@ -190,7 +206,7 @@ Most services rely on open-source protocol implementations, so please note these
    cd hydra-sound
    sudo bash scripts/install.sh
    ```
-   > **Prebuilt ARM64 Binaries:** `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)** and **Qobuz Connect (`pibuz`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
+   > **Prebuilt ARM64 Binaries:** `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
 5. Open the Web GUI from any device on your LAN:
    ```text
    http://hydrasound.local:8000
@@ -224,6 +240,8 @@ git clone https://github.com/quiniouben/vban /tmp/vban-upstream
 VBAN_UPSTREAM_DIR=/tmp/vban-upstream pytest backend/tests/test_vban_conformance.py -v
 ```
 
+Slimproto: `backend/tests/test_slimproto_renderer.py` parses log lines captured from a real squeezelite run, and the weekly `squeezelite-upstream` workflow builds the pinned commit and fails when upstream `master` is newer (see `scripts/modules/squeezelite.pin`).
+
 The AES67 receiver has no upstream project to track; its parsers and the receive path are covered by `backend/tests/test_aes67.py`, which also does a real multicast loopback test (skipped where the environment cannot join a multicast group).
 
 ### AES67 Test Sender (Windows `HydraAES67Sender.exe`)
@@ -245,6 +263,8 @@ Hydra Sound would not be possible without the extraordinary work of the open-sou
 - **[pibuz](https://github.com/PhilipVinc/pibuz)** (`PhilipVinc/pibuz`) — Bit-perfect Qobuz Connect headless receiver.
 - **[shairport-sync](https://github.com/mikebrady/shairport-sync)** (`mikebrady/shairport-sync`) — High-precision Apple AirPlay audio player.
 - **[gmrender-resurrect](https://github.com/hzeller/gmrender-resurrect)** (`hzeller/gmrender-resurrect`) — Lightweight DLNA / UPnP media renderer.
+- **[squeezelite](https://github.com/ralph-irving/squeezelite)** (`ralph-irving/squeezelite`, GPLv3; originally by Adrian Smith) — The Slimproto player behind Hydra's Lyrion / Music Assistant / swyh-rs support, including DSD over PCM. Hydra Sound runs it as a separate program and does not modify it.
+- **[swyh-rs](https://github.com/dheijl/swyh-rs)** (`dheijl/swyh-rs`) — "Stream What You Hear" sender used to test the Slimproto player without a Lyrion server.
 - **[shanocast](https://github.com/rgerganov/shanocast)** (`rgerganov/shanocast`) — Open-source Google Cast receiver implementation.
 - **[CamillaDSP](https://github.com/HEnquist/camilladsp)** (`HEnquist/camilladsp`) — High-precision 64-bit floating-point DSP and resampling engine.
 - **[AES67 / RFC 3550 / RFC 4566 / RFC 2974](https://www.aes.org/publications/standards/search.cfm?docID=96)** — The AES67 standard, RTP, SDP and SAP specifications Hydra's built-in AES67 receiver implements (the kernel-driver based [aes67-linux-daemon](https://github.com/bondagit/aes67-linux-daemon) was evaluated and not used, to avoid a custom kernel module).

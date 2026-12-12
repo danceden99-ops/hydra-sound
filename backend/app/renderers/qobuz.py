@@ -117,16 +117,35 @@ class QobuzRenderer(RendererAdapter):
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.qobuz.enabled
 
+    # pibuz logs every protocol message at INFO. These repeat every second or two while
+    # a track plays (or carry the whole play queue on one line) and bury the useful lines
+    # in the rolling log. WARN/ERROR lines are never dropped.
+    _NOISY_INFO = (
+        "[QConnect/Decode]",
+        "[QConnect/Transport]",
+        "[QConnect] Session management:",
+        "Renderer command applied:",
+        "MESSAGE_TYPE_SRVR_CTRL_RENDERER_STATE_UPDATED",  # position tick, ~every 2 s
+        "MESSAGE_TYPE_SRVR_CTRL_QUEUE_STATE",  # whole queue (KBs) per event
+        "MESSAGE_TYPE_SRVR_CTRL_VOLUME_CHANGED",  # echo of "Reporting volume"
+        "MESSAGE_TYPE_SRVR_RNDR_SET_STATE",
+        "Streaming feeder resumed",
+        "Streaming feeder PARKED",
+        "Renderer updated: playing_state",
+        "[QConnect/Report] SetState report",
+        "align_queue_cursor",
+        "materialize_remote_queue",
+        "queue fill-in",
+    )
+
     def _should_log_line(self, line: str) -> bool:
-        return not (
-            " INFO " in line
-            and (
-                "[QConnect/Decode]" in line
-                or "[QConnect/Transport]" in line
-                or "[QConnect] Session management:" in line
-                or "Renderer command applied:" in line
-            )
-        )
+        if " INFO " not in line:
+            return True
+        if "Renderer updated: playing_state" in line and "volume=Some(" in line:
+            return True  # a volume change is worth keeping
+        if "[QConnect/STREAMING] Track" in line and ("%" in line or "complete:" in line):
+            return False  # download progress/completion; the "Track N - 33 MB, 44100Hz" start line stays
+        return not any(n in line for n in self._NOISY_INFO)
 
     def _update_connection_state(self, line: str) -> None:
         super()._update_connection_state(line)

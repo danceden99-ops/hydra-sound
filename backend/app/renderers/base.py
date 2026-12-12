@@ -18,6 +18,17 @@ logger = logging.getLogger(__name__)
 
 _REPEAT_NOISE_RE = re.compile(r"\d+")
 
+# Some renderers print whole queues or payloads as one line (Qobuz's 160-track queue is
+# several KB). One such line would push real diagnostics out of the rolling Hydra log.
+MAX_LOG_LINE = 600
+
+
+def truncate_log_line(line: str, limit: int = MAX_LOG_LINE) -> str:
+    """Cap an over-long renderer line, saying how much was dropped."""
+    if len(line) <= limit:
+        return line
+    return f"{line[:limit]} ... [+{len(line) - limit} chars truncated]"
+
 
 @dataclass
 class RendererMetadata:
@@ -129,7 +140,7 @@ class RendererAdapter(ABC):
                     if self._is_output_failure(clean):
                         self._note_output_failure(proc)
                     if self._should_log_line(clean) and self._allow_repeat(clean):
-                        logger.warning("[%s] %s", self.meta.id, clean)
+                        logger.warning("[%s] %s", self.meta.id, truncate_log_line(clean))
         except Exception:
             pass
         if not self._stopping and self._proc is proc and self._last_cfg is not None:
@@ -236,6 +247,14 @@ class RendererAdapter(ABC):
     def set_client_volume(self, volume_percent: int, muted: bool) -> None:
         """Push volume update back to the active streaming client if supported."""
         return
+
+    async def check_upstream(self, installed: str | None) -> tuple[str, bool] | None:
+        """Latest upstream version and whether it is newer than ``installed``.
+
+        Override for projects that publish no GitHub Releases (the default lookup would
+        report "Unknown"). Return None to use the standard GitHub-release comparison.
+        """
+        return None
 
     def get_installed_version(self) -> str | None:
         try:

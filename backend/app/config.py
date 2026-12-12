@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -100,6 +101,31 @@ class AirPlayConfig(BaseModel):
 class DLNAConfig(BaseModel):
     enabled: bool = True
     device_name: str = "Hydra Sound"
+
+
+class SlimprotoConfig(BaseModel):
+    """Slimproto player (squeezelite) for Lyrion Music Server, Music Assistant, swyh-rs."""
+
+    enabled: bool = False
+    device_name: str = "Hydra Sound"
+    # Server to connect to as "host" or "host:port". Empty = discover it on the LAN.
+    server: str = ""
+    # DSD over PCM (DoP): lets the server send DSD files to a DoP-capable DAC.
+    dsd: Literal["off", "dop"] = "off"
+    # Release the DAC after this many seconds without playback.
+    idle_close_seconds: int = Field(default=5, ge=1, le=600)
+    # Log everything squeezelite prints (for bug reports); off keeps the log readable.
+    debug_log: bool = False
+
+    @field_validator("server")
+    @classmethod
+    def _validate_server(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        if not re.fullmatch(r"[A-Za-z0-9._\-\[\]:]{1,253}", v) or v.startswith("-"):
+            raise ValueError("server must be a host name or IP, optionally with :port")
+        return v
 
 
 class GoogleCastConfig(BaseModel):
@@ -227,6 +253,7 @@ class RenderersConfig(BaseModel):
     qobuz: QobuzConfig = Field(default_factory=QobuzConfig)
     airplay: AirPlayConfig = Field(default_factory=AirPlayConfig)
     dlna: DLNAConfig = Field(default_factory=DLNAConfig)
+    slimproto: SlimprotoConfig = Field(default_factory=SlimprotoConfig)
     googlecast: GoogleCastConfig = Field(default_factory=GoogleCastConfig)
     vban: VBANConfig = Field(default_factory=VBANConfig)
     aes67: AES67Config = Field(default_factory=AES67Config)

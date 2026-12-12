@@ -1,0 +1,43 @@
+name: Squeezelite upstream check
+
+# Weekly: squeezelite (ralph-irving/squeezelite) has no GitHub Releases or tags, so
+# Hydra Sound's bundle is built from the commit pinned in scripts/modules/squeezelite.pin.
+# A failing run means upstream moved past that pin: review what changed, rebuild and
+# test, then bump SQUEEZELITE_COMMIT and SQUEEZELITE_VERSION in the pin file.
+
+on:
+  schedule:
+    - cron: "43 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  squeezelite-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the pinned squeezelite and check it still matches the pin
+        run: |
+          . scripts/modules/squeezelite.pin
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libflac-dev libmad0-dev libvorbis-dev libmpg123-dev libssl-dev libsoxr-dev libopusfile-dev libfaad-dev libavformat-dev libavcodec-dev libavutil-dev pkg-config
+          git clone "$SQUEEZELITE_REPO" "$RUNNER_TEMP/squeezelite"
+          git -C "$RUNNER_TEMP/squeezelite" checkout "$SQUEEZELITE_COMMIT"
+          cd "$RUNNER_TEMP/squeezelite"
+          CFLAGS='-Wall -fPIC -O2 -I/usr/include/opus' make -j2 OPTS='-DDSD -DRESAMPLE -DFFMPEG -DVISEXPORT -DOPUS -DUSE_SSL'
+          built=$(./squeezelite -t 2>&1 | sed -n 's/^Squeezelite \([0-9][0-9.]*-[0-9][0-9]*\).*/\1/p' | head -n 1)
+          echo "pinned build: $built (pin file says $SQUEEZELITE_VERSION)"
+          [ "$built" = "$SQUEEZELITE_VERSION" ] || { echo "::error::pin file version does not match the pinned commit"; exit 1; }
+          ./squeezelite -? 2>&1 | grep -q 'Build options:.* DSD' || { echo "::error::build has no DSD support"; exit 1; }
+      - name: Fail if upstream master is newer than the pinned commit
+        run: |
+          . scripts/modules/squeezelite.pin
+          head=$(git ls-remote "$SQUEEZELITE_REPO" refs/heads/master | cut -f1)
+          header=$(curl -fsSL https://raw.githubusercontent.com/ralph-irving/squeezelite/master/squeezelite.h)
+          major=$(printf '%s\n' "$header" | sed -n 's/^#define MAJOR_VERSION "\(.*\)"/\1/p')
+          minor=$(printf '%s\n' "$header" | sed -n 's/^#define MINOR_VERSION "\(.*\)"/\1/p')
+          micro=$(printf '%s\n' "$header" | sed -n 's/^#define MICRO_VERSION "\(.*\)"/\1/p')
+          echo "upstream master: $head (${major}.${minor}-${micro}), pinned: $SQUEEZELITE_COMMIT ($SQUEEZELITE_VERSION)"
+          if [ "$head" != "$SQUEEZELITE_COMMIT" ] && [ "${micro:-0}" -gt "${SQUEEZELITE_VERSION##*-}" ]; then
+            echo "::error::Upstream squeezelite ${major}.${minor}-${micro} is newer than the pinned ${SQUEEZELITE_VERSION} - review the changes and bump scripts/modules/squeezelite.pin"
+            exit 1
+          fi

@@ -369,6 +369,12 @@ async function loadInitialConfig() {
   $("ap-enabled").checked = cfg.renderers.airplay.enabled;
   $("dlna-enabled").checked = cfg.renderers.dlna.enabled;
   $("gc-enabled").checked = cfg.renderers.googlecast.enabled;
+  const sl = cfg.renderers.slimproto || {};
+  $("slim-enabled").checked = Boolean(sl.enabled);
+  $("slim-server").value = sl.server || "";
+  $("slim-dsd").value = sl.dsd || "off";
+  $("slim-idle").value = sl.idle_close_seconds ?? 5;
+  $("slim-debug").checked = Boolean(sl.debug_log);
   const vb = cfg.renderers.vban || {};
   $("vban-enabled").checked = Boolean(vb.enabled);
   $("vban-port").value = vb.port ?? 6980;
@@ -725,6 +731,14 @@ $("save-services").addEventListener("click", async () => {
     },
     airplay: { enabled: $("ap-enabled").checked, device_name: devName, version: "1" },
     dlna: { enabled: $("dlna-enabled").checked, device_name: devName },
+    slimproto: {
+      enabled: $("slim-enabled").checked,
+      device_name: devName,
+      server: $("slim-server").value.trim(),
+      dsd: $("slim-dsd").value,
+      idle_close_seconds: Number($("slim-idle").value) || 5,
+      debug_log: $("slim-debug").checked,
+    },
     googlecast: { enabled: $("gc-enabled").checked, device_name: devName },
     vban: {
       enabled: $("vban-enabled").checked,

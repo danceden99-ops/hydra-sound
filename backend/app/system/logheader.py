@@ -1,0 +1,78 @@
+"""Diagnostic header placed at the top of a downloaded Hydra Sound log.
+
+A bug report is only useful if it says what was running. The header lists the Hydra
+version, host, installed module builds (including the squeezelite build options),
+which renderers are enabled with their non-secret settings, and the live renderer
+status. Credentials are never included: only an allow-list of sections is expanded.
+"""
+
+from __future__ import annotations
+
+import platform
+from collections.abc import Mapping
+from datetime import datetime
+from pathlib import Path
+
+from app.config import HydraConfig
+from app.renderers.base import RendererAdapter
+
+OS_RELEASE = Path("/etc/os-release")
+
+# Renderer sections whose settings are printed in full. Spotify and Qobuz hold
+# credentials and are reduced to enabled/disabled; AirPlay/Cast have nothing useful.
+_DETAILED_SECTIONS = ("slimproto", "dlna", "vban")
+
+
+def _os_name() -> str:
+    try:
+        for line in OS_RELEASE.read_text(encoding="utf-8").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return platform.platform()
+
+
+def build_log_header(
+    cfg: HydraConfig,
+    renderers: Mapping[str, RendererAdapter],
+    version_info: Mapping[str, object],
+    module_versions: Mapping[str, str],
+    slimproto_build_options: list[str] | None = None,
+    pi_model: str = "",
+    now: datetime | None = None,
+) -> list[str]:
+    """Lines (each starting with '# ') describing the system the log came from."""
+    stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
+    lines = [
+        "# ===== Hydra Sound log =====",
+        f"# generated: {stamp}",
+        "# Hydra: version={} tag={} commit={}".format(
+            version_info.get("app_version", "unknown"),
+            version_info.get("git_tag") or "-",
+            version_info.get("git_commit") or "-",
+        ),
+        (
+            f"# host: {pi_model or platform.node() or 'unknown'} | {_os_name()} | "
+            f"{platform.machine()} | python {platform.python_version()}"
+        ),
+    ]
+    lines.append("# modules:")
+    for name, ver in module_versions.items():
+        lines.append(f"#   {name}: {ver}")
+    if slimproto_build_options:
+        lines.append(f"#   squeezelite build options: {' '.join(slimproto_build_options)}")
+
+    lines.append("# renderers:")
+    for rid, adapter in renderers.items():
+        section = getattr(cfg.renderers, rid, None)
+        enabled = adapter.is_enabled(cfg)
+        status = f"{adapter.connection_status} ({adapter.connection_detail})"
+        lines.append(f"#   {rid}: {'enabled' if enabled else 'disabled'}; status={status}")
+        if rid in _DETAILED_SECTIONS and section is not None and enabled:
+            for key, value in section.model_dump().items():
+                if key != "enabled":
+                    lines.append(f"#       {key} = {value!r}")
+    lines.append(f"# renderer lock mode: {cfg.renderers.lock_mode}")
+    lines.append("# ===========================")
+    return lines

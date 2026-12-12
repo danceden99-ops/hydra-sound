@@ -58,9 +58,11 @@ python3 -m venv "$APP_DIR/venv"
 # Install FLIRC utility (optional USB IR)
 curl -sSL https://apt.flirc.tv/install.sh | bash || true
 
-# Install Spotify Connect (librespot), Qobuz Connect (pibuz), & CamillaDSP + alsa_cdsp
+# Install Spotify Connect (librespot), Qobuz Connect (pibuz), Slimproto (squeezelite) & CamillaDSP + alsa_cdsp
 bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
 bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
+# Slimproto (squeezelite) for Lyrion / Music Assistant / swyh-rs; off until enabled in the GUI
+bash "$APP_DIR/scripts/modules/update_squeezelite.sh" || true
 if ! bash "$APP_DIR/scripts/modules/update_camilladsp.sh"; then
   echo ""
   echo "*****************************************************************"

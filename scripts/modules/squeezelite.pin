@@ -1,0 +1,10 @@
+# Squeezelite version that Hydra Sound's release bundle is built from.
+#
+# upstream (ralph-irving/squeezelite) publishes no GitHub Releases or tags, so the
+# bundle builds this exact commit. The weekly "Squeezelite upstream check" workflow
+# fails when upstream master moves past it: review the upstream changes, rebuild and
+# test, then bump both values below (SQUEEZELITE_VERSION is the "-<build>" number that
+# `squeezelite -t` prints and that squeezelite.h calls MICRO_VERSION).
+SQUEEZELITE_REPO=https://github.com/ralph-irving/squeezelite
+SQUEEZELITE_COMMIT=b02a9ac77794c9914fa2b70caa98010e9f23cc2d
+SQUEEZELITE_VERSION=2.0.0-1613

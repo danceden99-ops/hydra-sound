@@ -239,11 +239,15 @@ async def check_all_module_updates(
             latest = f"APT {apt_cand}" if apt_cand else "APT latest"
             update_available = bool(apt_cand and (not apt_inst or apt_cand != apt_inst))
         else:
-            latest = await check_github_latest_release(adapter.meta.github_repo) or "Unknown"
-            update_available = bool(
-                latest != "Unknown"
-                and (not installed or latest.lstrip("v") not in installed)
-            )
+            custom = await adapter.check_upstream(installed)
+            if custom is not None:
+                latest, update_available = custom
+            else:
+                latest = await check_github_latest_release(adapter.meta.github_repo) or "Unknown"
+                update_available = bool(
+                    latest != "Unknown"
+                    and (not installed or latest.lstrip("v") not in installed)
+                )
         results.append(
             {
                 "id": rid,

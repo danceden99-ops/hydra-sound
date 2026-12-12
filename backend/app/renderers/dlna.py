@@ -11,7 +11,10 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
+import uuid
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from app.audio.alsa import format_named_alsa_device
@@ -31,6 +34,36 @@ AUDIO_PIPE_TEMPLATE = (
 )
 
 EVENT_URL = "http://127.0.0.1:8000/api/internal/event"
+
+# Events are posted to the orchestrator over loopback. A lost "stop" would leave the
+# stream lock held (display stuck on DLNA), so a failed post is retried briefly.
+EVENT_POST_ATTEMPTS = 4
+EVENT_POST_BACKOFF_S = 0.25  # 0.25 s, 0.5 s, 0.75 s between attempts
+
+MACHINE_ID_PATH = Path("/etc/machine-id")
+_UUID_NAMESPACE = uuid.UUID("5c1a7f0e-6b0d-4f4f-9a53-2d1b1f3c9e11")  # fixed, Hydra-specific
+
+
+def device_uuid(machine_id_path: Path = MACHINE_ID_PATH) -> str | None:
+    """A UUID that is unique to this device and identical across restarts.
+
+    gmediarender advertises one built-in static id unless told otherwise, so two Hydra
+    units (or Hydra and any other gmediarender) on one LAN look like the same renderer
+    to control points. It is derived from the machine id, not the friendly name, so
+    renaming the device does not change its identity. Returns None when no stable
+    identifier exists (the renderer then keeps gmediarender's built-in id).
+    """
+    seed = ""
+    try:
+        seed = machine_id_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    if not seed:
+        node = uuid.getnode()
+        if node & (1 << 40):  # multicast bit set: Python made up a random id
+            return None
+        seed = f"{node:012x}"
+    return str(uuid.uuid5(_UUID_NAMESPACE, seed))
 
 # gmediarender (started with --logfile=stdout) logs every UPnP state change as
 #   INFO  [2026-12-11 16:08:51.123456 | transport] TransportState: PLAYING
@@ -95,7 +128,7 @@ class DLNARenderer(RendererAdapter):
 
     def __init__(self) -> None:
         super().__init__()
-        self._audiopipe_ok: tuple[float, bool] | None = None
+        self._help_cache: tuple[float, str] | None = None
         # Playback tracking: gmediarender cannot run a hook script, so Hydra reads
         # its transport-state log lines instead and reports them to the orchestrator.
         self._transport_state = "STOPPED"
@@ -110,12 +143,12 @@ class DLNARenderer(RendererAdapter):
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.dlna.enabled
 
-    def _supports_audiopipe(self) -> bool:
-        """Return True if the installed gmediarender has --gstout-audiopipe (cached 60s)."""
+    def _help_text(self) -> str:
+        """gmediarender's --help-all output (cached 60s); empty if it is not installed."""
         now = time.monotonic()
-        if self._audiopipe_ok and now - self._audiopipe_ok[0] < 60.0:
-            return self._audiopipe_ok[1]
-        ok = False
+        if self._help_cache and now - self._help_cache[0] < 60.0:
+            return self._help_cache[1]
+        text = ""
         if shutil.which(self.meta.binary_name):
             try:
                 res = subprocess.run(
@@ -125,17 +158,36 @@ class DLNARenderer(RendererAdapter):
                     timeout=3,
                     check=False,
                 )
-                ok = "gstout-audiopipe" in ((res.stdout or "") + (res.stderr or ""))
+                text = (res.stdout or "") + (res.stderr or "")
             except (OSError, subprocess.SubprocessError) as exc:
-                logger.info("gmediarender option check failed (%s); using plain alsasink.", exc)
-        self._audiopipe_ok = (now, ok)
-        return ok
+                logger.info("gmediarender option check failed (%s); using defaults.", exc)
+        self._help_cache = (now, text)
+        return text
+
+    def _supports_option(self, option: str) -> bool:
+        """Return True if the installed gmediarender lists ``option`` (e.g. ``--uuid``)."""
+        return option in self._help_text()
+
+    def _supports_audiopipe(self) -> bool:
+        """Return True if the installed gmediarender has --gstout-audiopipe."""
+        return self._supports_option("gstout-audiopipe")
 
     def build_command(self, cfg: HydraConfig, alsa_device: str) -> list[str]:
         dc = cfg.renderers.dlna
         is_hdmi = "hdmi" in cfg.audio.device_name.lower()
         target_device = format_named_alsa_device(alsa_device, is_hdmi=is_hdmi)
         cmd = ["gmediarender", "--friendly-name", dc.device_name]
+        uid = device_uuid()
+        if uid and self._supports_option("--uuid"):
+            cmd += ["--uuid", uid]
+            logger.info("[dlna] advertising as '%s' with device uuid %s", dc.device_name, uid)
+        else:
+            logger.info(
+                "[dlna] advertising as '%s' with gmediarender's built-in uuid "
+                "(%s)",
+                dc.device_name,
+                "no stable device id" if not uid else "--uuid not supported by this build",
+            )
         if self._supports_audiopipe():
             cmd += ["--gstout-audiopipe", AUDIO_PIPE_TEMPLATE.format(device=target_device)]
         else:
@@ -242,17 +294,43 @@ class DLNARenderer(RendererAdapter):
                 payload = self._events.get(timeout=30)
             except queue.Empty:
                 return
+            self._post_event(payload)
+
+    def _post_event(self, payload: dict) -> bool:
+        """POST one event to the orchestrator, retrying transient failures.
+
+        Retries only connection errors and 5xx answers; a 4xx means the orchestrator
+        understood and refused, which a repeat will not change.
+        """
+        data = json.dumps(payload).encode("utf-8")
+        for attempt in range(1, EVENT_POST_ATTEMPTS + 1):
             try:
                 req = urllib.request.Request(
                     EVENT_URL,
-                    data=json.dumps(payload).encode("utf-8"),
+                    data=data,
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=5):
                     pass
-            except Exception:
-                pass
+                return True
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    logger.warning("[dlna] event %s refused (HTTP %s)", payload.get("event"), exc.code)
+                    return False
+                err: Exception = exc
+            except Exception as exc:  # connection refused, timeout, ...
+                err = exc
+            if attempt < EVENT_POST_ATTEMPTS:
+                time.sleep(EVENT_POST_BACKOFF_S * attempt)
+            else:
+                logger.warning(
+                    "[dlna] could not deliver %s event after %d attempts: %s",
+                    payload.get("event"),
+                    EVENT_POST_ATTEMPTS,
+                    err,
+                )
+        return False
 
     def stop(self) -> None:
         # If gmediarender goes away mid-stream (restart, crash, config change),

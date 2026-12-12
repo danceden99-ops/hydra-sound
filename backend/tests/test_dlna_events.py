@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import urllib.error
+import uuid
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from app.audio.camilladsp import CamillaDSPManager
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
 from app.orchestrator.manager import StreamOrchestrator
+from app.renderers import dlna as dlna_module
 from app.renderers.dlna import DLNARenderer, format_from_uri, parse_track_metadata
 
 TS = "2026-12-11 16:08:51.123456"
@@ -166,3 +169,127 @@ def test_upnp_event_xml_dump_is_not_logged(dlna) -> None:
     ):
         assert renderer._should_log_line(line) is False
     assert renderer._should_log_line("ERROR [x | upnp] something <b>broke</b>") is True
+
+
+# ---------------------------------------------------------------------------
+# Hardening: per-device identity and reliable event delivery
+# ---------------------------------------------------------------------------
+
+
+def test_device_uuid_is_stable_valid_and_per_machine(tmp_path: Path) -> None:
+    a = tmp_path / "id-a"
+    b = tmp_path / "id-b"
+    a.write_text("0123456789abcdef0123456789abcdef\n")
+    b.write_text("fedcba9876543210fedcba9876543210\n")
+
+    first = dlna_module.device_uuid(a)
+    assert first == dlna_module.device_uuid(a)  # identical across restarts
+    assert first != dlna_module.device_uuid(b)  # different units never collide
+    assert str(uuid.UUID(first)) == first  # a real UUID, not an ad-hoc string
+
+
+def test_device_uuid_falls_back_to_mac_then_to_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "no-machine-id"
+    monkeypatch.setattr(dlna_module.uuid, "getnode", lambda: 0x021A2B3C4D5E)
+    assert dlna_module.device_uuid(missing) == dlna_module.device_uuid(missing)
+    assert dlna_module.device_uuid(missing) is not None
+
+    # Python invents a random id (multicast bit set) when it finds no MAC: unusable.
+    monkeypatch.setattr(dlna_module.uuid, "getnode", lambda: 0x021A2B3C4D5E | (1 << 40))
+    assert dlna_module.device_uuid(missing) is None
+
+
+def test_build_command_passes_uuid_only_when_supported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dlna_module, "device_uuid", lambda *a, **k: "fixed-uuid")
+    renderer = DLNARenderer()
+
+    monkeypatch.setattr(renderer, "_supports_option", lambda opt: True)
+    cmd = renderer.build_command(HydraConfig(), "hw:0,0")
+    assert cmd[cmd.index("--uuid") + 1] == "fixed-uuid"
+
+    monkeypatch.setattr(renderer, "_supports_option", lambda opt: False)  # old gmediarender
+    assert "--uuid" not in renderer.build_command(HydraConfig(), "hw:0,0")
+
+    monkeypatch.setattr(renderer, "_supports_option", lambda opt: True)
+    monkeypatch.setattr(dlna_module, "device_uuid", lambda *a, **k: None)  # no stable id
+    assert "--uuid" not in renderer.build_command(HydraConfig(), "hw:0,0")
+
+
+def test_option_detection_reads_help_once_and_handles_missing_binary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    renderer = DLNARenderer()
+    monkeypatch.setattr(dlna_module.shutil, "which", lambda name: None)
+    assert renderer._supports_option("--uuid") is False  # not installed
+
+    renderer = DLNARenderer()
+    calls: list[list[str]] = []
+
+    class Result:
+        stdout = "  -u, --uuid=UUID   UUID to advertise\n  --gstout-audiopipe=PIPE\n"
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return Result()
+
+    monkeypatch.setattr(dlna_module.shutil, "which", lambda name: "/usr/bin/gmediarender")
+    monkeypatch.setattr(dlna_module.subprocess, "run", fake_run)
+    assert renderer._supports_option("--uuid") is True
+    assert renderer._supports_audiopipe() is True
+    assert renderer._supports_option("--no-such-flag") is False
+    assert len(calls) == 1  # cached
+
+
+class _OkResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_event_post_retries_transient_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    renderer = DLNARenderer()
+    monkeypatch.setattr(dlna_module.time, "sleep", lambda s: None)
+    attempts: list[int] = []
+
+    def flaky(req, timeout=0):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise urllib.error.URLError("connection refused")
+        return _OkResponse()
+
+    monkeypatch.setattr(dlna_module.urllib.request, "urlopen", flaky)
+    assert renderer._post_event({"source": "dlna", "event": "stop"}) is True
+    assert len(attempts) == 3  # a lost "stop" would leave the stream lock stuck
+
+
+def test_event_post_gives_up_and_does_not_retry_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    renderer = DLNARenderer()
+    monkeypatch.setattr(dlna_module.time, "sleep", lambda s: None)
+    attempts: list[int] = []
+
+    def down(req, timeout=0):
+        attempts.append(1)
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(dlna_module.urllib.request, "urlopen", down)
+    assert renderer._post_event({"event": "play"}) is False
+    assert len(attempts) == dlna_module.EVENT_POST_ATTEMPTS
+
+    attempts.clear()
+
+    def refused(req, timeout=0):
+        attempts.append(1)
+        raise urllib.error.HTTPError(req.full_url, 422, "bad", {}, None)
+
+    monkeypatch.setattr(dlna_module.urllib.request, "urlopen", refused)
+    assert renderer._post_event({"event": "play"}) is False
+    assert len(attempts) == 1  # the orchestrator answered; repeating cannot help

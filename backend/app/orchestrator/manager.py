@@ -22,6 +22,7 @@ from app.renderers.base import RendererAdapter
 from app.renderers.dlna import DLNARenderer
 from app.renderers.googlecast import GoogleCastRenderer
 from app.renderers.qobuz import QobuzRenderer
+from app.renderers.slimproto import SlimprotoRenderer
 from app.renderers.spotify import SpotifyRenderer
 from app.renderers.vban import VBANRenderer
 
@@ -56,6 +57,7 @@ class StreamOrchestrator:
             "qobuz": QobuzRenderer(),
             "airplay": AirPlayRenderer(),
             "dlna": DLNARenderer(),
+            "slimproto": SlimprotoRenderer(),
             "googlecast": GoogleCastRenderer(),
             "vban": VBANRenderer(),
             "aes67": AES67Renderer(),
