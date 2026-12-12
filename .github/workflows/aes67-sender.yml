@@ -1,0 +1,49 @@
+name: Build Windows AES67 Test Sender
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/aes67_sender/**"
+      - ".github/workflows/aes67-sender.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build HydraAES67Sender.exe
+        shell: pwsh
+        run: |
+          python -m pip install pyinstaller
+          python -m PyInstaller --onefile --windowed --clean --name HydraAES67Sender tools/aes67_sender/aes67_sender.py
+
+      - name: Smoke test (headless send for 2 s, SDP written)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\HydraAES67Sender.exe -ArgumentList "--cli","--seconds","2","--dest","127.0.0.1","--iface","127.0.0.1","--sdp-out","smoke.sdp" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
+          if (-not (Select-String -Path smoke.sdp -Pattern "RTP/AVP 97" -Quiet)) { throw "SDP missing" }
+          Get-Content smoke.sdp
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HydraAES67Sender
+          path: dist/HydraAES67Sender.exe
+
+      - name: Attach to the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/HydraAES67Sender.exe
