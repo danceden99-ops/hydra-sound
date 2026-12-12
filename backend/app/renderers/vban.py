@@ -20,6 +20,7 @@ import logging
 import queue
 import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -47,6 +48,7 @@ RETRY_INTERVAL_S = 1.0  # how often a blocked stream re-checks the stream lock
 FAIL_COOLDOWN_S = 5.0  # pause after the player fails to start
 MAX_LOSS_FILL_PACKETS = 64  # lost packets replaced by silence (keeps timing)
 SAME_COUNTER_LIMIT = 3  # identical counters in a row => sender does not count frames
+WRITE_BLOCK_S = 0.02  # audio handed to aplay per write
 SILENCE_CHUNK_S = 0.01  # silence written when the jitter buffer runs dry
 HEALTH_LOG_INTERVAL_S = 15.0
 
@@ -73,6 +75,9 @@ class _PlayerSession:
         self.frame_bytes = channels * _SAMPLE_BYTES[alsa_fmt]
         self.target_frames = max(1, rate * latency_ms // 1000)
         self.max_frames = self.target_frames * 2
+        # Hand aplay whole blocks (~20 ms): tiny writes need many Python thread wakeups
+        # per ALSA period, which a busy interpreter cannot deliver on time (XRUN storm).
+        self.write_bytes = max(1, int(rate * WRITE_BLOCK_S)) * self.frame_bytes
         self.tag = tag
         self.dropped_frames = 0
         self.starved = 0  # starvation episodes (buffer ran dry), not silence ticks
@@ -92,9 +97,16 @@ class _PlayerSession:
         try:
             import fcntl
 
-            fcntl.fcntl(self._proc.stdin.fileno(), _F_SETPIPE_SZ, 4096)
+            # ~2 write blocks: keeps latency in our jitter buffer, not in the pipe.
+            pipe_bytes = 4096
+            while pipe_bytes < 2 * self.write_bytes and pipe_bytes < 65536:
+                pipe_bytes *= 2
+            fcntl.fcntl(self._proc.stdin.fileno(), _F_SETPIPE_SZ, pipe_bytes)
         except Exception:
             pass  # not Linux / not permitted: only costs a little extra latency
+        # Python's default 5 ms thread switch interval delays the writer under load.
+        if sys.getswitchinterval() > 0.001:
+            sys.setswitchinterval(0.001)
         self._writer = threading.Thread(target=self._write_loop, daemon=True)
         self._writer.start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
@@ -132,8 +144,13 @@ class _PlayerSession:
                 if not self._chunks:
                     self._cond.wait(timeout=0.02)
                 if self._chunks:
-                    chunk = self._chunks.pop(0)
-                    self._buffered -= len(chunk) // self.frame_bytes
+                    parts = [self._chunks.pop(0)]
+                    size = len(parts[0])
+                    while self._chunks and size < self.write_bytes:
+                        parts.append(self._chunks.pop(0))
+                        size += len(parts[-1])
+                    chunk = parts[0] if len(parts) == 1 else b"".join(parts)
+                    self._buffered -= size // self.frame_bytes
             if chunk is None:
                 if self._closed:
                     break
