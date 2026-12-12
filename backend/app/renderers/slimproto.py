@@ -75,6 +75,14 @@ _RATE_RE = re.compile(r"track start sample rate: (\d+)")
 _ALSA_OPEN_RE = re.compile(r"opened device (\S+) using format: (\w+) sample rate: (\d+)")
 _GET_RE = re.compile(r"header: (?:GET|POST) (\S+)")
 _HOST_RE = re.compile(r"^Host:\s*(\S+)", re.IGNORECASE)
+# Pure keepalive traffic: the server polls status every ~10 s ("strm t") and squeezelite
+# answers every second (STMt). The strm/audg opcode headers repeat the detail line after them.
+_KEEPALIVE = {
+    ("sendSTAT", "STAT: STMt"),
+    ("process_strm", "strm command t"),
+    ("process", "strm"),
+    ("process", "audg"),
+}
 _AUDG_RE = re.compile(r"audg gainL: (\d+) gainR: (\d+)")
 _PLAYER_NAME_RE = re.compile(r"set playername: (.*)$")
 _MAC_RE = re.compile(r"mac: ([0-9a-fA-F:]{17})")
@@ -521,9 +529,10 @@ class SlimprotoRenderer(RendererAdapter):
     def _report_format_change(self) -> None:
         if self._rate == self._reported_rate and self._codec == self._reported_codec:
             return
-        logger.info(
-            "[slimproto] stream format changed: %s %s Hz", self._format_label() or "?", self._rate
-        )
+        if self._reported_rate is not None:  # first rate of a stream is already in "track start"
+            logger.info(
+                "[slimproto] stream format changed: %s %s Hz", self._format_label() or "?", self._rate
+            )
         self._reported_rate, self._reported_codec = self._rate, self._codec
         payload: dict = {"event": "metadata", "incoming_format": self._format_label()}
         if self._rate:
@@ -575,9 +584,10 @@ class SlimprotoRenderer(RendererAdapter):
     # ------------------------------------------------------------------
 
     def _should_log_line(self, line: str) -> bool:
-        if self._raw:
-            return True
         match = _LOG_LINE_RE.match(line)
+        if self._raw:
+            # "Log everything" still skips the keepalive heartbeat (~95 % of the volume).
+            return not (match and (match.group(1), match.group(2)) in _KEEPALIVE)
         if not match:
             low = line.lower()
             return any(h in low for h in _ERROR_HINTS)  # keep wrapped error text

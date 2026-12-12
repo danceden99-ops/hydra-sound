@@ -272,10 +272,31 @@ def test_unable_to_connect_logged_once_per_outage(renderer):
     assert renderer._should_log_line(UNABLE)
 
 
-def test_raw_mode_logs_everything(renderer):
+def test_raw_mode_logs_everything_except_keepalive(renderer):
     renderer._raw = True
     assert renderer._should_log_line(STRM_S)
     assert renderer._should_log_line("Content-type: audio/flac")
+    assert renderer._should_log_line(L("sendSTAT", "STAT: STMs", 195))
+    assert renderer._should_log_line(L("sendSTAT", "STAT: STMo", 195))  # underrun stays visible
+    assert not renderer._should_log_line(L("sendSTAT", "STAT: STMt", 195))
+    assert not renderer._should_log_line(L("process_strm", "strm command t", 281))
+    assert not renderer._should_log_line(L("process", "strm", 533))
+    assert not renderer._should_log_line(L("process", "audg", 533))
+    assert renderer._should_log_line(L("process_strm", "strm command s", 281))
+
+
+def test_first_track_start_is_logged_once(renderer, caplog):
+    caplog.set_level(logging.INFO, logger="app.renderers.slimproto")
+    feed(
+        renderer,
+        L("process_strm", "strm command s", 281),
+        L("codec_open", "codec open: 'f'", 278),
+        L("_output_frames", "track start sample rate: 96000 replay_gain: 0", 153),
+    )
+    assert caplog.text.count("track start: FLAC 96000 Hz") == 1
+    assert "stream format changed" not in caplog.text
+    feed(renderer, L("_output_frames", "track start sample rate: 44100 replay_gain: 0", 153))
+    assert "stream format changed" in caplog.text
 
 
 def test_stream_source_logged_without_query_string(renderer, caplog):

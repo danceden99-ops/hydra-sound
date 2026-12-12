@@ -81,6 +81,8 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
 
 ---
 
+**Unsaved-changes warning:** if you edit settings on the Audio, Volume, Services, IR or Network tab and have not pressed that tab's save button, the tab shows an orange dot, switching tabs asks for confirmation, and closing or reloading the page triggers the browser's own "leave site?" prompt. The dot clears once the save succeeds.
+
 ## Volume Safety & Max-Limit Protections
 
 Hydra Sound is designed to **fail closed** so a misconfiguration, reboot, or hotplug event never sends unexpected full-scale audio to your speakers:
@@ -143,7 +145,7 @@ Notes:
 
 ### Reporting a bug
 
-1. On the **System** tab turn on **SD-Safe File Logging**. For a Slimproto problem also tick *Log everything squeezelite prints* on the Slimproto service (it logs every protocol packet; turn it off again afterwards).
+1. On the **System** tab turn on **SD-Safe File Logging**. For a Slimproto problem also tick *Log everything squeezelite prints* on the Slimproto service (it logs squeezelite's full protocol output, minus its once-a-second keepalive lines; turn it off again afterwards).
 2. Reproduce the problem, then **Download** the log (`hydrasound.log`) from the same tab. The header already says what was running.
 3. Open an issue at [github.com/danceden99-ops/hydra-sound/issues](https://github.com/danceden99-ops/hydra-sound/issues) and attach the log, plus which server you use (Lyrion version, Music Assistant, swyh-rs) and what you expected.
 

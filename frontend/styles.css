@@ -229,3 +229,6 @@ textarea.sdp-box {
   border: 1px solid var(--border); border-radius: 8px;
   margin-top: 8px; display: block;
 }
+
+/* Tab with edits that have not been saved yet */
+.tab.unsaved::after { content: " \25CF"; color: #e0a030; }

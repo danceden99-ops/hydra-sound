@@ -14,12 +14,72 @@ async function api(path, method = "GET", body = null) {
   const opts = { method, headers: { "Content-Type": "application/json" } };
   if (body !== null) opts.body = JSON.stringify(body);
   const res = await fetch(path, opts);
+  if (res.ok && method !== "GET") clearDirtyForEndpoint(path);
   return res.json();
 }
+
+// Unsaved-changes tracking. A tab is "dirty" once the user edits one of its settings and
+// is clean again after the matching save request succeeds. Only real user edits count
+// (isTrusted), so values filled in by the app itself never trigger the warning.
+const SETTINGS_TABS = {
+  audio: { endpoint: "/api/config/audio", ignore: ["test-tone-select", "test-tone-override", "test-tone-file"] },
+  volume: { endpoint: "/api/config/volume", ignore: [] },
+  services: { endpoint: "/api/config/renderers", ignore: [] },
+  ir: { endpoint: "/api/config/ir", ignore: [] },
+  network: {
+    endpoint: "/api/config/network",
+    ignore: ["wifi-scan-list", "wifi-country", "wifi-ssid", "wifi-pass"],
+  },
+};
+const TAB_LABELS = {
+  audio: "Audio & DSP", volume: "Volume Settings", services: "Services & Updates",
+  ir: "IR Remote", network: "Network",
+};
+const dirtyTabs = new Set();
+
+function setTabDirty(name, dirty) {
+  if (dirty) dirtyTabs.add(name); else dirtyTabs.delete(name);
+  const btn = document.querySelector(`.tab[data-tab="${name}"]`);
+  if (btn) btn.classList.toggle("unsaved", dirty);
+}
+
+function clearDirtyForEndpoint(path) {
+  for (const [name, cfg] of Object.entries(SETTINGS_TABS)) {
+    if (path === cfg.endpoint) setTabDirty(name, false);
+  }
+}
+
+function onUserEdit(ev) {
+  if (!ev.isTrusted) return;
+  const el = ev.target;
+  if (!el || !el.closest || el.type === "file") return;
+  const panel = el.closest(".tab-panel");
+  const name = panel ? panel.id.replace(/^tab-/, "") : "";
+  const cfg = SETTINGS_TABS[name];
+  if (!cfg || cfg.ignore.includes(el.id)) return;
+  if (el.matches("input, select, textarea")) setTabDirty(name, true);
+}
+document.addEventListener("input", onUserEdit, true);
+document.addEventListener("change", onUserEdit, true);
+
+window.addEventListener("beforeunload", (ev) => {
+  if (dirtyTabs.size === 0) return;
+  ev.preventDefault();
+  ev.returnValue = "";  // the browser shows its own "Leave site?" prompt
+});
 
 // Tabs
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
+    const current = document.querySelector(".tab.active");
+    const from = current ? current.dataset.tab : "";
+    if (from && from !== btn.dataset.tab && dirtyTabs.has(from)) {
+      const ok = window.confirm(
+        `You have unsaved changes on "${TAB_LABELS[from] || from}". Switch tabs without saving?\n\n` +
+        "Your edits stay in the form until you reload the page, but they are not applied yet."
+      );
+      if (!ok) return;
+    }
     document.querySelectorAll(".tab, .tab-panel").forEach((el) => el.classList.remove("active"));
     btn.classList.add("active");
     $(`tab-${btn.dataset.tab}`).classList.add("active");
