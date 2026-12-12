@@ -1198,9 +1198,22 @@ def _slugify_preset_id(name: str) -> str:
 async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> None:
     state.config_store.save(cfg)
     now_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
-    if was_dsp != now_dsp or (now_dsp and has_alsa_cdsp()):
+    swapped_live = False
+    if was_dsp == now_dsp and now_dsp and has_alsa_cdsp() and cfg.volume.mode == "software":
+        # Fade out, swap only the EQ/FIR filters inside the running CamillaDSP, fade back
+        # in: the stream (e.g. a Qobuz cast) keeps playing. Any failure falls back to the
+        # full restart below, which also restores the volume.
+        try:
+            swapped_live = await state.pipeline.camilla.swap_dsp_config_live(
+                cfg.audio, cfg.volume, cfg.eq
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Live EQ swap failed (%s); restarting the renderers instead.", exc
+            )
+    if not swapped_live and (was_dsp != now_dsp or (now_dsp and has_alsa_cdsp())):
         state.orchestrator.start_enabled_renderers(cfg)
-    elif now_dsp:
+    elif not swapped_live and now_dsp:
         state.orchestrator.pipeline.apply(
             cfg.audio,
             cfg.volume,

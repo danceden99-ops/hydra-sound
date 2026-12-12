@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import websockets
@@ -388,6 +389,20 @@ def build_camilladsp_config(
     }
 
 
+class HotSwapError(RuntimeError):
+    """A live CamillaDSP config swap could not be completed."""
+
+
+async def _ws_call(ws, command):
+    """Send one CamillaDSP websocket command; return its value or raise on an error reply."""
+    await ws.send(json.dumps(command))
+    reply = json.loads(await asyncio.wait_for(ws.recv(), timeout=3.0))
+    name, body = next(iter(reply.items()))
+    if not isinstance(body, dict) or body.get("result") != "Ok":
+        raise HotSwapError(f"{name} failed: {body}")
+    return body.get("value")
+
+
 class CamillaDSPManager:
     """Manages the CamillaDSP daemon and real-time 32-bit+ volume updates."""
 
@@ -480,6 +495,76 @@ class CamillaDSPManager:
                 asound_conf_path.write_text(asound_body, encoding="utf-8")
         except Exception as exc:
             logger.warning("Failed to update %s for alsa_cdsp: %s", asound_conf_path, exc)
+
+    async def swap_dsp_config_live(
+        self,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        eq_cfg: RoomEQConfig | None = None,
+        *,
+        fade_s: float = 0.2,
+        settle_timeout_s: float = 3.0,
+    ) -> bool:
+        """Change the EQ/FIR processing of a *playing* stream without dropping it.
+
+        Order: write the template for future streams; fade the master volume to mute
+        (the Volume filter ramps over ``ramp_time``); replace only ``filters`` and
+        ``pipeline`` of the running config (devices, rate and format are kept, so the
+        DAC and the player are not touched); wait until CamillaDSP runs again. The caller
+        then restores the volume (un-mute, ramped) from the Hydra settings.
+
+        Returns True when applied live, False when no stream is playing (nothing to
+        swap; the next stream picks up the new template). Raises HotSwapError if the
+        swap could not be completed; the caller must then fall back to a full restart,
+        which also restores the volume, so the output is never left muted.
+        """
+        if volume_cfg.mode != "software":
+            raise HotSwapError("master volume is not in CamillaDSP, so there is no safe fade")
+        self.configure_alsa_cdsp(audio_cfg, volume_cfg, eq_cfg=eq_cfg)
+        new = build_camilladsp_config(audio_cfg, volume_cfg, use_alsa_cdsp=True, eq_cfg=eq_cfg)
+        uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
+        t0 = time.monotonic()
+        try:
+            ws = await websockets.connect(uri, open_timeout=0.5)
+        except Exception:
+            return False  # no CamillaDSP process: nothing is playing
+        try:
+            async with ws:
+                state = await _ws_call(ws, "GetState")
+                if state not in ("Running", "Paused", "Starting"):
+                    return False
+                # Mute AND drop the fader to -80 dB so that even if a config rebuild reset
+                # the mute flag, the output could not jump to a loud level.
+                await _ws_call(ws, {"SetFaderMute": [1, True]})
+                await _ws_call(ws, {"SetFaderVolume": [1, -80.0]})
+                await asyncio.sleep(fade_s)
+                active = json.loads(await _ws_call(ws, "GetConfigJson"))
+                active["filters"] = new["filters"]
+                active["pipeline"] = new["pipeline"]
+                await _ws_call(ws, {"SetConfigJson": json.dumps(active)})
+                await _ws_call(ws, {"SetFaderMute": [1, True]})  # stay muted across the rebuild
+                await _ws_call(ws, {"SetFaderVolume": [1, -80.0]})
+                deadline = time.monotonic() + settle_timeout_s
+                seen = []
+                while True:
+                    state = await _ws_call(ws, "GetState")
+                    if not seen or seen[-1] != state:
+                        seen.append(state)
+                    if state in ("Running", "Paused"):
+                        break
+                    if time.monotonic() > deadline:
+                        raise HotSwapError(f"CamillaDSP did not resume (state {state})")
+                    await asyncio.sleep(0.05)
+        except HotSwapError:
+            raise
+        except Exception as exc:
+            raise HotSwapError(f"{type(exc).__name__}: {exc}") from exc
+        logger.info(
+            "Live EQ swap done in %.0f ms (CamillaDSP states: %s)",
+            (time.monotonic() - t0) * 1000.0,
+            " -> ".join(seen),
+        )
+        return True
 
     def write_config(
         self,
