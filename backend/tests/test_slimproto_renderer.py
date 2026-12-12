@@ -282,6 +282,7 @@ def test_raw_mode_logs_everything_except_keepalive(renderer):
     assert not renderer._should_log_line(L("process_strm", "strm command t", 281))
     assert not renderer._should_log_line(L("process", "strm", 533))
     assert not renderer._should_log_line(L("process", "audg", 533))
+    assert not renderer._should_log_line(L("discover_server", "sending discovery", 800))
     assert renderer._should_log_line(L("process_strm", "strm command s", 281))
 
 

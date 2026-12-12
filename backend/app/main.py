@@ -18,6 +18,7 @@ from app.audio.camilladsp import (
     CamillaDSPManager,
     get_effective_max_volume,
     get_hard_max_volume,
+    reap_orphan_camilladsp,
 )
 from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
 from app.audio.pipeline import AudioPipelineManager
@@ -64,6 +65,10 @@ async def lifespan(app: FastAPI):
         ver_info.get("git_commit", "unknown"),
     )
 
+    try:
+        reap_orphan_camilladsp()  # a leftover from a crashed run would keep the DAC busy
+    except Exception:
+        logger.debug("orphan CamillaDSP check failed", exc_info=True)
     camilla = CamillaDSPManager()
     pipeline = AudioPipelineManager(camilla)
     orchestrator = StreamOrchestrator(pipeline)

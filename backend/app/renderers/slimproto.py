@@ -82,6 +82,7 @@ _KEEPALIVE = {
     ("process_strm", "strm command t"),
     ("process", "strm"),
     ("process", "audg"),
+    ("discover_server", "sending discovery"),  # repeats every 5 s while no server is found
 }
 _AUDG_RE = re.compile(r"audg gainL: (\d+) gainR: (\d+)")
 _PLAYER_NAME_RE = re.compile(r"set playername: (.*)$")

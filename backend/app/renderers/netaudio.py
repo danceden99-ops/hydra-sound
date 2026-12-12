@@ -26,6 +26,7 @@ import time
 import urllib.request
 
 from app.audio.alsa import format_named_alsa_device, plug_wrap_device
+from app.audio.camilladsp import reap_orphan_camilladsp
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter
 from app.system.diagnostics import XRUNS, is_xrun_line
@@ -37,6 +38,7 @@ LOCK_URL = "http://127.0.0.1:8000/api/internal/stream-lock"
 
 IDLE_TIMEOUT_S = 3.0  # no valid packets for this long -> stream ended
 RETRY_INTERVAL_S = 1.0  # how often a blocked stream re-checks the stream lock
+REAP_INTERVAL_S = 30.0  # at most one orphan-CamillaDSP scan per this many seconds
 FAIL_COOLDOWN_S = 5.0  # pause after the player fails to start
 MAX_LOSS_FILL_PACKETS = 64  # lost packets replaced by silence (keeps timing)
 SAME_COUNTER_LIMIT = 3  # identical counters in a row => sender does not count frames
@@ -343,6 +345,7 @@ class NetworkAudioRenderer(RendererAdapter):
         self._blocked = False  # a stream is arriving but the lock is held elsewhere
         self._next_try = 0.0
         self._fail_until = 0.0
+        self._next_reap = 0.0
         self._last_rx = 0.0
         self._idle_detail = "Listening"
         self._last_health_log = 0.0
@@ -369,6 +372,16 @@ class NetworkAudioRenderer(RendererAdapter):
         finally:
             self._end_stream(report=True, detail=None)
 
+    def _reap_stale_dsp(self, now: float) -> None:
+        """After a player failure, remove an orphaned CamillaDSP that may be blocking the DAC."""
+        if now < self._next_reap:
+            return
+        self._next_reap = now + REAP_INTERVAL_S
+        try:
+            reap_orphan_camilladsp()
+        except Exception:
+            logger.debug("[%s] orphan CamillaDSP check failed", self.SOURCE, exc_info=True)
+
     def _accept_packet(
         self,
         pkt,
@@ -385,6 +398,7 @@ class NetworkAudioRenderer(RendererAdapter):
         if self._session is not None and not self._session.alive():
             logger.warning("[%s] player stopped unexpectedly; restarting it", self.SOURCE)
             self._close_session()
+            self._reap_stale_dsp(now)
             self._fail_until = now + FAIL_COOLDOWN_S
             return False
 
