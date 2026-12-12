@@ -159,7 +159,7 @@ To limit log volume, a full snapshot is written at most every 30 seconds unless 
 
 ## Open-Source Audio Quality & Protocol Limitations
 
-Because Hydra Sound relies on open-source protocol implementations, please note these prerequisites and limitations:
+Most services rely on open-source protocol implementations, so please note these prerequisites and limitations. **VBAN** and **AES67** are the exception: they are implemented natively inside Hydra Sound from the published specifications and need no third-party library or module to install or update.
 
 | Service | Module | Prerequisites | Audio Quality & Limitations |
 | :--- | :--- | :--- | :--- |
@@ -168,6 +168,8 @@ Because Hydra Sound relies on open-source protocol implementations, please note 
 | **Apple AirPlay** | `shairport-sync` | Apple / AirPlay sender | Configured for **AirPlay 1** for **lossless 16-bit / 44.1 kHz ALAC** (AirPlay 2 often transcodes to 256 kbps AAC). |
 | **DLNA / UPnP** | `gmrender-resurrect` | UPnP control point | Open standard; **bit-perfect PCM/FLAC** up to DAC hardware limits. |
 | **Google Cast** | `shanocast` | Chrome / Cast sender | **Disabled by default.** Google Cast requires Google-signed hardware DRM certificates; native mobile apps frequently reject unofficial receivers. Best-effort for desktop Chrome tab casting only. |
+| **VBAN** | native (built in, VB-Audio VBAN spec) | A VBAN emitter such as Voicemeeter | **Uncompressed PCM only:** 8/16/24/32-bit integer and 32/64-bit float. **Sample rates 6 kHz – 705.6 kHz** (the 21 rates defined by VBAN: 6, 8, 11.025, 12, 16, 22.05, 24, 32, 44.1, 48, 64, 88.2, 96, 128, 176.4, 192, 256, 352.8, 384, 512 and 705.6 kHz), up to 256 channels per packet with channels 1–2 played. 24-bit and 16-bit integer streams are passed through unchanged; float is converted to 32-bit integer, so there is no resolution beyond 32 bit. The 12/10-bit packed formats, the VBCA/VBCV codecs and the text/serial sub-protocols are not supported. A packet carries at most 256 frames (about 1436 bytes) and the protocol has no authentication or clock sync. What reaches the DAC is still limited by the DAC and your resampling/EQ settings. |
+| **AES67** | native (built in, AES67-2018 / RTP RFC 3550 / SDP RFC 4566 / SAP RFC 2974) | An AES67 sender (Dante in AES67 mode, RAVENNA, Livewire+ …) on the same network | **L16 and L24 PCM over IPv4 RTP/AVP, 44.1 / 48 / 88.2 / 96 / 176.4 / 192 kHz**, 1–64 channels (one stereo pair is played; choose the first channel). 16- and 24-bit are passed through unchanged. L32, AM824, IPv6 and encrypted (SRTP) streams are rejected, and there is no PTP clock lock: a jitter buffer (10–1000 ms) absorbs timing and clock drift, so it is not sample-synchronous with other AES67 devices. Multicast is unreliable over Wi-Fi, so use Ethernet. |
 
 ---
 
