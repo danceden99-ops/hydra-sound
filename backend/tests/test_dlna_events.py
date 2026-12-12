@@ -154,3 +154,15 @@ async def test_dlna_events_drive_the_orchestrator_display() -> None:
     await orch.handle_renderer_event("dlna", "stop", cfg)
     assert orch.stream.active_source is None
     assert orch.stream.state == "idle"
+
+
+def test_upnp_event_xml_dump_is_not_logged(dlna) -> None:
+    renderer, _ = dlna
+    for line in (
+        '<Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/">',
+        '<InstanceID val="0">',
+        '<TransportState val="STOPPED"></TransportState>',
+        "</Event>",
+    ):
+        assert renderer._should_log_line(line) is False
+    assert renderer._should_log_line("ERROR [x | upnp] something <b>broke</b>") is True

@@ -7,8 +7,8 @@ A tiny Windows tool for testing Hydra Sound's **AES67 receiver**. It is not a vi
 
 1. Download `HydraAES67Sender.exe` (GitHub Releases, or the *Build Windows AES67 Test Sender* workflow artifact).
    Windows SmartScreen may warn because the file is unsigned: *More info > Run anyway*.
-2. Pick **Built-in sender** (nothing to install) or **FFmpeg** (uses your ffmpeg; it asks for the folder
-   containing `ffmpeg.exe` if it can't find it), choose the audio, and click **Start sending**.
+2. Pick **Built-in sender** (nothing to install) or **FFmpeg** (uses your ffmpeg; it checks PATH and the usual install folders, then offers to
+   **search the PC** for it, or you can pick the folder containing `ffmpeg.exe` yourself), choose the audio, and click **Start sending**.
 3. In Hydra: Hydra's AES67 settings, enable it, then either
    * pick the stream from the **SAP** dropdown (keep *Announce with SAP* ticked), or
    * click **Copy SDP** here and paste it into Hydra's SDP box.

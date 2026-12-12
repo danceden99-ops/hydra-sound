@@ -415,6 +415,50 @@ def find_ffmpeg(saved: str = "") -> str:
     return ""
 
 
+_SKIP_DIRS = {"windows", "$recycle.bin", "system volume information", "node_modules", ".git", "appdata"}
+
+
+def _search_roots() -> list[tuple[str, int]]:
+    """(folder, max depth) pairs to search, most likely places first."""
+    roots: list[tuple[str, int]] = []
+    home = os.path.expanduser("~")
+    if os.name == "nt":
+        env = os.environ
+        for key, depth in (("USERPROFILE", 5), ("ProgramFiles", 4), ("ProgramFiles(x86)", 4), ("ProgramData", 4)):
+            if env.get(key):
+                roots.append((env[key], depth))
+        for letter in "CDEFGHIJ":  # every other fixed/removable drive, shallow
+            roots.append((f"{letter}:\\", 4))
+        local = env.get("LOCALAPPDATA")
+        if local:  # WinGet / scoop installs (AppData is skipped in the user-profile walk)
+            roots.append((os.path.join(local, "Microsoft", "WinGet"), 6))
+    else:
+        roots += [(home, 5), ("/usr/local", 4), ("/opt", 4), ("/usr/bin", 1)]
+    return roots
+
+
+def search_for_ffmpeg(roots=None, cancel: threading.Event | None = None, time_limit_s: float = 90.0) -> str:
+    """Walk likely folders (depth-limited, time-limited) for ffmpeg; '' if not found."""
+    exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    deadline = time.monotonic() + time_limit_s
+    seen: set[str] = set()
+    for root, max_depth in roots if roots is not None else _search_roots():
+        if not os.path.isdir(root) or root in seen:
+            continue
+        seen.add(root)
+        base_depth = root.rstrip("\\/").count(os.sep)
+        for dirpath, dirnames, filenames in os.walk(root):
+            if (cancel and cancel.is_set()) or time.monotonic() > deadline:
+                return ""
+            if dirpath.rstrip("\\/").count(os.sep) - base_depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = [d for d in dirnames if d.lower() not in _SKIP_DIRS]
+            if exe in filenames:
+                return os.path.join(dirpath, exe)
+    return ""
+
+
 def ffmpeg_in_dir(folder: str) -> str:
     exe = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
     for cand in (os.path.join(folder, exe), os.path.join(folder, "bin", exe)):
@@ -594,6 +638,7 @@ def run_gui() -> None:
         ff_label.config(text=("FFmpeg: " + state["ffmpeg"]) if state["ffmpeg"] else "FFmpeg: not located yet")
 
     def choose_ffmpeg() -> bool:
+        """Manual route: the user picks the folder that contains ffmpeg.exe."""
         messagebox.showinfo(
             APP_NAME,
             "Choose the folder that contains ffmpeg.exe (often the 'bin' folder of your FFmpeg download).",
@@ -609,7 +654,38 @@ def run_gui() -> None:
         ffmpeg_label()
         return True
 
-    ttk.Button(ffrow, text="Change…", command=choose_ffmpeg).pack(side="left", padx=6)
+    cancel_search = threading.Event()
+
+    def search_ffmpeg(then=None) -> None:
+        """Search the PC in the background; then=callback runs (on the GUI thread) when found."""
+        cancel_search.clear()
+        status.config(text="Searching for ffmpeg… (this can take a minute)")
+        log("Searching for ffmpeg in Program Files, your user folder and other drives…")
+
+        def work():
+            found = search_for_ffmpeg(cancel=cancel_search)
+            root.after(0, lambda: done(found))
+
+        def done(found: str):
+            if found:
+                state["ffmpeg"] = found
+                ffmpeg_label()
+                log("Found ffmpeg: " + found)
+                status.config(text="ffmpeg found")
+                if then:
+                    then()
+            else:
+                status.config(text="ffmpeg not found")
+                pick = not cancel_search.is_set() and messagebox.askyesno(
+                    APP_NAME, "ffmpeg was not found. Do you want to pick its folder yourself?"
+                )
+                if pick and choose_ffmpeg() and then:
+                    then()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    ttk.Button(ffrow, text="Search PC…", command=search_ffmpeg).pack(side="left", padx=6)
+    ttk.Button(ffrow, text="Browse…", command=choose_ffmpeg).pack(side="left")
     ffrow.grid(row=8, column=0, columnspan=4, sticky="w", **pad)
 
     btns = ttk.Frame(frm)
@@ -745,9 +821,20 @@ def run_gui() -> None:
             log(f"Built-in sender -> {p['dest']}:{p['port']} {p['bits']}-bit {p['rate']} Hz {p['channels']} ch")
         else:
             if not state["ffmpeg"] or not os.path.isfile(state["ffmpeg"]):
-                state["ffmpeg"] = find_ffmpeg(state["ffmpeg"])
+                state["ffmpeg"] = find_ffmpeg(state["ffmpeg"])  # PATH + the usual install folders
                 ffmpeg_label()
-            if not state["ffmpeg"] and not choose_ffmpeg():
+            if not state["ffmpeg"]:
+                answer = messagebox.askyesnocancel(
+                    APP_NAME,
+                    "ffmpeg was not found in the usual places.\n\n"
+                    "Yes = search this PC for it\nNo = pick the folder yourself\nCancel = stop",
+                )
+                if answer is None:
+                    return
+                if answer:
+                    search_ffmpeg(then=start)
+                elif choose_ffmpeg():
+                    start()
                 return
             if src_name == "WAV file" and not v["wav"].get():
                 messagebox.showerror(APP_NAME, "Choose a WAV file first.")

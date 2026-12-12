@@ -579,9 +579,11 @@ async def update_renderers_config(payload: RenderersConfig, request: Request) ->
     payload.airplay.device_name = name
     payload.dlna.device_name = name
     payload.googlecast.device_name = name
+    previous_renderers = cfg.renderers.model_copy(deep=True)
     cfg.renderers = payload
     state.config_store.save(cfg)
-    state.orchestrator.start_enabled_renderers(cfg)
+    # Only restart the renderers whose own settings changed (others keep playing).
+    state.orchestrator.start_enabled_renderers(cfg, previous_renderers=previous_renderers)
     await state.volume_controller.apply(cfg.audio, cfg.volume, notify_client=False)
     return {"ok": True}
 

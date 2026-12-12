@@ -37,6 +37,8 @@ EVENT_URL = "http://127.0.0.1:8000/api/internal/event"
 # TransportState is one of STOPPED, PLAYING, TRANSITIONING, PAUSED_PLAYBACK.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _INFO_LINE_RE = re.compile(r"^INFO\s+\[")
+# gmediarender also dumps its UPnP LastChange event as XML, one tag per line.
+_XML_LINE_RE = re.compile(r"^</?[A-Za-z][^>]*>.*$")
 _TRANSPORT_STATE_RE = re.compile(r"\|\s*transport\]\s*TransportState:\s*([A-Z_]+)")
 _TRACK_META_RE = re.compile(r"\|\s*transport\]\s*CurrentTrackMetaData:\s*(.*)")
 _SET_URI_RE = re.compile(r"\|\s*gstreamer\]\s*Set uri to '([^']*)'")
@@ -160,7 +162,8 @@ class DLNARenderer(RendererAdapter):
     def _should_log_line(self, line: str) -> bool:
         # --logfile=stdout makes gmediarender print every UPnP variable change at
         # INFO level; keep those out of the Hydra log. Errors and banners still show.
-        return not _INFO_LINE_RE.match(_ANSI_RE.sub("", line))
+        clean = _ANSI_RE.sub("", line).strip()
+        return not (_INFO_LINE_RE.match(clean) or _XML_LINE_RE.match(clean))
 
     def _update_connection_state(self, line: str) -> None:
         clean = _ANSI_RE.sub("", line)

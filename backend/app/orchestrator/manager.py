@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from app.audio.alsa import probe_active_hw_params
 from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
 from app.audio.pipeline import AudioPipelineManager
-from app.config import HydraConfig
+from app.config import HydraConfig, RenderersConfig
 from app.renderers.aes67 import AES67Renderer
 from app.renderers.airplay import AirPlayRenderer
 from app.renderers.base import RendererAdapter
@@ -72,7 +72,16 @@ class StreamOrchestrator:
         """Register async callback to re-apply volume after CamillaDSP rate-change restart."""
         self._on_pipeline_restarted = cb
 
-    def start_enabled_renderers(self, cfg: HydraConfig) -> None:
+    def start_enabled_renderers(
+        self, cfg: HydraConfig, previous_renderers: RenderersConfig | None = None
+    ) -> None:
+        """(Re)start the enabled renderers and stop the others.
+
+        Pass ``previous_renderers`` (the renderer settings before this change, with audio
+        settings unchanged) to leave running renderers whose own settings did not change
+        alone, so saving one renderer's options does not interrupt the others' playback.
+        """
+        old_device = self._current_alsa_device
         self._current_alsa_device = self.pipeline.apply(
             cfg.audio, cfg.volume, eq_cfg=cfg.eq
         )
@@ -89,11 +98,26 @@ class StreamOrchestrator:
             self._active_capture_rate = 44100
         for rid, renderer in self.renderers.items():
             if renderer.is_enabled(cfg):
+                if (
+                    previous_renderers is not None
+                    and old_device == self._current_alsa_device
+                    and renderer.is_running()
+                    and self._renderer_section(previous_renderers, rid)
+                    == self._renderer_section(cfg.renderers, rid)
+                ):
+                    renderer._last_cfg = cfg  # keep its restart-on-crash config current
+                    continue
                 renderer.start(cfg, self._current_alsa_device)
             else:
                 renderer.stop()
                 if self.stream.active_source == rid:
                     self._release_lock()
+
+    @staticmethod
+    def _renderer_section(renderers: RenderersConfig, rid: str) -> dict | None:
+        """The settings that decide how renderer ``rid`` runs (None if it has none)."""
+        section = getattr(renderers, rid, None)
+        return section.model_dump() if section is not None else None
 
     def stop_all(self) -> None:
         self._cancel_pause_timer()

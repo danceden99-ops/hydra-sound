@@ -228,3 +228,27 @@ def test_ffmpeg_sender_produces_stream_hydra_accepts(tmp_path, source, bits):
     assert len(pkts) > 100
     assert {p.payload_type for p in pkts} == {stream.payload_type}
     assert convert_payload(stream, pkts[10].payload) is not None
+
+
+def test_search_for_ffmpeg_finds_it_within_depth_and_skips_junk(tmp_path):
+    exe = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    deep = tmp_path / "a" / "b" / "c" / "d" / "e"
+    deep.mkdir(parents=True)
+    (deep / exe).write_text("x")
+    skipped = tmp_path / "node_modules"
+    skipped.mkdir()
+    (skipped / exe).write_text("x")
+    near = tmp_path / "tools" / "ffmpeg-7" / "bin"
+    near.mkdir(parents=True)
+    (near / exe).write_text("x")
+    assert sender.search_for_ffmpeg([(str(tmp_path), 5)]) == str(near / exe)
+    assert sender.search_for_ffmpeg([(str(tmp_path / "a"), 2)]) == ""  # too deep
+    assert sender.search_for_ffmpeg([(str(tmp_path / "missing"), 3)]) == ""
+    assert sender.search_for_ffmpeg([(str(skipped), 1)]) == str(skipped / exe)  # explicit root is searched
+
+
+def test_search_for_ffmpeg_can_be_cancelled(tmp_path):
+    (tmp_path / "x").mkdir()
+    cancel = sender.threading.Event()
+    cancel.set()
+    assert sender.search_for_ffmpeg([(str(tmp_path), 3)], cancel=cancel) == ""
