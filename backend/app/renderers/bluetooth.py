@@ -188,6 +188,13 @@ class BluetoothRenderer(RendererAdapter):
                     )
                     if not self._streaming:
                         self._streaming = True
+                        logger.info(
+                            "[bluetooth] state: playing (peer=%s, codec=%s, rate=%d Hz, %d-bit)",
+                            self.connected_device_name or mac or "unknown",
+                            codec,
+                            rate,
+                            bits,
+                        )
                         _post_bt_event(
                             {
                                 "event": "play",
@@ -199,6 +206,13 @@ class BluetoothRenderer(RendererAdapter):
                             }
                         )
                     elif changed:
+                        logger.info(
+                            "[bluetooth] stream changed: peer=%s, codec=%s, rate=%d Hz, %d-bit",
+                            self.connected_device_name or mac or "unknown",
+                            codec,
+                            rate,
+                            bits,
+                        )
                         _post_bt_event(
                             {
                                 "event": "metadata",
@@ -211,6 +225,7 @@ class BluetoothRenderer(RendererAdapter):
                         )
                 elif self._streaming:
                     self._streaming = False
+                    logger.info("[bluetooth] state: stopped")
                     self.active_codec = ""
                     self.sample_rate = None
                     self.bit_depth = None

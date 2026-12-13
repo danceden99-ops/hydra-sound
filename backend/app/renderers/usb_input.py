@@ -147,6 +147,13 @@ class USBInputRenderer(RendererAdapter):
         self.active_capture_format = fmt
         self.connection_status = "connected"
         self.connection_detail = f"Routing {label} ({rate} Hz)"
+        logger.info(
+            "[usb_input] state: routing (%s, device=%s, %d Hz, %s)",
+            label,
+            cap_dev,
+            rate,
+            fmt,
+        )
         if orchestrator._on_pipeline_restarted:
             await orchestrator._on_pipeline_restarted(cfg)
         orchestrator.refresh_outgoing_format(cfg)
@@ -163,6 +170,8 @@ class USBInputRenderer(RendererAdapter):
         """Stop the capture bridge and release the orchestrator stream lock."""
         was_active = self.active_routing
         self.active_routing = False
+        if was_active:
+            logger.info("[usb_input] state: stopped (device=%s)", self.active_capture_device)
         orchestrator.pipeline.stop_usb_bridge(
             cfg.audio,
             cfg.volume,
