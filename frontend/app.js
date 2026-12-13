@@ -2282,6 +2282,10 @@ function updateInputBlocks(bt, usbIn) {
         txt.textContent = `Connected: ${peer}${rate}`;
       } else if (bt.pairing_active) {
         txt.textContent = "Discoverable for pairing…";
+      } else if (bt.connected_device_name || bt.connected_device_mac) {
+        const peer = bt.connected_device_name || bt.connected_device_mac;
+        const codec = bt.active_codec ? ` (${bt.active_codec})` : "";
+        txt.textContent = `Connected (idle): ${peer}${codec}`;
       } else {
         txt.textContent = bt.installed === false ? "bluealsa-aplay not installed (run update_bluealsa.sh)" : "";
       }

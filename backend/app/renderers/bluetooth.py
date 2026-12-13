@@ -22,10 +22,12 @@ logger = logging.getLogger(__name__)
 
 EVENT_URL = "http://127.0.0.1:8000/api/internal/event"
 
-_CODEC_LINE_RE = re.compile(r"Codec:\s*([^\s,;]+)", re.IGNORECASE)
+_CODEC_LINE_RE = re.compile(r"(?:Selected\s+)?Codec:\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 _RATE_LINE_RE = re.compile(r"Sampling:\s*(\d+)\s*Hz", re.IGNORECASE)
 _FORMAT_LINE_RE = re.compile(r"Format:\s*([A-Za-z0-9_]+)", re.IGNORECASE)
+_RUNNING_LINE_RE = re.compile(r"Running:\s*(true|false)", re.IGNORECASE)
 _MAC_RE = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
+_DEV_MAC_RE = re.compile(r"dev_([0-9A-Fa-f]{2}(?:_[0-9A-Fa-f]{2}){5})")
 _V4_TAG_RE = re.compile(r"^v?(4(?:\.\d+)*)$")
 
 
@@ -55,18 +57,27 @@ def parse_bluealsa_pcm_list(output: str) -> dict | None:
         if "a2dp" not in block.lower() and "sink" not in block.lower():
             continue
         mac_m = _MAC_RE.search(block)
+        dev_mac_m = _DEV_MAC_RE.search(block) if not mac_m else None
+        mac = (
+            mac_m.group(1).upper()
+            if mac_m
+            else (dev_mac_m.group(1).replace("_", ":").upper() if dev_mac_m else "")
+        )
         codec_m = _CODEC_LINE_RE.search(block)
         rate_m = _RATE_LINE_RE.search(block)
         fmt_m = _FORMAT_LINE_RE.search(block)
+        running_m = _RUNNING_LINE_RE.search(block)
         codec = codec_m.group(1) if codec_m else "SBC"
         rate = int(rate_m.group(1)) if rate_m else 44100
         fmt = (fmt_m.group(1) if fmt_m else "").upper()
         bit_depth = 24 if ("24" in fmt or "aptx-hd" in codec.lower() or "aptx_hd" in codec.lower()) else 16
+        running = running_m.group(1).lower() != "false" if running_m else True
         return {
-            "mac": mac_m.group(1).upper() if mac_m else "",
+            "mac": mac,
             "codec": codec,
             "rate": rate,
             "bit_depth": bit_depth,
+            "running": running,
         }
     return None
 
@@ -148,7 +159,9 @@ class BluetoothRenderer(RendererAdapter):
         return [
             "bluealsa-aplay",
             f"--pcm={target}",
-            "--pcm-buffer-time=100000",
+            "--pcm-buffer-time=200000",
+            "--pcm-period-time=25000",
+            "--volume=software",
             "-v",
         ]
 
@@ -199,68 +212,88 @@ class BluetoothRenderer(RendererAdapter):
                     codec = info["codec"]
                     rate = info["rate"]
                     bits = info["bit_depth"]
-                    changed = (
-                        not self._streaming
-                        or codec != self.active_codec
-                        or rate != self.sample_rate
-                        or mac != self.connected_device_mac
-                    )
-                    self.active_codec = codec
-                    self.sample_rate = rate
-                    self.bit_depth = bits
+                    is_running = info.get("running", True)
+                    if self.pairing_active:
+                        self.pairing_active = False
                     if mac and mac != self.connected_device_mac:
                         self.connected_device_mac = mac
                         self.connected_device_name = self._resolve_peer_name(mac)
-                    self.connection_status = "connected"
-                    self.connection_detail = (
-                        f"Streaming {codec} ({self.connected_device_name or mac or 'Bluetooth'})"
-                    )
-                    if not self._streaming:
-                        self._streaming = True
-                        logger.info(
-                            "[bluetooth] state: playing (peer=%s, codec=%s, rate=%d Hz, %d-bit)",
-                            self.connected_device_name or mac or "unknown",
-                            codec,
-                            rate,
-                            bits,
+                    if is_running:
+                        changed = (
+                            not self._streaming
+                            or codec != self.active_codec
+                            or rate != self.sample_rate
+                            or mac != self.connected_device_mac
                         )
-                        _post_bt_event(
-                            {
-                                "event": "play",
-                                "title": f"Bluetooth Audio ({codec})",
-                                "artist": self.connected_device_name or mac or "Bluetooth Device",
-                                "incoming_format": f"Bluetooth {codec}",
-                                "incoming_rate": rate,
-                                "incoming_bit_depth": bits,
-                            }
+                        self.active_codec = codec
+                        self.sample_rate = rate
+                        self.bit_depth = bits
+                        self.connection_status = "connected"
+                        self.connection_detail = (
+                            f"Streaming {codec} ({self.connected_device_name or mac or 'Bluetooth'})"
                         )
-                    elif changed:
-                        logger.info(
-                            "[bluetooth] stream changed: peer=%s, codec=%s, rate=%d Hz, %d-bit",
-                            self.connected_device_name or mac or "unknown",
-                            codec,
-                            rate,
-                            bits,
+                        if not self._streaming:
+                            self._streaming = True
+                            logger.info(
+                                "[bluetooth] state: playing (peer=%s, codec=%s, rate=%d Hz, %d-bit)",
+                                self.connected_device_name or mac or "unknown",
+                                codec,
+                                rate,
+                                bits,
+                            )
+                            _post_bt_event(
+                                {
+                                    "event": "play",
+                                    "title": f"Bluetooth Audio ({codec})",
+                                    "artist": self.connected_device_name or mac or "Bluetooth Device",
+                                    "incoming_format": f"Bluetooth {codec}",
+                                    "incoming_rate": rate,
+                                    "incoming_bit_depth": bits,
+                                }
+                            )
+                        elif changed:
+                            logger.info(
+                                "[bluetooth] stream changed: peer=%s, codec=%s, rate=%d Hz, %d-bit",
+                                self.connected_device_name or mac or "unknown",
+                                codec,
+                                rate,
+                                bits,
+                            )
+                            _post_bt_event(
+                                {
+                                    "event": "metadata",
+                                    "title": f"Bluetooth Audio ({codec})",
+                                    "artist": self.connected_device_name or mac or "Bluetooth Device",
+                                    "incoming_format": f"Bluetooth {codec}",
+                                    "incoming_rate": rate,
+                                    "incoming_bit_depth": bits,
+                                }
+                            )
+                    else:
+                        self.active_codec = codec
+                        self.sample_rate = rate
+                        self.bit_depth = bits
+                        if self._streaming:
+                            self._streaming = False
+                            logger.info("[bluetooth] state: stopped")
+                            _post_bt_event({"event": "stop"})
+                        self.connection_status = "connected"
+                        self.connection_detail = (
+                            f"Connected ({self.connected_device_name or mac or 'Bluetooth'}, {codec})"
                         )
-                        _post_bt_event(
-                            {
-                                "event": "metadata",
-                                "title": f"Bluetooth Audio ({codec})",
-                                "artist": self.connected_device_name or mac or "Bluetooth Device",
-                                "incoming_format": f"Bluetooth {codec}",
-                                "incoming_rate": rate,
-                                "incoming_bit_depth": bits,
-                            }
-                        )
-                elif self._streaming:
+                elif self._streaming or self.connected_device_mac:
+                    was_streaming = self._streaming
                     self._streaming = False
-                    logger.info("[bluetooth] state: stopped")
+                    if was_streaming:
+                        logger.info("[bluetooth] state: stopped")
+                        _post_bt_event({"event": "stop"})
                     self.active_codec = ""
+                    self.connected_device_mac = ""
+                    self.connected_device_name = ""
                     self.sample_rate = None
                     self.bit_depth = None
                     self.connection_status = "advertising"
                     self.connection_detail = "Discoverable on LAN"
-                    _post_bt_event({"event": "stop"})
                 self._mon_stop.wait(1.0)
 
         self._mon_thread = threading.Thread(
@@ -274,7 +307,7 @@ class BluetoothRenderer(RendererAdapter):
             return None
         try:
             res = subprocess.run(
-                ["bluealsa-cli", "--verbose", "list"],
+                ["bluealsa-cli", "--verbose", "list-pcms"],
                 capture_output=True,
                 text=True,
                 timeout=2,

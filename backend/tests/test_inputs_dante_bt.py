@@ -113,6 +113,29 @@ def test_bluealsa_cli_parser_and_command() -> None:
     assert parsed["codec"] == "aptX-HD"
     assert parsed["rate"] == 48000
     assert parsed["bit_depth"] == 24
+    assert parsed["mac"] == "AA:BB:CC:DD:EE:FF"
+    assert parsed["running"] is True
+
+    v4_sample = """
+/org/bluealsa/hci0/dev_5C_AD_BA_E5_44_B4/a2dpsnk/source
+Device: /org/bluez/hci0/dev_5C_AD_BA_E5_44_B4
+Sequence: 0
+Transport: A2DP-sink
+Mode: source
+Running: false
+Format: S16_LE
+Channels: 2
+Sampling: 44100 Hz
+Available codecs: SBC:211502fa AAC:800104835b60
+Selected codec: AAC:800104835b60
+"""
+    v4_parsed = parse_bluealsa_pcm_list(v4_sample)
+    assert v4_parsed is not None
+    assert v4_parsed["mac"] == "5C:AD:BA:E5:44:B4"
+    assert v4_parsed["codec"] == "AAC"
+    assert v4_parsed["rate"] == 44100
+    assert v4_parsed["bit_depth"] == 16
+    assert v4_parsed["running"] is False
 
     bt = BluetoothRenderer()
     cfg = HydraConfig()
