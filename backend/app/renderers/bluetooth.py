@@ -12,6 +12,8 @@ import threading
 import time
 import urllib.request
 
+import httpx
+
 from app.audio.alsa import format_named_alsa_device, plug_wrap_device
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
@@ -24,6 +26,7 @@ _CODEC_LINE_RE = re.compile(r"Codec:\s*([^\s,;]+)", re.IGNORECASE)
 _RATE_LINE_RE = re.compile(r"Sampling:\s*(\d+)\s*Hz", re.IGNORECASE)
 _FORMAT_LINE_RE = re.compile(r"Format:\s*([A-Za-z0-9_]+)", re.IGNORECASE)
 _MAC_RE = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
+_V4_TAG_RE = re.compile(r"^v?(4(?:\.\d+)*)$")
 
 
 def _post_bt_event(payload: dict) -> None:
@@ -109,6 +112,32 @@ class BluetoothRenderer(RendererAdapter):
             except Exception:
                 continue
         return None
+
+    async def check_upstream(self, installed: str | None) -> tuple[str, bool] | None:
+        """Track only bluez-alsa 4.x tags; 5.x changed daemon/CLI names (bluealsad/bluealsactl)."""
+        latest: str | None = None
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(
+                    "https://api.github.com/repos/Arkq/bluez-alsa/tags",
+                    params={"per_page": 50},
+                    headers={"Accept": "application/vnd.github+json"},
+                )
+                if resp.status_code == 200:
+                    candidates: list[tuple[tuple[int, ...], str]] = []
+                    for item in resp.json():
+                        name = str(item.get("name") or "").strip()
+                        match = _V4_TAG_RE.match(name)
+                        if match:
+                            ver = tuple(int(x) for x in match.group(1).split("."))
+                            candidates.append((ver, name))
+                    if candidates:
+                        latest = max(candidates, key=lambda pair: pair[0])[1]
+        except Exception as exc:
+            logger.debug("bluez-alsa upstream check failed: %s", exc)
+        if not latest:
+            return "Unknown", False
+        return latest, (not installed or latest.lstrip("v") not in installed)
 
     def build_command(self, cfg: HydraConfig, alsa_device: str) -> list[str]:
         target = alsa_device

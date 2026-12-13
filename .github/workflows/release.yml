@@ -91,7 +91,9 @@ jobs:
             git clone --depth 1 https://github.com/Arkq/openaptx.git
             cd openaptx && mkdir -p build && cd build && cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib .. && make -j"$(nproc)" && make install && make install DESTDIR=/pkg && ldconfig
             cd /src
-            git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git || git clone --depth 1 https://github.com/Arkq/bluez-alsa.git
+            BLUEALSA_TAG=$(git ls-remote --tags --refs https://github.com/Arkq/bluez-alsa.git "v4.*" "4.*" | sed -E "s|.*refs/tags/||" | grep -E "^v?4\.[0-9]+(\.[0-9]+)*$" | sort -V | tail -n 1 || true)
+            BLUEALSA_TAG="${BLUEALSA_TAG:-v4.3.1}"
+            git clone --depth 1 --branch "${BLUEALSA_TAG}" https://github.com/Arkq/bluez-alsa.git || git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git
             cd bluez-alsa && autoreconf -fiv
             PKG_CONFIG_PATH=/usr/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig ./configure \
               --prefix=/usr --sysconfdir=/etc --enable-aplay --enable-cli --enable-aac --enable-aptx --enable-aptx-hd

@@ -124,10 +124,16 @@ if ! pkg-config --exists openaptx; then
   fi
 fi
 
-echo "==> Step 4: Compiling bluez-alsa..."
+echo "==> Step 4: Compiling bluez-alsa (4.x branch)..."
 cd "${SRC_DIR}"
-git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git || \
-  git clone --depth 1 https://github.com/Arkq/bluez-alsa.git
+BLUEALSA_TAG=$(git ls-remote --tags --refs https://github.com/Arkq/bluez-alsa.git 'v4.*' '4.*' \
+  | sed -E 's|.*refs/tags/||' \
+  | grep -E '^v?4\.[0-9]+(\.[0-9]+)*$' \
+  | sort -V | tail -n 1 || true)
+BLUEALSA_TAG="${BLUEALSA_TAG:-v4.3.1}"
+echo "==> Selected bluez-alsa tag: ${BLUEALSA_TAG}"
+git clone --depth 1 --branch "${BLUEALSA_TAG}" https://github.com/Arkq/bluez-alsa.git || \
+  git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git
 cd bluez-alsa
 autoreconf -fiv
 ./configure \
