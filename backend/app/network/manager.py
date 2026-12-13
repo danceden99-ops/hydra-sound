@@ -436,26 +436,81 @@ class NetworkManager:
         self, ssid: str, password: str = "", country: str = "", band: str = "auto"
     ) -> dict[str, object]:
         """Connect `wlan0` to a Wi-Fi SSID using NetworkManager."""
+        target_ssid = ssid.strip()
         if country:
             self.set_wifi_country(country)
-        if not ssid.strip():
+        if not target_ssid:
             return {"ok": False, "error": "Wi-Fi SSID cannot be empty."}
         if shutil.which("rfkill"):
             subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3, check=False)
         if shutil.which("nmcli"):
-            subprocess.run(["nmcli", "radio", "wifi", "on"], capture_output=True, timeout=3, check=False)
-        cmd = ["nmcli", "dev", "wifi", "connect", ssid.strip()]
+            was_off = (
+                subprocess.run(
+                    ["nmcli", "radio", "wifi"], capture_output=True, text=True, timeout=3, check=False
+                ).stdout.strip().lower()
+                == "disabled"
+            )
+            subprocess.run(
+                self._priv(["nmcli", "radio", "wifi", "on"]),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if was_off:
+                subprocess.run(
+                    ["nmcli", "dev", "wifi", "rescan"],
+                    capture_output=True,
+                    timeout=8,
+                    check=False,
+                )
+
+        # If no password was supplied, try bringing up an existing saved profile first
+        if not password and shutil.which("nmcli"):
+            existing = self._find_wifi_nm_connection(self.find_wifi_interface(), ssid=target_ssid)
+            if existing == target_ssid:
+                up_res = subprocess.run(
+                    self._priv(["nmcli", "connection", "up", target_ssid]),
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                    check=False,
+                )
+                if up_res.returncode == 0:
+                    if band in {"2.4ghz", "5ghz"}:
+                        self.set_wifi_band(band, ssid=target_ssid)
+                    return {"ok": True, "output": (up_res.stdout or up_res.stderr).strip()}
+
+        cmd = ["nmcli", "dev", "wifi", "connect", target_ssid]
         if password:
             cmd.extend(["password", password])
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+            res = subprocess.run(self._priv(cmd), capture_output=True, text=True, timeout=25, check=False)
+            out = (res.stdout or res.stderr).strip()
+            # Recover from a stale/broken NM profile missing 802-11-wireless-security.key-mgmt
+            if res.returncode != 0 and "key-mgmt" in out:
+                if password:
+                    subprocess.run(
+                        self._priv(["nmcli", "connection", "delete", target_ssid]),
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    res = subprocess.run(
+                        self._priv(cmd), capture_output=True, text=True, timeout=25, check=False
+                    )
+                    out = (res.stdout or res.stderr).strip()
+                else:
+                    return {
+                        "ok": False,
+                        "error": (
+                            "This Wi-Fi network requires a password (or its saved profile is missing "
+                            "key-mgmt). Enter the Wi-Fi password and click Save & Connect Wi-Fi."
+                        ),
+                    }
             ok = res.returncode == 0
             if ok and band in {"2.4ghz", "5ghz"}:
-                self.set_wifi_band(band, ssid=ssid.strip())
-            return {
-                "ok": ok,
-                "output": (res.stdout or res.stderr).strip(),
-            }
+                self.set_wifi_band(band, ssid=target_ssid)
+            return {"ok": ok, "output": out}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

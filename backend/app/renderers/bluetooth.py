@@ -166,6 +166,23 @@ class BluetoothRenderer(RendererAdapter):
         ]
 
     def start(self, cfg: HydraConfig, alsa_device: str) -> bool:
+        if cfg.renderers.bluetooth.enabled and shutil.which("systemctl"):
+            try:
+                active = subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "bluealsa.service"],
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+                if active.returncode != 0:
+                    subprocess.run(
+                        ["systemctl", "start", "bluealsa.service"],
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                    )
+            except Exception:
+                pass
         if cfg.renderers.bluetooth.enabled and shutil.which("bluetoothctl"):
             try:
                 subprocess.run(

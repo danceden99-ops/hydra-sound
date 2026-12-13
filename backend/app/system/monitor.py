@@ -645,7 +645,8 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
                                 '&& rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version '
                                 '&& cp -a "$TMP/ex"/lib*.so* /usr/lib/ '
                                 '&& ([ ! -f "$TMP/ex/bluealsa.conf" ] || cp -a "$TMP/ex/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf) '
-                                '&& ldconfig; rm -rf "$TMP"'
+                                '&& ldconfig '
+                                '&& (systemctl restart bluealsa.service || true); rm -rf "$TMP"'
                             ),
                         ],
                         capture_output=True,
