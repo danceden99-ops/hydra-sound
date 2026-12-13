@@ -264,3 +264,36 @@ def test_api_check_and_blocked_import(tmp_path: Path, monkeypatch) -> None:
         assert detail["report"]["issues"][0]["code"] == "too_many_taps"
         # Nothing was created by the blocked import.
         assert client.get("/api/eq").json()["presets"] == []
+
+
+def test_import_records_original_file_names(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    b64 = lambda b: base64.b64encode(b).decode()
+    wav = b64(make_wav(good_fir()))
+    with TestClient(app) as client:
+        left = client.post(
+            "/api/eq/import/impulse",
+            json={"filename": "C:\\rePhase\\room_L_v3.wav", "content_b64": wav, "side": "left",
+                  "preset_name": "Room FIR"},
+        )
+        assert left.status_code == 200, left.text
+        preset = left.json()["preset"]
+        assert preset["left_impulse_source"] == "room_L_v3.wav"  # folders stripped
+        assert preset["right_impulse_source"] is None
+
+        right = client.post(
+            "/api/eq/import/impulse",
+            json={"filename": "room_R_v3.wav", "content_b64": wav, "side": "right", "preset_name": "Room FIR"},
+        )
+        preset = right.json()["preset"]
+        assert preset["left_impulse_source"] == "room_L_v3.wav"  # kept from the first import
+        assert preset["right_impulse_source"] == "room_R_v3.wav"
+        # Same data comes back from the stored config.
+        stored = client.get("/api/eq").json()["presets"][0]
+        assert stored["right_impulse_source"] == "room_R_v3.wav"
+
+        both = client.post(
+            "/api/eq/import/impulse",
+            json={"filename": "pair.wav", "content_b64": wav, "side": "stereo", "preset_name": "Pair"},
+        ).json()["preset"]
+        assert both["left_impulse_source"] == both["right_impulse_source"] == "pair.wav"

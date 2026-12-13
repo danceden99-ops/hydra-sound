@@ -204,9 +204,13 @@ def restore_backup_bytes(
             if preset.left_impulse_path:
                 cand = impulses_dir / Path(preset.left_impulse_path).name
                 preset.left_impulse_path = str(cand) if cand.is_file() else None
+                if preset.left_impulse_path is None:
+                    preset.left_impulse_source = None
             if preset.right_impulse_path:
                 cand = impulses_dir / Path(preset.right_impulse_path).name
                 preset.right_impulse_path = str(cand) if cand.is_file() else None
+                if preset.right_impulse_path is None:
+                    preset.right_impulse_source = None
 
         config_store.save(restored_cfg)
 

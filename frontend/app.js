@@ -1738,12 +1738,29 @@ function loadEQState(eq) {
   renderSelectedEQPreset();
 }
 
+// Show which impulse file each channel's FIR was imported from (the stored copy is renamed).
+function renderFirFiles(preset) {
+  const el = $("eq-fir-files");
+  if (!el) return;
+  const side = (path, source) => {
+    if (!path) return "none";
+    return source || "imported before file names were recorded";
+  };
+  const hasFir = preset && (preset.left_impulse_path || preset.right_impulse_path);
+  el.hidden = !hasFir;
+  el.textContent = hasFir
+    ? `FIR files — Left: ${side(preset.left_impulse_path, preset.left_impulse_source)} · ` +
+      `Right: ${side(preset.right_impulse_path, preset.right_impulse_source)}`
+    : "";
+}
+
 function renderSelectedEQPreset() {
   const preset = getEditingPreset();
   const tbody = $("eq-bands-body");
   if (!tbody) return;
   tbody.innerHTML = "";
   if (!preset) {
+    renderFirFiles(null);
     $("eq-preset-meta").textContent = "No presets yet — click New or import a REW, rePhase or DecayCore file below.";
     $("eq-delay-left").value = 0;
     $("eq-delay-right").value = 0;
@@ -1759,6 +1776,7 @@ function renderSelectedEQPreset() {
     : "";
   $("eq-preset-meta").textContent =
     `Source: ${preset.source_type}${firInfo} · Bands: ${(preset.bands || []).length}`;
+  renderFirFiles(preset);
 
   (preset.bands || []).forEach((b, idx) => {
     const tr = document.createElement("tr");

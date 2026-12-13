@@ -285,6 +285,9 @@ class EQPreset(BaseModel):
     right_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
     left_impulse_path: str | None = None
     right_impulse_path: str | None = None
+    # Original file names the impulses were imported from (the stored copy is renamed).
+    left_impulse_source: str | None = None
+    right_impulse_source: str | None = None
     impulse_sample_rate: int | None = None
     impulse_taps: int | None = None
     impulse_peak_gain_db: float = 0.0

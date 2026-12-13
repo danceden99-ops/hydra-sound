@@ -1210,6 +1210,13 @@ class EQPreviewRequest(BaseModel):
     impulse_peak_gain_db: float = 0.0
 
 
+def _impulse_source_name(filename: str) -> str:
+    """File name (no folders, no control characters) to show for an imported impulse."""
+    name = Path(filename.replace("\\", "/")).name
+    name = "".join(ch for ch in name if ch.isprintable()).strip()
+    return name[:200] or "unknown"
+
+
 def _slugify_preset_id(name: str) -> str:
     import re
     import uuid
@@ -1494,6 +1501,7 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
         else:
             preset.source_type = "rephase_fir"
 
+        source_name = _impulse_source_name(payload.filename)
         try:
             if payload.side == "stereo":
                 lp, sr, taps, peak_l = import_rephase_impulse(
@@ -1504,6 +1512,8 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
                 )
                 preset.left_impulse_path = str(lp)
                 preset.right_impulse_path = str(rp)
+                preset.left_impulse_source = source_name
+                preset.right_impulse_source = source_name
                 preset.impulse_sample_rate = sr
                 preset.impulse_taps = taps
                 preset.impulse_peak_gain_db = max(peak_l, peak_r)
@@ -1512,6 +1522,7 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
                     raw, payload.filename, preset.id, "left", sample_rate=payload.sample_rate, channel_idx=0
                 )
                 preset.left_impulse_path = str(lp)
+                preset.left_impulse_source = source_name
                 preset.impulse_sample_rate = sr
                 preset.impulse_taps = taps
                 preset.impulse_peak_gain_db = max(preset.impulse_peak_gain_db, peak_l)
@@ -1520,6 +1531,7 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
                     raw, payload.filename, preset.id, "right", sample_rate=payload.sample_rate, channel_idx=1
                 )
                 preset.right_impulse_path = str(rp)
+                preset.right_impulse_source = source_name
                 preset.impulse_sample_rate = sr
                 preset.impulse_taps = taps
                 preset.impulse_peak_gain_db = max(preset.impulse_peak_gain_db, peak_r)
