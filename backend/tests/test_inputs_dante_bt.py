@@ -210,19 +210,23 @@ def test_api_capture_and_input_endpoints() -> None:
 @pytest.mark.asyncio
 async def test_module_updates_tag_fallback_and_googlecast() -> None:
     from unittest.mock import AsyncMock
+    from app.renderers.googlecast import GoogleCastRenderer
     from app.system.monitor import check_all_module_updates
 
     bt = BluetoothRenderer()
+    gc = GoogleCastRenderer()
     with (
         patch.object(bt, "get_installed_version", return_value=None),
+        patch.object(gc, "get_installed_version", return_value="1b57813"),
+        patch.object(gc, "check_upstream", new=AsyncMock(return_value=("1b57813", False))),
         patch("app.system.monitor.check_github_latest_tag", new=AsyncMock(return_value="v5.0.0")),
         patch("app.system.monitor.check_github_latest_release", new=AsyncMock(return_value="v4.0.0")),
     ):
-        from app.renderers.googlecast import GoogleCastRenderer
-
-        res = await check_all_module_updates({"bluetooth": bt, "googlecast": GoogleCastRenderer()})
+        res = await check_all_module_updates({"bluetooth": bt, "googlecast": gc})
         by_id = {r["id"]: r for r in res}
         assert by_id["bluetooth"]["latest_version"] == "v5.0.0"
         assert by_id["bluetooth"]["update_available"] is True
-        assert by_id["googlecast"]["latest_version"] == "Source only (manual)"
+        assert by_id["googlecast"]["installed_version"] == "1b57813"
+        assert by_id["googlecast"]["latest_version"] == "1b57813"
         assert by_id["googlecast"]["update_available"] is False
+        assert by_id["googlecast"]["update_script"] == "scripts/modules/update_shanocast.sh"

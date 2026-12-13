@@ -918,10 +918,9 @@ $("btn-check-updates").addEventListener("click", async () => {
       `;
       row.querySelector("strong").textContent = m.display_name;
       row.querySelector(".hint").textContent =
-        `${m.installed_version} | Upstream latest: ${m.latest_version}`;
-      row.querySelector(".badge").textContent = m.update_available
-        ? "Upstream newer - review"
-        : "Up to date";
+        `Installed: ${m.installed_version} | ${m.latest_version}`;
+      row.querySelector(".badge").textContent = m.badge_text
+        || (m.update_available ? "Upstream newer - review" : "Up to date");
       list.appendChild(row);
       return;
     }
@@ -939,7 +938,7 @@ $("btn-check-updates").addEventListener("click", async () => {
       btn.disabled = true;
       const statusEl = $("modules-update-status");
       const outEl = $("modules-update-output");
-      const compileNote = (m.id === "spotify" || m.id === "qobuz" || m.id === "bluetooth")
+      const compileNote = (m.id === "spotify" || m.id === "qobuz" || m.id === "bluetooth" || m.id === "googlecast")
         ? " Compiling from source on Raspberry Pi can take several minutes; live output below."
         : " Please wait…";
       statusEl.textContent = `Updating ${m.display_name}…${compileNote}`;
