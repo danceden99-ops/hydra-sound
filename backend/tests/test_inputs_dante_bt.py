@@ -1,0 +1,186 @@
+"""Unit tests for Bluetooth A2DP sink and Dante AVIO / USB Audio capture bridge."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.audio.alsa import _extract_stream0_capture_section, _parse_capture_stream_info
+from app.audio.camilladsp import CamillaDSPManager, build_camilladsp_bridge_config
+from app.audio.pipeline import AudioPipelineManager
+from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
+from app.main import app
+from app.orchestrator.manager import StreamOrchestrator
+from app.renderers.bluetooth import BluetoothRenderer, parse_bluealsa_pcm_list
+from app.renderers.usb_input import USBInputRenderer
+
+
+def test_config_defaults_include_bluetooth_and_usb_input() -> None:
+    cfg = HydraConfig()
+    assert cfg.renderers.bluetooth.enabled is False
+    assert cfg.renderers.bluetooth.device_name == "Hydra Sound"
+    assert cfg.renderers.bluetooth.auto_trust is True
+    assert cfg.renderers.usb_input.enabled is False
+    assert cfg.renderers.usb_input.sample_rate == 48000
+    assert cfg.renderers.spotify.enabled is True
+
+
+def test_stream0_capture_parsing() -> None:
+    sample_stream0 = """
+Audinate Dante AVIO USB at usb-xhci-hcd.0-1, full speed : USB Audio
+
+Playback:
+  Status: Stop
+  Interface 1
+    Altset 1
+    Format: S24_3LE
+    Channels: 2
+    Rates: 48000
+
+Capture:
+  Status: Stop
+  Interface 2
+    Altset 1
+    Format: S24_LE
+    Channels: 2
+    Rates: 48000
+"""
+    cap = _extract_stream0_capture_section(sample_stream0)
+    assert "Format: S24_LE" in cap
+    assert "S24_3LE" not in cap
+    info = _parse_capture_stream_info(cap)
+    assert info["rates"] == [48000]
+    assert info["preferred_rate"] == 48000
+    assert info["preferred_format"] == "S24_4_RJ_LE"
+
+
+def test_camilladsp_bridge_config_uses_camilladsp4_schema() -> None:
+    audio = AudioOutputConfig(
+        device_id="hw:2,0",
+        resample_enabled=True,
+        resample_rate=96000,
+        resample_bit_depth=24,
+        resample_algorithm="SincVeryHigh",
+    )
+    vol = VolumeConfig(mode="software", max_volume=70, curve="logarithmic")
+    cfg = build_camilladsp_bridge_config(
+        audio,
+        vol,
+        capture_device="hw:CARD=AVIOUSB,DEV=0",
+        capture_rate=48000,
+        capture_format="S32_LE",
+    )
+    devices = cfg["devices"]
+    assert devices["samplerate"] == 96000
+    assert devices["capture_samplerate"] == 48000
+    assert devices["enable_rate_adjust"] is True
+    assert devices["resampler"] == {"type": "AsyncSinc", "profile": "Accurate"}
+    assert "resampler_type" not in devices
+    assert devices["capture"]["type"] == "Alsa"
+    assert devices["capture"]["device"] == "hw:CARD=AVIOUSB,DEV=0"
+    assert devices["capture"]["format"] == "S32_LE"
+    assert devices["playback"]["device"] == "hw:2,0"
+    assert devices["playback"]["format"] == "S24_3_LE"
+    assert "master_volume" in cfg["filters"]
+    assert cfg["filters"]["master_volume"]["parameters"]["fader"] == "Aux1"
+    for step in cfg["pipeline"]:
+        if step["type"] == "Filter":
+            assert step["channels"] == [0, 1]
+
+
+def test_bluealsa_cli_parser_and_command() -> None:
+    sample = """
+/org/bluealsa/hci0/dev_AA_BB_CC_DD_EE_FF/a2dpsink/sink
+  Device: /org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF
+  Sequence: 1
+  Transport: A2DP-sink
+  Mode: sink
+  Format: S24_4LE
+  Channels: 2
+  Sampling: 48000 Hz
+  Codec: aptX-HD
+"""
+    parsed = parse_bluealsa_pcm_list(sample)
+    assert parsed is not None
+    assert parsed["codec"] == "aptX-HD"
+    assert parsed["rate"] == 48000
+    assert parsed["bit_depth"] == 24
+
+    bt = BluetoothRenderer()
+    cfg = HydraConfig()
+    cmd_dsp = bt.build_command(cfg, "camilladsp")
+    assert cmd_dsp[0] == "bluealsa-aplay"
+    assert "--pcm=camilladsp" in cmd_dsp
+
+    cmd_hw = bt.build_command(cfg, "hw:1,0")
+    assert any(a.startswith("--pcm=plug:") for a in cmd_hw)
+
+
+@pytest.mark.asyncio
+async def test_usb_input_routing_and_preemption(tmp_path: Path) -> None:
+    cfg = HydraConfig()
+    cfg.renderers.usb_input.enabled = True
+    cfg.renderers.usb_input.device_id = "hw:CARD=AVIOUSB,DEV=0"
+    cfg.renderers.lock_mode = "last_wins"
+
+    camilla = CamillaDSPManager(config_path=tmp_path / "camilla.yml")
+    pipeline = AudioPipelineManager(camilla)
+    orch = StreamOrchestrator(pipeline)
+    usb_in = orch.renderers["usb_input"]
+    assert isinstance(usb_in, USBInputRenderer)
+
+    with (
+        patch("app.renderers.usb_input.list_capture_devices", return_value=[]),
+        patch.object(camilla, "start_bridge", return_value=True) as mock_start_bridge,
+        patch.object(camilla, "stop") as mock_stop,
+    ):
+        res = await usb_in.activate_routing(cfg, orch)
+        assert res["ok"] is True
+        assert usb_in.active_routing is True
+        assert orch.stream.active_source == "usb_input"
+        assert pipeline.usb_bridge_active is True
+        mock_start_bridge.assert_called_once()
+
+        # Preempt with Spotify in last_wins mode -> bridge should stop
+        sp_res = await orch.handle_renderer_event("spotify", "play", cfg, title="Song")
+        assert sp_res["accepted"] is True
+        assert orch.stream.active_source == "spotify"
+        assert pipeline.usb_bridge_active is False
+        assert mock_stop.called
+
+
+def test_api_capture_and_input_endpoints() -> None:
+    with TestClient(app) as client:
+        with patch(
+            "app.api.routes.list_capture_devices",
+            return_value=[
+                {
+                    "alsa_device": "hw:CARD=AVIOUSB,DEV=0",
+                    "model_name": "Dante AVIO USB",
+                    "is_dante_avio": True,
+                    "preferred_rate": 48000,
+                    "preferred_format": "S24_4_RJ_LE",
+                }
+            ],
+        ):
+            r = client.get("/api/audio/capture-devices")
+            assert r.status_code == 200
+            data = r.json()
+            assert data["count"] == 1
+            assert data["devices"][0]["is_dante_avio"] is True
+
+        r_bt = client.get("/api/bluetooth/status")
+        assert r_bt.status_code == 200
+        assert "running" in r_bt.json()
+
+        r_usb = client.get("/api/inputs/usb/status")
+        assert r_usb.status_code == 200
+        assert "routing" in r_usb.json()

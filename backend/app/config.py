@@ -133,6 +133,32 @@ class GoogleCastConfig(BaseModel):
     device_name: str = "Hydra Sound"
 
 
+class BluetoothConfig(BaseModel):
+    """Configuration model for BlueZ / BlueALSA A2DP Sink."""
+
+    enabled: bool = False
+    device_name: str = "Hydra Sound"
+    auto_trust: bool = True
+    enable_sbc_xq: bool = True
+    enable_aptx: bool = True
+    enable_aptx_hd: bool = True
+    enable_aac: bool = True
+
+
+class USBInputConfig(BaseModel):
+    """Configuration model for Audinate Dante AVIO and UAC Capture interfaces."""
+
+    enabled: bool = False
+    device_id: str = ""
+    device_name: str = "Dante AVIO USB"
+    alsa_card_id: str = ""
+    usb_serial: str = ""
+    sample_rate: int = Field(default=48000, ge=8000, le=384000)
+    channels: int = Field(default=2, ge=1, le=2)
+    auto_detect_signal: bool = False
+    signal_threshold_db: float = Field(default=-60.0, ge=-100.0, le=-10.0)
+
+
 class VBANConfig(BaseModel):
     """VBAN network audio receiver (VB-Audio protocol, UDP). Off by default."""
 
@@ -255,6 +281,8 @@ class RenderersConfig(BaseModel):
     dlna: DLNAConfig = Field(default_factory=DLNAConfig)
     slimproto: SlimprotoConfig = Field(default_factory=SlimprotoConfig)
     googlecast: GoogleCastConfig = Field(default_factory=GoogleCastConfig)
+    bluetooth: BluetoothConfig = Field(default_factory=BluetoothConfig)
+    usb_input: USBInputConfig = Field(default_factory=USBInputConfig)
     vban: VBANConfig = Field(default_factory=VBANConfig)
     aes67: AES67Config = Field(default_factory=AES67Config)
 

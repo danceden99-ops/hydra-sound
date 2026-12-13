@@ -24,7 +24,10 @@ async function api(path, method = "GET", body = null) {
 const SETTINGS_TABS = {
   audio: { endpoint: "/api/config/audio", ignore: ["test-tone-select", "test-tone-override", "test-tone-file"] },
   volume: { endpoint: "/api/config/volume", ignore: [] },
-  services: { endpoint: "/api/config/renderers", ignore: [] },
+  services: {
+    endpoint: "/api/config/renderers",
+    ignore: ["aes67-discovered"],
+  },
   ir: { endpoint: "/api/config/ir", ignore: [] },
   network: {
     endpoint: "/api/config/network",
@@ -299,6 +302,7 @@ function updateLiveUI(data) {
       strip.appendChild(b);
     });
   }
+  updateInputBlocks(data.bluetooth, data.usb_input);
 }
 
 function connectWebSocket() {
@@ -429,6 +433,14 @@ async function loadInitialConfig() {
   $("ap-enabled").checked = cfg.renderers.airplay.enabled;
   $("dlna-enabled").checked = cfg.renderers.dlna.enabled;
   $("gc-enabled").checked = cfg.renderers.googlecast.enabled;
+  const bt = cfg.renderers.bluetooth || {};
+  $("bt-enabled").checked = Boolean(bt.enabled);
+  $("bt-auto-trust").checked = bt.auto_trust !== false;
+  const ui = cfg.renderers.usb_input || {};
+  $("usb-in-enabled").checked = Boolean(ui.enabled);
+  $("usb-in-rate").value = String(ui.sample_rate ?? 48000);
+  await refreshCaptureDevices(ui.device_id || "");
+  updateInputBlocks(liveStatus.bluetooth, liveStatus.usb_input);
   const sl = cfg.renderers.slimproto || {};
   $("slim-enabled").checked = Boolean(sl.enabled);
   $("slim-server").value = sl.server || "";
@@ -800,6 +812,17 @@ $("save-services").addEventListener("click", async () => {
       debug_log: $("slim-debug").checked,
     },
     googlecast: { enabled: $("gc-enabled").checked, device_name: devName },
+    bluetooth: {
+      enabled: $("bt-enabled").checked,
+      device_name: devName,
+      auto_trust: $("bt-auto-trust").checked,
+    },
+    usb_input: {
+      enabled: $("usb-in-enabled").checked,
+      device_id: $("usb-in-device").value,
+      device_name: $("usb-in-device").options[$("usb-in-device").selectedIndex]?.textContent || "Dante AVIO USB",
+      sample_rate: Number($("usb-in-rate").value) || 48000,
+    },
     vban: {
       enabled: $("vban-enabled").checked,
       port: Number($("vban-port").value) || 6980,
@@ -2188,3 +2211,142 @@ async function checkVbanUpstream() {
 }
 checkVbanUpstream();
 setInterval(checkVbanUpstream, 6 * 60 * 60 * 1000);
+
+// ---- Bluetooth A2DP & Dante AVIO / USB Audio Capture Input ----
+let usbRoutingActive = false;
+
+function updateInputBlocks(bt, usbIn) {
+  if (bt) {
+    const badge = $("bt-status-badge");
+    const txt = $("bt-status-text");
+    if (badge) {
+      if (bt.streaming) {
+        badge.textContent = bt.active_codec ? `${bt.active_codec}` : "Streaming";
+        badge.className = "badge badge-success";
+        badge.hidden = false;
+      } else if (bt.pairing_active) {
+        badge.textContent = "Pairing…";
+        badge.className = "badge badge-accent";
+        badge.hidden = false;
+      } else if (bt.running) {
+        badge.textContent = "Ready";
+        badge.className = "badge badge-accent";
+        badge.hidden = false;
+      } else {
+        badge.hidden = true;
+      }
+    }
+    if (txt) {
+      if (bt.streaming) {
+        const peer = bt.connected_device_name || bt.connected_device_mac || "Connected";
+        const rate = bt.sample_rate ? ` (${(bt.sample_rate / 1000).toFixed(1)} kHz)` : "";
+        txt.textContent = `Connected: ${peer}${rate}`;
+      } else if (bt.pairing_active) {
+        txt.textContent = "Discoverable for pairing…";
+      } else {
+        txt.textContent = bt.installed === false ? "bluealsa-aplay not installed (run update_bluealsa.sh)" : "";
+      }
+    }
+  }
+  if (usbIn) {
+    usbRoutingActive = Boolean(usbIn.routing);
+    const badge = $("usb-in-status-badge");
+    const btn = $("btn-usb-in-toggle");
+    const txt = $("usb-in-status-text");
+    if (badge) {
+      if (usbRoutingActive) {
+        badge.textContent = "Routing";
+        badge.className = "badge badge-success";
+        badge.hidden = false;
+      } else if (usbIn.enabled) {
+        badge.textContent = "Ready";
+        badge.className = "badge badge-accent";
+        badge.hidden = false;
+      } else {
+        badge.hidden = true;
+      }
+    }
+    if (btn) {
+      btn.textContent = usbRoutingActive ? "Disconnect" : "Route Input";
+      btn.className = usbRoutingActive ? "btn btn-sm btn-danger" : "btn btn-sm btn-primary";
+      btn.disabled = !usbIn.enabled;
+    }
+    if (txt) {
+      txt.textContent = usbRoutingActive
+        ? `Active: ${usbIn.capture_device || "USB Capture"} @ ${(usbIn.sample_rate / 1000).toFixed(1)} kHz`
+        : "";
+    }
+  }
+}
+
+async function refreshCaptureDevices(selectedId = null) {
+  const sel = $("usb-in-device");
+  if (!sel) return;
+  try {
+    const res = await api("/api/audio/capture-devices");
+    const devs = (res && res.devices) || [];
+    const keep = selectedId ?? sel.value;
+    sel.replaceChildren();
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = devs.some((d) => d.is_dante_avio)
+      ? "Auto-detect Dante AVIO USB (detected)"
+      : "Auto-detect Dante AVIO / USB Capture";
+    sel.appendChild(autoOpt);
+    devs.forEach((d) => {
+      const opt = document.createElement("option");
+      opt.value = d.alsa_device;
+      opt.textContent = (d.is_dante_avio ? "[Dante AVIO] " : "") + d.description;
+      sel.appendChild(opt);
+    });
+    if (keep && devs.some((d) => d.alsa_device === keep)) {
+      sel.value = keep;
+    }
+  } catch {}
+}
+
+$("btn-usb-in-refresh")?.addEventListener("click", async () => {
+  await refreshCaptureDevices();
+  showToast("Capture devices refreshed");
+});
+
+$("btn-usb-in-toggle")?.addEventListener("click", async () => {
+  const btn = $("btn-usb-in-toggle");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/inputs/usb/toggle", "POST", { active: !usbRoutingActive });
+    if (res.status === "ok" || res.ok) {
+      showToast(res.routing ? "USB / Dante AVIO input routed" : "USB / Dante AVIO input disconnected");
+      const st = await api("/api/inputs/usb/status");
+      updateInputBlocks(null, st);
+    } else {
+      showToast(res.detail || res.error || "Could not toggle USB input");
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btn-pair-bt")?.addEventListener("click", async () => {
+  const btn = $("btn-pair-bt");
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = "Pairing (60s)…";
+  try {
+    const res = await api("/api/bluetooth/pair?timeout_sec=60", "POST");
+    if (res.status === "ok" || res.ok) {
+      showToast("Bluetooth discoverable for 60 seconds");
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }, 60000);
+    } else {
+      showToast(res.detail || res.error || "Bluetooth pairing failed");
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  } catch {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+});

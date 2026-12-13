@@ -20,7 +20,7 @@ OS_RELEASE = Path("/etc/os-release")
 
 # Renderer sections whose settings are printed in full. Spotify and Qobuz hold
 # credentials and are reduced to enabled/disabled; AirPlay/Cast have nothing useful.
-_DETAILED_SECTIONS = ("slimproto", "dlna", "vban")
+_DETAILED_SECTIONS = ("slimproto", "dlna", "vban", "bluetooth", "usb_input")
 
 
 def _os_name() -> str:

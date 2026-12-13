@@ -478,3 +478,132 @@ def select_best_pcm_format(device_id: str) -> str:
     best = formats[0] if formats else "S32_LE"
     _FORMAT_CACHE[device_id] = (now, best)
     return best
+
+
+def _extract_stream0_capture_section(stream0_text: str) -> str:
+    """Return only the Capture section from `/proc/asound/cardX/stream0`, or empty if absent."""
+    lines: list[str] = []
+    in_capture = False
+    for line in (stream0_text or "").splitlines():
+        low = line.strip().lower()
+        if low.startswith("capture:"):
+            in_capture = True
+            continue
+        if low.startswith("playback:"):
+            in_capture = False
+            continue
+        if in_capture:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _parse_capture_stream_info(capture_text: str) -> dict:
+    """Parse supported CamillaDSP formats and sample rates from a stream0 Capture section."""
+    formats = list(parse_camilla_formats(capture_text))
+    rates_set: set[int] = set()
+    for line in capture_text.splitlines():
+        s = line.strip()
+        if s.startswith("Rates:"):
+            for tok in re.findall(r"\d+", s):
+                val = int(tok)
+                if 8000 <= val <= 768000:
+                    rates_set.add(val)
+    rates = sorted(rates_set)
+    return {
+        "formats": formats,
+        "rates": rates,
+        "preferred_format": formats[0] if formats else "S32_LE",
+        "preferred_rate": 48000 if 48000 in rates else (rates[0] if rates else 48000),
+    }
+
+
+def _get_usb_sysfs_metadata(card: str | int) -> dict[str, str]:
+    """Retrieve USB serial, product, and manufacturer strings via sysfs."""
+    _, serial = get_usb_device_identity(card)
+    meta = {"serial": serial, "vendor_name": "", "model_name": ""}
+    sys_card = Path(f"/sys/class/sound/card{card}/device")
+    try:
+        resolved = sys_card.resolve()
+        for parent in [resolved, *resolved.parents]:
+            if (parent / "serial").is_file() or (parent / "idVendor").is_file():
+                for key, fname in (("model_name", "product"), ("vendor_name", "manufacturer")):
+                    fpath = parent / fname
+                    if fpath.is_file() and not meta[key]:
+                        meta[key] = fpath.read_text(encoding="utf-8", errors="ignore").strip()
+                if meta["serial"] or (parent / "idVendor").is_file():
+                    break
+            if parent.name == "usb" or parent == Path("/sys"):
+                break
+    except Exception:
+        pass
+    return meta
+
+
+def list_capture_devices() -> list[dict]:
+    """Enumerate ALSA USB audio capture endpoints (including Dante AVIO USB adapters)."""
+    try:
+        res = subprocess.run(
+            ["arecord", "-l"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+    except Exception:
+        return []
+
+    devices: list[dict] = []
+    for line in res.stdout.splitlines():
+        m = _APLAY_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        card = int(m.group(1))
+        card_id_raw = m.group(2).strip()
+        card_name = m.group(3).strip()
+        dev = int(m.group(4))
+        dev_name = m.group(6).strip()
+
+        if "loopback" in card_id_raw.lower() or "loopback" in card_name.lower():
+            continue
+        if not _is_sysfs_usb_card(card):
+            continue
+
+        stream0 = Path(f"/proc/asound/card{card}/stream0")
+        capture_text = ""
+        if stream0.is_file():
+            try:
+                capture_text = _extract_stream0_capture_section(
+                    stream0.read_text(encoding="utf-8", errors="replace")
+                )
+            except Exception:
+                capture_text = ""
+
+        parsed = _parse_capture_stream_info(capture_text)
+        usb_meta = _get_usb_sysfs_metadata(card)
+        combined = f"{card_id_raw} {card_name} {usb_meta['model_name']} {usb_meta['vendor_name']}".lower()
+        is_dante = "avio" in combined or "dante" in combined or "audinate" in combined
+        alsa_hw_id = f"hw:CARD={card_id_raw},DEV={dev}"
+
+        devices.append(
+            {
+                "card_index": card,
+                "device_index": dev,
+                "card_id": card_id_raw,
+                "id": f"hw:{card},{dev}",
+                "alsa_device": alsa_hw_id,
+                "name": card_name,
+                "subdevice_name": dev_name,
+                "description": f"{usb_meta['model_name'] or card_name} — {dev_name} ({alsa_hw_id})",
+                "is_dante_avio": is_dante,
+                "usb_serial": usb_meta["serial"],
+                "vendor_name": usb_meta["vendor_name"],
+                "model_name": usb_meta["model_name"] or card_name,
+                "formats": parsed["formats"],
+                "sample_rates": parsed["rates"],
+                "preferred_format": parsed["preferred_format"],
+                "preferred_rate": parsed["preferred_rate"],
+            }
+        )
+    return devices

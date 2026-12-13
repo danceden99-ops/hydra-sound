@@ -527,6 +527,60 @@
           </label>
           <p class="hint">Due to proprietary Google DRM certificates, native mobile apps may fail; best-effort for desktop Chrome.</p>
         </div>
+
+        <div class="service-item">
+          <div class="card-header">
+            <label class="checkbox-row" style="margin: 0;">
+              <input type="checkbox" id="bt-enabled" />
+              <strong>Bluetooth A2DP Receiver (BlueZ + bluez-alsa)</strong>
+            </label>
+            <span class="badge" id="bt-status-badge" hidden></span>
+          </div>
+          <p class="hint">Local Raspberry Pi Bluetooth A2DP sink supporting SBC, SBC-XQ, aptX, aptX HD, and AAC. Uses Dynamic Bypass when DSP is off. Note: on Pi 4/5, wired Ethernet or 5 GHz Wi-Fi is recommended when streaming high-bitrate Bluetooth audio.</p>
+          <div class="form-grid compact">
+            <label class="checkbox-row">
+              <input type="checkbox" id="bt-auto-trust" />
+              <span>Auto-trust newly paired Bluetooth devices</span>
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button type="button" class="btn btn-sm btn-outline" id="btn-pair-bt">Pair Device (60s)</button>
+            <span class="hint" id="bt-status-text" style="margin: 0;"></span>
+          </div>
+        </div>
+
+        <div class="service-item">
+          <div class="card-header">
+            <label class="checkbox-row" style="margin: 0;">
+              <input type="checkbox" id="usb-in-enabled" />
+              <strong>Dante AVIO USB / USB Audio Capture Input</strong>
+            </label>
+            <span class="badge" id="usb-in-status-badge" hidden></span>
+          </div>
+          <p class="hint">Hardware PTP-locked Dante / AES67 input via Audinate Dante AVIO USB (ADP-USBC-AU-2x2 / ADP-USB-AU-2x2) or any UAC capture device. Routes through CamillaDSP AsyncSinc rate-adjust to decouple capture and DAC clocks cleanly.</p>
+          <div class="form-grid compact">
+            <label>
+              Capture Device
+              <select id="usb-in-device">
+                <option value="">Auto-detect Dante AVIO / USB Capture</option>
+              </select>
+            </label>
+            <label>
+              Capture Sample Rate
+              <select id="usb-in-rate">
+                <option value="44100">44.1 kHz</option>
+                <option value="48000">48 kHz (Dante AVIO Default)</option>
+                <option value="88200">88.2 kHz</option>
+                <option value="96000">96 kHz</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button type="button" class="btn btn-sm btn-outline" id="btn-usb-in-refresh">Refresh Capture Devices</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-usb-in-toggle">Route Input</button>
+            <span class="hint" id="usb-in-status-text" style="margin: 0;"></span>
+          </div>
+        </div>
       </div>
 
       <button class="btn btn-primary" id="save-services">Save Service Settings</button>

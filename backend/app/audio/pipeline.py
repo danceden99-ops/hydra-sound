@@ -25,6 +25,7 @@ class AudioPipelineManager:
 
     def __init__(self, camilla: CamillaDSPManager) -> None:
         self.camilla = camilla
+        self.usb_bridge_active = False
 
     @staticmethod
     def requires_usb_safety_mute(
@@ -95,3 +96,44 @@ class AudioPipelineManager:
         logger.info("Bit-perfect bypass active -> %s", audio_cfg.device_id)
         self.camilla.stop()
         return audio_cfg.device_id
+
+    def start_usb_bridge(
+        self,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        capture_device: str,
+        capture_rate: int = 48000,
+        capture_format: str = "S32_LE",
+        eq_cfg: RoomEQConfig | None = None,
+    ) -> bool:
+        """Start CamillaDSP in ALSA capture-to-playback bridge mode for USB/Dante AVIO input."""
+        logger.info(
+            "Starting USB/Dante capture bridge: %s (%d Hz/%s) -> %s",
+            capture_device,
+            capture_rate,
+            capture_format,
+            audio_cfg.device_id,
+        )
+        ok = self.camilla.start_bridge(
+            audio_cfg,
+            volume_cfg,
+            capture_device=capture_device,
+            capture_rate=capture_rate,
+            capture_format=capture_format,
+            eq_cfg=eq_cfg,
+        )
+        self.usb_bridge_active = ok
+        return ok
+
+    def stop_usb_bridge(
+        self,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        capture_rate: int = 44100,
+        eq_cfg: RoomEQConfig | None = None,
+    ) -> str:
+        """Stop the USB/Dante capture bridge and restore the normal renderer pipeline."""
+        if self.usb_bridge_active:
+            self.usb_bridge_active = False
+            self.camilla.stop()
+        return self.apply(audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg)

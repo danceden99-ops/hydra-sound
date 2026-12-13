@@ -438,6 +438,54 @@ def build_camilladsp_config(
     }
 
 
+def build_camilladsp_bridge_config(
+    audio_cfg: AudioOutputConfig,
+    volume_cfg: VolumeConfig,
+    capture_device: str,
+    capture_rate: int = 48000,
+    capture_format: str = "S32_LE",
+    eq_cfg: RoomEQConfig | None = None,
+) -> dict:
+    """Build a CamillaDSP 4.x capture-to-playback bridge config for USB/Dante AVIO input.
+
+    Always enables ``AsyncSinc`` with ``enable_rate_adjust: True`` so two independent
+    hardware clock domains (e.g. Dante PTP grandmaster vs. XMOS DAC crystal) stay
+    synchronized without underruns or slips, while reusing all Volume, Headroom,
+    Room EQ/FIR, and Dither stages from ``build_camilladsp_config``.
+    """
+    cfg = build_camilladsp_config(
+        audio_cfg,
+        volume_cfg,
+        capture_device=capture_device,
+        capture_rate=capture_rate,
+        use_alsa_cdsp=False,
+        eq_cfg=eq_cfg,
+    )
+    devices = cfg["devices"]
+    target_rate = int(devices["samplerate"])
+    chunksize = 1024 if target_rate <= 48000 else (2048 if target_rate <= 96000 else 4096)
+    profile = RESAMPLER_PROFILES.get(
+        audio_cfg.resample_algorithm, RESAMPLER_PROFILES["SincVeryHigh"]
+    )
+    devices["chunksize"] = chunksize
+    devices["queuelimit"] = 4
+    devices["enable_rate_adjust"] = True
+    devices["adjust_period"] = 10
+    devices["target_level"] = chunksize * 2
+    devices["capture"] = {
+        "type": "Alsa",
+        "channels": 2,
+        "device": capture_device,
+        "format": capture_format,
+    }
+    devices["resampler"] = {
+        "type": "AsyncSinc",
+        "profile": profile["profile"],
+    }
+    devices["capture_samplerate"] = int(capture_rate)
+    return cfg
+
+
 class HotSwapError(RuntimeError):
     """A live CamillaDSP config swap could not be completed."""
 
@@ -635,13 +683,45 @@ class CamillaDSPManager:
         capture_rate: int = 44100,
         eq_cfg: RoomEQConfig | None = None,
     ) -> None:
-        self._cdsp_mode = False
-        new_yaml = yaml.safe_dump(
-            build_camilladsp_config(
-                audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg
-            ),
-            sort_keys=False,
+        data = build_camilladsp_config(
+            audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg
         )
+        self._launch_camilla_process(data, audio_cfg, volume_cfg, log_label=audio_cfg.device_id)
+
+    def start_bridge(
+        self,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        capture_device: str,
+        capture_rate: int = 48000,
+        capture_format: str = "S32_LE",
+        eq_cfg: RoomEQConfig | None = None,
+    ) -> bool:
+        """Start CamillaDSP in direct ALSA capture-to-playback bridge mode."""
+        data = build_camilladsp_bridge_config(
+            audio_cfg,
+            volume_cfg,
+            capture_device=capture_device,
+            capture_rate=capture_rate,
+            capture_format=capture_format,
+            eq_cfg=eq_cfg,
+        )
+        return self._launch_camilla_process(
+            data,
+            audio_cfg,
+            volume_cfg,
+            log_label=f"bridge {capture_device} -> {audio_cfg.device_id}",
+        )
+
+    def _launch_camilla_process(
+        self,
+        data: dict,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        log_label: str,
+    ) -> bool:
+        self._cdsp_mode = False
+        new_yaml = yaml.safe_dump(data, sort_keys=False)
         if (
             self.running
             and self._proc
@@ -649,7 +729,7 @@ class CamillaDSPManager:
             and self.config_path.exists()
             and self.config_path.read_text(encoding="utf-8") == new_yaml
         ):
-            return
+            return True
 
         self.stop()
         _atomic_write_text(self.config_path, new_yaml)
@@ -674,10 +754,12 @@ class CamillaDSPManager:
                 text=True,
             )
             self.running = True
-            logger.info("Started CamillaDSP on %s", audio_cfg.device_id)
+            logger.info("Started CamillaDSP on %s", log_label)
+            return True
         except FileNotFoundError:
             logger.warning("camilladsp binary not found; DSP mode simulated.")
             self.running = False
+            return False
 
     def stop(self) -> None:
         if self._proc and self._proc.poll() is None:

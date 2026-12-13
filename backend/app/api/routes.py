@@ -17,6 +17,7 @@ from app.audio.alsa import (
     get_usb_device_identity,
     invalidate_usb_cache,
     list_audio_devices,
+    list_capture_devices,
     plug_wrap_device,
     select_best_pcm_format,
 )
@@ -162,6 +163,8 @@ async def get_status(request: Request) -> dict:
         "test_tone_active": _is_test_tone_running(state),
         "test_tone_file": get_active_test_tone_file(state),
         "renderers": state.orchestrator.get_renderers_status(cfg),
+        "bluetooth": state.orchestrator.renderers["bluetooth"].get_status(),
+        "usb_input": state.orchestrator.renderers["usb_input"].get_status(cfg),
         "audio_health": await get_audio_health(state, cfg),
     }
 
@@ -228,6 +231,13 @@ async def get_config(request: Request) -> dict:
 @router.get("/audio/devices")
 async def get_audio_devices() -> list[dict]:
     return [asdict(d) for d in list_audio_devices()]
+
+
+@router.get("/audio/capture-devices")
+async def get_audio_capture_devices() -> dict:
+    """List attached USB Audio capture interfaces (including Audinate Dante AVIO USB)."""
+    devices = list_capture_devices()
+    return {"status": "ok", "count": len(devices), "devices": devices}
 
 
 def _is_test_tone_running(state) -> bool:
@@ -583,6 +593,7 @@ async def update_renderers_config(payload: RenderersConfig, request: Request) ->
     payload.dlna.device_name = name
     payload.slimproto.device_name = name
     payload.googlecast.device_name = name
+    payload.bluetooth.device_name = name
     previous_renderers = cfg.renderers.model_copy(deep=True)
     cfg.renderers = payload
     state.config_store.save(cfg)
@@ -1147,6 +1158,62 @@ async def get_aes67_streams(request: Request) -> dict:
     renderer = request.app.state.orchestrator.renderers.get("aes67")
     streams = renderer.get_discovered() if renderer is not None else []
     return {"streams": streams}
+
+
+class USBInputToggleRequest(BaseModel):
+    active: bool
+
+
+@router.get("/bluetooth/status")
+async def get_bluetooth_status(request: Request) -> dict:
+    bt = request.app.state.orchestrator.renderers.get("bluetooth")
+    return bt.get_status() if bt is not None else {"installed": False, "running": False}
+
+
+@router.post("/bluetooth/pair")
+async def trigger_bluetooth_pairing(request: Request, timeout_sec: int = 60) -> dict:
+    """Open a discoverable Bluetooth pairing window for inbound A2DP connections."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    bt = state.orchestrator.renderers.get("bluetooth")
+    if bt is None or not bt.is_enabled(cfg):
+        raise HTTPException(
+            status_code=409, detail="Enable Bluetooth (A2DP) in Services before pairing."
+        )
+    res = await bt.trigger_pairing_window(
+        duration_sec=max(10, min(300, timeout_sec)),
+        auto_trust=cfg.renderers.bluetooth.auto_trust,
+    )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=500, detail=str(res.get("error") or "Bluetooth pairing failed")
+        )
+    return {"status": "ok", "message": f"Pairing mode enabled for {timeout_sec} seconds.", **res}
+
+
+@router.get("/inputs/usb/status")
+async def get_usb_input_status(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    usb_in = state.orchestrator.renderers.get("usb_input")
+    return usb_in.get_status(cfg) if usb_in is not None else {"enabled": False, "routing": False}
+
+
+@router.post("/inputs/usb/toggle")
+async def toggle_usb_input_routing(payload: USBInputToggleRequest, request: Request) -> dict:
+    """Start or stop the CamillaDSP capture-to-playback bridge for Dante AVIO / USB Audio In."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    usb_in = state.orchestrator.renderers.get("usb_input")
+    if usb_in is None:
+        raise HTTPException(status_code=404, detail="USB input adapter unavailable")
+    if payload.active:
+        res = await usb_in.activate_routing(cfg, state.orchestrator)
+        if not res.get("ok"):
+            raise HTTPException(status_code=409, detail=str(res.get("error") or "Routing failed"))
+        return {"status": "ok", **res}
+    res = await usb_in.deactivate_routing(cfg, state.orchestrator)
+    return {"status": "ok", **res}
 
 
 @router.post("/modules/{module_id}/update")

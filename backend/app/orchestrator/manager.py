@@ -19,11 +19,13 @@ from app.config import HydraConfig, RenderersConfig
 from app.renderers.aes67 import AES67Renderer
 from app.renderers.airplay import AirPlayRenderer
 from app.renderers.base import RendererAdapter
+from app.renderers.bluetooth import BluetoothRenderer
 from app.renderers.dlna import DLNARenderer
 from app.renderers.googlecast import GoogleCastRenderer
 from app.renderers.qobuz import QobuzRenderer
 from app.renderers.slimproto import SlimprotoRenderer
 from app.renderers.spotify import SpotifyRenderer
+from app.renderers.usb_input import USBInputRenderer
 from app.renderers.vban import VBANRenderer
 
 logger = logging.getLogger(__name__)
@@ -59,6 +61,8 @@ class StreamOrchestrator:
             "dlna": DLNARenderer(),
             "slimproto": SlimprotoRenderer(),
             "googlecast": GoogleCastRenderer(),
+            "bluetooth": BluetoothRenderer(),
+            "usb_input": USBInputRenderer(),
             "vban": VBANRenderer(),
             "aes67": AES67Renderer(),
         }
@@ -182,6 +186,13 @@ class StreamOrchestrator:
             )
             self._cancel_pause_timer()
             self._release_lock()
+            if prev == "usb_input" and self.pipeline.usb_bridge_active:
+                self.pipeline.stop_usb_bridge(
+                    cfg.audio,
+                    cfg.volume,
+                    capture_rate=self._active_capture_rate,
+                    eq_cfg=cfg.eq,
+                )
             if prev in self.renderers and self.renderers[prev].is_enabled(cfg):
                 self.renderers[prev].stop()
                 await asyncio.sleep(0.4)
@@ -254,6 +265,13 @@ class StreamOrchestrator:
         prev = self.stream.active_source
         self._cancel_pause_timer()
         self._release_lock()
+        if prev == "usb_input" and self.pipeline.usb_bridge_active:
+            self.pipeline.stop_usb_bridge(
+                cfg.audio,
+                cfg.volume,
+                capture_rate=self._active_capture_rate,
+                eq_cfg=cfg.eq,
+            )
         if prev and prev in self.renderers and self.renderers[prev].is_enabled(cfg):
             self.renderers[prev].start(cfg, self._current_alsa_device)
 

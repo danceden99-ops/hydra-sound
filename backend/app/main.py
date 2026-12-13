@@ -358,6 +358,8 @@ async def ws_status(websocket: WebSocket) -> None:
                     ),
                     "test_tone_file": get_active_test_tone_file(state),
                     "renderers": state.orchestrator.get_renderers_status(cfg),
+                    "bluetooth": state.orchestrator.renderers["bluetooth"].get_status(),
+                    "usb_input": state.orchestrator.renderers["usb_input"].get_status(cfg),
                     "audio_health": await get_audio_health(state, cfg),
                 }
             )
