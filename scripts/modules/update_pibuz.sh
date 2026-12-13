@@ -20,6 +20,7 @@ if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! c
   rm -rf "$TMP_DIR"
 fi
 
+export HOME="${HOME:-/root}"
 if ! command -v cargo >/dev/null 2>&1; then
   apt-get update && apt-get install -y cargo rustc libasound2-dev pkg-config
 fi

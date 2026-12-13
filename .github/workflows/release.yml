@@ -113,8 +113,8 @@ jobs:
             set -euo pipefail
             export DEBIAN_FRONTEND=noninteractive
             apt-get update && apt-get install -y --no-install-recommends \
-              ca-certificates clang generate-ninja git libavcodec-dev libavformat-dev \
-              libavutil-dev libsdl2-dev libswresample-dev lld ninja-build patch pkg-config python3
+              build-essential ca-certificates generate-ninja git libavcodec-dev libavformat-dev \
+              libavutil-dev libsdl2-dev libswresample-dev ninja-build patch pkg-config python3
             mkdir -p /src && cd /src
             git clone --depth 1 https://github.com/rgerganov/shanocast.git
             SHANO_COMMIT=$(git -C shanocast rev-parse --short=7 HEAD)
@@ -125,7 +125,8 @@ jobs:
             patch -p1 < ../shanocast/shanocast.patch
             sed -i "s/sysroot_platform = \"bullseye\"/sysroot_platform = \"\"/" build/config/sysroot.gni || true
             sed -i "s/--target=aarch64-linux-gnu//g" build/config/BUILD.gn || true
-            gn gen out/Default --args="is_clang=true cast_allow_developer_certificate=true have_ffmpeg=true have_libsdl2=true treat_warnings_as_errors=false"
+            find build -type f \( -name "*.gn" -o -name "*.gni" \) -exec sed -i "s/\"-Werror\"/\"-Wno-error\"/g" {} + || true
+            gn gen out/Default --args="is_clang=false cast_allow_developer_certificate=true have_ffmpeg=true have_libsdl2=true"
             ninja -C out/Default cast_receiver
             install -m 0755 out/Default/cast_receiver /out/shanocast
             printf "%s\n" "$SHANO_COMMIT" > /out/shanocast.version

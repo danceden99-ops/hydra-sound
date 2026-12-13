@@ -626,6 +626,52 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
                 timeout=60,
                 check=False,
             )
+            # Also refresh optional prebuilt bundles if already installed on this Pi
+            if shutil.which("bluealsa"):
+                bash_script = Path(repo_root) / "scripts" / "modules" / "update_bluealsa.sh"
+                if bash_script.is_file():
+                    bt_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/bluealsa-arm64.tar.gz"
+                    subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            (
+                                f'TMP=$(mktemp -d) && curl -fsSL "{bt_url}" -o "$TMP/bluealsa-arm64.tar.gz" '
+                                f'&& curl -fsSL "{bt_url}.sha256" -o "$TMP/bluealsa-arm64.tar.gz.sha256" '
+                                '&& (cd "$TMP" && sha256sum -c bluealsa-arm64.tar.gz.sha256) '
+                                '&& mkdir -p "$TMP/ex" /etc/dbus-1/system.d '
+                                '&& tar -xzf "$TMP/bluealsa-arm64.tar.gz" -C "$TMP/ex" '
+                                '&& cp -a "$TMP/ex"/bluealsa* /usr/bin/ '
+                                '&& rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version '
+                                '&& cp -a "$TMP/ex"/lib*.so* /usr/lib/ '
+                                '&& ([ ! -f "$TMP/ex/bluealsa.conf" ] || cp -a "$TMP/ex/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf) '
+                                '&& ldconfig; rm -rf "$TMP"'
+                            ),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+            if shutil.which("shanocast"):
+                sc_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/shanocast-arm64.tar.gz"
+                subprocess.run(
+                    [
+                        "bash",
+                        "-c",
+                        (
+                            f'TMP=$(mktemp -d) && curl -fsSL "{sc_url}" -o "$TMP/shanocast-arm64.tar.gz" '
+                            f'&& curl -fsSL "{sc_url}.sha256" -o "$TMP/shanocast-arm64.tar.gz.sha256" '
+                            '&& (cd "$TMP" && sha256sum -c shanocast-arm64.tar.gz.sha256) '
+                            '&& tar -xzf "$TMP/shanocast-arm64.tar.gz" -C /usr/local/bin shanocast shanocast.version '
+                            '&& chmod +x /usr/local/bin/shanocast; rm -rf "$TMP"'
+                        ),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
         return {"ok": True, "tag": clean_tag, "restart_required": True}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

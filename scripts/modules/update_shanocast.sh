@@ -39,7 +39,7 @@ mkdir -p "${SRC_DIR}"
 echo "==> Step 1: Installing openscreen/shanocast build dependencies..."
 apt-get update
 apt-get install -y --no-install-recommends \
-  clang \
+  build-essential \
   generate-ninja \
   git \
   libavcodec-dev \
@@ -47,7 +47,6 @@ apt-get install -y --no-install-recommends \
   libavutil-dev \
   libsdl2-dev \
   libswresample-dev \
-  lld \
   ninja-build \
   patch \
   pkg-config \
@@ -79,9 +78,10 @@ fi
 if [[ -f build/config/BUILD.gn ]]; then
   sed -i 's/--target=aarch64-linux-gnu//g' build/config/BUILD.gn || true
 fi
+find build -type f \( -name "*.gn" -o -name "*.gni" \) -exec sed -i 's/"-Werror"/"-Wno-error"/g' {} + || true
 
 echo "==> Step 5: Configuring with gn and building cast_receiver with ninja..."
-gn gen out/Default --args='is_clang=true cast_allow_developer_certificate=true have_ffmpeg=true have_libsdl2=true treat_warnings_as_errors=false'
+gn gen out/Default --args='is_clang=false cast_allow_developer_certificate=true have_ffmpeg=true have_libsdl2=true'
 ninja -C out/Default cast_receiver
 
 echo "==> Step 6: Installing /usr/local/bin/shanocast (${SHANO_COMMIT})..."
