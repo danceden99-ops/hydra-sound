@@ -49,6 +49,7 @@ apt-get install -y --no-install-recommends \
   libswresample-dev \
   lld \
   ninja-build \
+  patch \
   pkg-config \
   python3
 
@@ -70,7 +71,7 @@ git checkout 934f2462ad01c407a596641dbc611df49e2017b4
 git submodule update --init --recursive --depth 1
 
 echo "==> Step 4: Applying shanocast.patch..."
-git apply ../shanocast/shanocast.patch
+patch -p1 < ../shanocast/shanocast.patch
 
 if [[ -f build/config/sysroot.gni ]]; then
   sed -i 's/sysroot_platform = "bullseye"/sysroot_platform = ""/' build/config/sysroot.gni || true
