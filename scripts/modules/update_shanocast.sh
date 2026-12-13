@@ -40,10 +40,11 @@ git clone --depth 1 https://github.com/rgerganov/shanocast.git
 SHANO_COMMIT="$(git -C shanocast rev-parse --short=7 HEAD)"
 echo "shanocast commit: ${SHANO_COMMIT}"
 
-echo "==> Step 3: Cloning Chromium openscreen (commit 2a4dbe65)..."
+echo "==> Step 3: Cloning Chromium openscreen (with submodules)..."
 git clone https://chromium.googlesource.com/openscreen
 cd openscreen
-git checkout 2a4dbe65
+git checkout 934f2462ad01c407a596641dbc611df49e2017b4
+git submodule update --init --recursive --depth 1
 
 echo "==> Step 4: Applying shanocast.patch..."
 git apply ../shanocast/shanocast.patch

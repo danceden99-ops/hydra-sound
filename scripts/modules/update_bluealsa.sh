@@ -52,13 +52,10 @@ make install
 ldconfig
 
 export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-if ! pkg-config --exists libopenaptx; then
-  PC_FILE="$(find /usr -name 'libopenaptx.pc' 2>/dev/null | head -n1 || true)"
+if ! pkg-config --exists openaptx; then
+  PC_FILE="$(find /usr -name 'openaptx.pc' 2>/dev/null | head -n1 || true)"
   if [[ -n "${PC_FILE}" ]]; then
     export PKG_CONFIG_PATH="$(dirname "${PC_FILE}"):${PKG_CONFIG_PATH}"
-  else
-    export APTX_CFLAGS="-I/usr/include"
-    export APTX_LIBS="-lopenaptx"
   fi
 fi
 
@@ -75,8 +72,7 @@ autoreconf -fiv
   --enable-cli \
   --enable-aac \
   --enable-aptx \
-  --enable-aptx-hd \
-  --with-libopenaptx
+  --enable-aptx-hd
 make -j"$(nproc)"
 make install
 ldconfig
