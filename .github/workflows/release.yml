@@ -73,10 +73,74 @@ jobs:
           tar -czvf hydra-sound-arm64-binaries.tar.gz -C ./dist/bin librespot go-librespot go-librespot.version pibuz libasound_module_pcm_cdsp.so squeezelite
           sha256sum hydra-sound-arm64-binaries.tar.gz > hydra-sound-arm64-binaries.tar.gz.sha256
 
+      - name: Build bluez-alsa bundle (Debian Trixie ABI)
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/dist/bluealsa"
+          docker run --rm -v "${GITHUB_WORKSPACE}/dist/bluealsa:/out" debian:trixie-slim bash -c '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update && apt-get install -y --no-install-recommends \
+              autoconf automake build-essential ca-certificates cmake git \
+              libasound2-dev libbluetooth-dev libdbus-1-dev libglib2.0-dev \
+              libsbc-dev libsndfile1-dev libtool pkg-config
+            mkdir -p /src /pkg/usr/bin /pkg/usr/lib /pkg/etc/dbus-1/system.d
+            cd /src
+            git clone --depth 1 https://github.com/mstorsjo/fdk-aac.git
+            cd fdk-aac && autoreconf -fiv && ./configure --prefix=/usr --disable-static && make -j"$(nproc)" && make install && make install DESTDIR=/pkg && ldconfig
+            cd /src
+            git clone --depth 1 https://github.com/Arkq/openaptx.git
+            cd openaptx && mkdir -p build && cd build && cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib .. && make -j"$(nproc)" && make install && make install DESTDIR=/pkg && ldconfig
+            cd /src
+            git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git || git clone --depth 1 https://github.com/Arkq/bluez-alsa.git
+            cd bluez-alsa && autoreconf -fiv
+            PKG_CONFIG_PATH=/usr/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig ./configure \
+              --prefix=/usr --sysconfdir=/etc --enable-aplay --enable-cli --enable-aac --enable-aptx --enable-aptx-hd
+            make -j"$(nproc)" && make install DESTDIR=/pkg
+            cp -a /pkg/usr/bin/bluealsa* /out/
+            cp -a /pkg/usr/lib/libfdk-aac.so* /pkg/usr/lib/libaptx.so* /out/
+            if [[ -f /pkg/etc/dbus-1/system.d/bluealsa.conf ]]; then
+              cp -a /pkg/etc/dbus-1/system.d/bluealsa.conf /out/bluealsa.conf
+            fi
+            LD_LIBRARY_PATH=/out /out/bluealsa --version | head -n 1 > /out/bluealsa.version || true
+          '
+          tar -czvf bluealsa-arm64.tar.gz -C ./dist/bluealsa .
+          sha256sum bluealsa-arm64.tar.gz > bluealsa-arm64.tar.gz.sha256
+
+      - name: Build shanocast bundle (Debian Trixie ABI)
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/dist/shanocast"
+          docker run --rm -v "${GITHUB_WORKSPACE}/dist/shanocast:/out" debian:trixie-slim bash -c '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update && apt-get install -y --no-install-recommends \
+              ca-certificates clang generate-ninja git libavcodec-dev libavformat-dev \
+              libavutil-dev libsdl2-dev libswresample-dev lld ninja-build pkg-config python3
+            mkdir -p /src && cd /src
+            git clone --depth 1 https://github.com/rgerganov/shanocast.git
+            SHANO_COMMIT=$(git -C shanocast rev-parse --short=7 HEAD)
+            git clone https://chromium.googlesource.com/openscreen
+            cd openscreen
+            git checkout 934f2462ad01c407a596641dbc611df49e2017b4
+            git submodule update --init --recursive --depth 1
+            git apply ../shanocast/shanocast.patch
+            sed -i "s/sysroot_platform = \"bullseye\"/sysroot_platform = \"\"/" build/config/sysroot.gni || true
+            sed -i "s/--target=aarch64-linux-gnu//g" build/config/BUILD.gn || true
+            gn gen out/Default --args="is_clang=true cast_allow_developer_certificate=true have_ffmpeg=true have_libsdl2=true treat_warnings_as_errors=false"
+            ninja -C out/Default cast_receiver
+            install -m 0755 out/Default/cast_receiver /out/shanocast
+            printf "%s\n" "$SHANO_COMMIT" > /out/shanocast.version
+          '
+          tar -czvf shanocast-arm64.tar.gz -C ./dist/shanocast shanocast shanocast.version
+          sha256sum shanocast-arm64.tar.gz > shanocast-arm64.tar.gz.sha256
+
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             hydra-sound-arm64-binaries.tar.gz
             hydra-sound-arm64-binaries.tar.gz.sha256
+            bluealsa-arm64.tar.gz
+            bluealsa-arm64.tar.gz.sha256
+            shanocast-arm64.tar.gz
+            shanocast-arm64.tar.gz.sha256
           generate_release_notes: true

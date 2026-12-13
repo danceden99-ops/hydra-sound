@@ -9,6 +9,71 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+ASSET_URL="https://github.com/danceden99-ops/hydra-sound/releases/latest/download/bluealsa-arm64.tar.gz"
+SHA_URL="${ASSET_URL}.sha256"
+
+install_systemd_and_bluez() {
+  cat << 'EOF' > /etc/systemd/system/bluealsa.service
+[Unit]
+Description=Bluez-ALSA A2DP Audio Sink Engine
+Documentation=https://github.com/Arkq/bluez-alsa
+After=bluetooth.service sound.target
+Requires=bluetooth.service
+Wants=sound.target
+
+[Service]
+Type=dbus
+BusName=org.bluealsa
+ExecStart=/usr/bin/bluealsa -p a2dp-sink --sbc-quality=xq --syslog
+Restart=on-failure
+RestartSec=3s
+ProtectSystem=full
+ProtectHome=true
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_NICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  if [[ -f /etc/bluetooth/main.conf ]]; then
+    if ! grep -q "^Class = 0x200414" /etc/bluetooth/main.conf; then
+      sed -i 's/^#\?Class =.*/Class = 0x200414/' /etc/bluetooth/main.conf || true
+    fi
+  fi
+
+  systemctl daemon-reload
+  systemctl enable --now bluetooth.service
+  systemctl restart bluealsa.service || systemctl enable --now bluealsa.service
+}
+
+# Fast path: use prebuilt ARM64 bundle on initial install (or unless PREFER_SOURCE=1)
+if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! command -v bluealsa >/dev/null 2>&1; then
+  echo "==> Checking for prebuilt bluez-alsa ARM64 bundle..."
+  TMP_DIR=$(mktemp -d)
+  if curl -fsSL "$ASSET_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz" \
+    && curl -fsSL "$SHA_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz.sha256" \
+    && (cd "$TMP_DIR" && sha256sum -c bluealsa-arm64.tar.gz.sha256); then
+    echo "==> Installing runtime dependencies (bluez, libsbc1)..."
+    apt-get update && apt-get install -y --no-install-recommends bluez libsbc1
+    mkdir -p "$TMP_DIR/extract" /etc/dbus-1/system.d
+    tar -xzf "$TMP_DIR/bluealsa-arm64.tar.gz" -C "$TMP_DIR/extract"
+    cp -a "$TMP_DIR/extract"/bluealsa* /usr/bin/
+    rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version
+    chmod +x /usr/bin/bluealsa /usr/bin/bluealsa-aplay /usr/bin/bluealsa-cli 2>/dev/null || true
+    cp -a "$TMP_DIR/extract"/lib*.so* /usr/lib/
+    if [[ -f "$TMP_DIR/extract/bluealsa.conf" ]]; then
+      cp -a "$TMP_DIR/extract/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf
+    fi
+    ldconfig
+    rm -rf "$TMP_DIR"
+    install_systemd_and_bluez
+    echo "==> Installed prebuilt bluez-alsa: $(/usr/bin/bluealsa --version 2>&1 | head -n 1)"
+    exit 0
+  fi
+  rm -rf "$TMP_DIR"
+  echo "==> Prebuilt bundle unavailable; building from source..."
+fi
+
 SRC_DIR="/usr/local/src/bluealsa-build"
 rm -rf "${SRC_DIR}"
 mkdir -p "${SRC_DIR}"
@@ -78,37 +143,7 @@ make install
 ldconfig
 
 echo "==> Step 5: Installing systemd unit & BlueZ defaults..."
-cat << 'EOF' > /etc/systemd/system/bluealsa.service
-[Unit]
-Description=Bluez-ALSA A2DP Audio Sink Engine
-Documentation=https://github.com/Arkq/bluez-alsa
-After=bluetooth.service sound.target
-Requires=bluetooth.service
-Wants=sound.target
-
-[Service]
-Type=dbus
-BusName=org.bluealsa
-ExecStart=/usr/bin/bluealsa -p a2dp-sink --sbc-quality=xq --syslog
-Restart=on-failure
-RestartSec=3s
-ProtectSystem=full
-ProtectHome=true
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_NICE
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-if [[ -f /etc/bluetooth/main.conf ]]; then
-  if ! grep -q "^Class = 0x200414" /etc/bluetooth/main.conf; then
-    sed -i 's/^#\?Class =.*/Class = 0x200414/' /etc/bluetooth/main.conf || true
-  fi
-fi
-
-systemctl daemon-reload
-systemctl enable --now bluetooth.service
-systemctl enable --now bluealsa.service
+install_systemd_and_bluez
 
 echo "==> Validating bluealsa..."
 /usr/bin/bluealsa --version || true

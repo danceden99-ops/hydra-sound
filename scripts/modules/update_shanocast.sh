@@ -9,6 +9,29 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+ASSET_URL="https://github.com/danceden99-ops/hydra-sound/releases/latest/download/shanocast-arm64.tar.gz"
+SHA_URL="${ASSET_URL}.sha256"
+
+# Fast path: use prebuilt ARM64 bundle on initial install (or unless PREFER_SOURCE=1)
+if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! command -v shanocast >/dev/null 2>&1; then
+  echo "==> Checking for prebuilt shanocast ARM64 bundle..."
+  TMP_DIR=$(mktemp -d)
+  if curl -fsSL "$ASSET_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz" \
+    && curl -fsSL "$SHA_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz.sha256" \
+    && (cd "$TMP_DIR" && sha256sum -c shanocast-arm64.tar.gz.sha256); then
+    echo "==> Installing runtime dependencies (SDL2, FFmpeg libs)..."
+    apt-get update && apt-get install -y --no-install-recommends \
+      libsdl2-2.0-0 libavcodec61 libavformat61 libavutil59 libswresample5 || true
+    tar -xzf "$TMP_DIR/shanocast-arm64.tar.gz" -C /usr/local/bin shanocast shanocast.version
+    chmod +x /usr/local/bin/shanocast
+    rm -rf "$TMP_DIR"
+    echo "==> Installed prebuilt shanocast: $(cat /usr/local/bin/shanocast.version 2>/dev/null || echo ok)"
+    exit 0
+  fi
+  rm -rf "$TMP_DIR"
+  echo "==> Prebuilt bundle unavailable; building from source..."
+fi
+
 SRC_DIR="/usr/local/src/shanocast-build"
 rm -rf "${SRC_DIR}"
 mkdir -p "${SRC_DIR}"
