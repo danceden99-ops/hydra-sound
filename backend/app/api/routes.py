@@ -724,6 +724,8 @@ async def update_network_config(payload: NetworkConfig, request: Request) -> dic
     if payload.wifi_password == "********":
         payload.wifi_password = cfg.network.wifi_password
     payload.wifi_power_save = cfg.network.wifi_power_save  # only changed via its own endpoint
+    payload.wifi_enabled = cfg.network.wifi_enabled
+    payload.wifi_band = cfg.network.wifi_band
     cfg.network = payload
     state.config_store.save(cfg)
     res = state.network_manager.apply(cfg.network)
@@ -739,6 +741,42 @@ async def scan_wifi_networks(request: Request, country: str = "") -> list[dict]:
 
 class WifiPowerSaveRequest(BaseModel):
     enabled: bool
+
+
+class WifiBandRequest(BaseModel):
+    band: Literal["auto", "2.4ghz", "5ghz"]
+
+
+@router.get("/network/wifi/radio")
+async def get_wifi_radio(request: Request) -> dict:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    return await asyncio.to_thread(request.app.state.network_manager.get_wifi_radio_status, cfg.network)
+
+
+@router.post("/network/wifi/radio")
+async def set_wifi_radio(payload: WifiPowerSaveRequest, request: Request) -> dict:
+    state = request.app.state
+    res = await asyncio.to_thread(state.network_manager.set_wifi_radio, payload.enabled)
+    if res.get("ok"):
+        cfg: HydraConfig = state.config_store.get()
+        cfg.network.wifi_enabled = payload.enabled
+        state.config_store.save(cfg)
+        res["status"] = await asyncio.to_thread(state.network_manager.get_wifi_radio_status, cfg.network)
+    return res
+
+
+@router.post("/network/wifi/band")
+async def set_wifi_band(payload: WifiBandRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    res = await asyncio.to_thread(
+        state.network_manager.set_wifi_band, payload.band, cfg.network.wifi_ssid
+    )
+    if res.get("ok"):
+        cfg.network.wifi_band = payload.band
+        state.config_store.save(cfg)
+        res["status"] = await asyncio.to_thread(state.network_manager.get_wifi_radio_status, cfg.network)
+    return res
 
 
 @router.get("/network/wifi/power-save")
@@ -771,9 +809,13 @@ async def connect_wifi_network(payload: WiFiConnectRequest, request: Request) ->
     cfg.network.wifi_ssid = payload.ssid
     cfg.network.wifi_password = password
     cfg.network.wifi_country = (payload.country or "US").strip().upper()
+    cfg.network.wifi_enabled = True
     state.config_store.save(cfg)
     return state.network_manager.connect_wifi(
-        payload.ssid, password, country=cfg.network.wifi_country
+        payload.ssid,
+        password,
+        country=cfg.network.wifi_country,
+        band=cfg.network.wifi_band,
     )
 
 

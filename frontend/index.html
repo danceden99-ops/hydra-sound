@@ -693,15 +693,48 @@
         <p id="wifi-status-msg" class="hint"></p>
         <div class="service-item" style="margin-top: 12px;">
           <div class="card-header">
+            <strong>Wi-Fi Radio, Band &amp; Power Saving</strong>
+            <div class="row-actions">
+              <span class="badge" id="wifi-radio-badge" hidden></span>
+              <span class="badge" id="wifi-ps-badge" hidden></span>
+            </div>
+          </div>
+          <p class="hint">Disable Wi-Fi completely when using Ethernet to eliminate 2.4 GHz radio interference with Bluetooth, or force 5 GHz only to keep Wi-Fi off the 2.4 GHz Bluetooth band.</p>
+
+          <div class="form-grid" style="margin-top: 10px;">
+            <div>
+              <div id="wifi-radio-info" class="hint">Checking Wi-Fi radio…</div>
+              <div class="row-actions" style="margin-top: 8px;">
+                <button class="btn btn-outline" id="btn-wifi-radio-toggle" disabled>Disable Wi-Fi</button>
+              </div>
+              <p id="wifi-radio-msg" class="hint"></p>
+            </div>
+
+            <div>
+              <label>
+                Wi-Fi Frequency Band
+                <select id="wifi-band-select">
+                  <option value="auto">Auto (2.4 GHz &amp; 5 GHz)</option>
+                  <option value="5ghz">5 GHz Only (Recommended for Bluetooth)</option>
+                  <option value="2.4ghz">2.4 GHz Only</option>
+                </select>
+              </label>
+              <div class="row-actions" style="margin-top: 8px;">
+                <button class="btn btn-outline" id="btn-wifi-band-apply">Apply Band</button>
+              </div>
+              <p id="wifi-band-msg" class="hint"></p>
+            </div>
+          </div>
+
+          <div style="margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.08);">
             <strong>Wi-Fi Power Saving</strong>
-            <span class="badge" id="wifi-ps-badge" hidden></span>
+            <p class="hint">Wi-Fi power saving can cause latency spikes and audio glitches. Turning it off is recommended for streaming. The setting is saved and re-applied after every reboot.</p>
+            <div id="wifi-ps-info" class="hint">Checking…</div>
+            <div class="row-actions" style="margin-top: 10px;">
+              <button class="btn btn-outline" id="btn-wifi-ps-toggle" disabled>Turn Power Saving Off</button>
+            </div>
+            <p id="wifi-ps-msg" class="hint"></p>
           </div>
-          <p class="hint">Wi-Fi power saving can cause latency spikes and audio glitches. Turning it off is recommended for streaming. The setting is saved and re-applied after every reboot.</p>
-          <div id="wifi-ps-info" class="hint">Checking…</div>
-          <div class="row-actions" style="margin-top: 10px;">
-            <button class="btn btn-outline" id="btn-wifi-ps-toggle" disabled>Turn Power Saving Off</button>
-          </div>
-          <p id="wifi-ps-msg" class="hint"></p>
         </div>
       </div>
     </section>

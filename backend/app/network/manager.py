@@ -432,23 +432,196 @@ class NetworkManager:
             return
         self.set_wifi_power_save(cfg.wifi_power_save == "on")
 
-    def connect_wifi(self, ssid: str, password: str = "", country: str = "") -> dict[str, object]:
+    def connect_wifi(
+        self, ssid: str, password: str = "", country: str = "", band: str = "auto"
+    ) -> dict[str, object]:
         """Connect `wlan0` to a Wi-Fi SSID using NetworkManager."""
         if country:
             self.set_wifi_country(country)
         if not ssid.strip():
             return {"ok": False, "error": "Wi-Fi SSID cannot be empty."}
+        if shutil.which("rfkill"):
+            subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3, check=False)
+        if shutil.which("nmcli"):
+            subprocess.run(["nmcli", "radio", "wifi", "on"], capture_output=True, timeout=3, check=False)
         cmd = ["nmcli", "dev", "wifi", "connect", ssid.strip()]
         if password:
             cmd.extend(["password", password])
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+            ok = res.returncode == 0
+            if ok and band in {"2.4ghz", "5ghz"}:
+                self.set_wifi_band(band, ssid=ssid.strip())
             return {
-                "ok": res.returncode == 0,
+                "ok": ok,
                 "output": (res.stdout or res.stderr).strip(),
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    _BAND_TO_NM = {"auto": "", "2.4ghz": "bg", "5ghz": "a"}
+    _NM_TO_BAND = {"": "auto", "--": "auto", "bg": "2.4ghz", "a": "5ghz"}
+
+    def get_wifi_radio_status(self, cfg: NetworkConfig) -> dict[str, object]:
+        """Return live Wi-Fi radio state, configured band lock, and live frequency."""
+        iface = self.find_wifi_interface()
+        wifi_enabled: bool | None = None
+        if shutil.which("nmcli"):
+            try:
+                res = subprocess.run(
+                    ["nmcli", "radio", "wifi"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                out = (res.stdout or "").strip().lower()
+                if out in {"enabled", "disabled"}:
+                    wifi_enabled = out == "enabled"
+            except Exception:
+                logger.debug("nmcli radio wifi check failed", exc_info=True)
+        if wifi_enabled is None:
+            wifi_enabled = cfg.wifi_enabled
+
+        live_freq_mhz: int | None = None
+        live_band: str | None = None
+        if iface and wifi_enabled and shutil.which("iw"):
+            try:
+                out = subprocess.run(
+                    ["iw", "dev", iface, "link"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                ).stdout
+                m = re.search(r"freq:\s*(\d+)", out, re.IGNORECASE)
+                if m:
+                    live_freq_mhz = int(m.group(1))
+                    if 2400 <= live_freq_mhz < 2500:
+                        live_band = "2.4 GHz"
+                    elif 5000 <= live_freq_mhz < 5925:
+                        live_band = "5 GHz"
+                    elif live_freq_mhz >= 5925:
+                        live_band = "6 GHz"
+            except Exception:
+                logger.debug("iw dev link failed", exc_info=True)
+
+        band = cfg.wifi_band
+        con = self._find_wifi_nm_connection(iface, ssid=cfg.wifi_ssid)
+        if con and shutil.which("nmcli"):
+            try:
+                res = subprocess.run(
+                    ["nmcli", "-g", "802-11-wireless.band", "connection", "show", con],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                raw = (res.stdout or "").strip().lower()
+                if raw in self._NM_TO_BAND:
+                    band = self._NM_TO_BAND[raw]
+            except Exception:
+                pass
+
+        return {
+            "available": bool(iface or shutil.which("nmcli")),
+            "interface": iface,
+            "wifi_enabled": wifi_enabled,
+            "persisted_enabled": cfg.wifi_enabled,
+            "band": band,
+            "live_band": live_band,
+            "live_freq_mhz": live_freq_mhz,
+            "connection_name": con,
+        }
+
+    def set_wifi_radio(self, enabled: bool) -> dict[str, object]:
+        """Enable or disable the Wi-Fi radio via NetworkManager (and rfkill)."""
+        if not shutil.which("nmcli"):
+            return {"ok": False, "error": "NetworkManager (nmcli) is not installed."}
+        if enabled and shutil.which("rfkill"):
+            subprocess.run(["rfkill", "unblock", "wifi"], capture_output=True, timeout=3, check=False)
+        state = "on" if enabled else "off"
+        try:
+            res = subprocess.run(
+                self._priv(["nmcli", "radio", "wifi", state]),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if res.returncode != 0:
+                return {"ok": False, "error": (res.stderr or res.stdout or "nmcli failed").strip()}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        logger.info("Wi-Fi radio set to %s", state)
+        return {"ok": True, "wifi_enabled": enabled}
+
+    def set_wifi_band(self, band: str, ssid: str = "") -> dict[str, object]:
+        """Lock Wi-Fi connection profile to auto, 2.4 GHz (bg), or 5 GHz (a)."""
+        if band not in self._BAND_TO_NM:
+            return {"ok": False, "error": f"Invalid Wi-Fi band: {band}"}
+        if not shutil.which("nmcli"):
+            return {"ok": False, "error": "NetworkManager (nmcli) is not installed."}
+        iface = self.find_wifi_interface()
+        con = self._find_wifi_nm_connection(iface, ssid=ssid)
+        if not con:
+            logger.info("Saved Wi-Fi band preference '%s' (no NM profile yet)", band)
+            return {
+                "ok": True,
+                "band": band,
+                "applied_now": False,
+                "message": "Saved band preference; it will apply when you connect to a Wi-Fi network.",
+            }
+        nm_band = self._BAND_TO_NM[band]
+        try:
+            res = subprocess.run(
+                self._priv(["nmcli", "connection", "modify", con, "802-11-wireless.band", nm_band]),
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if res.returncode != 0:
+                return {"ok": False, "error": (res.stderr or res.stdout or "nmcli modify failed").strip()}
+            active = self._find_nm_connection(iface) if iface else None
+            if active == con:
+                subprocess.run(
+                    self._priv(["nmcli", "connection", "up", con]),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        logger.info("Wi-Fi band on profile '%s' set to %s (nm=%r)", con, band, nm_band)
+        return {"ok": True, "band": band, "applied_now": True, "connection_name": con}
+
+    def _find_wifi_nm_connection(self, interface: str | None, ssid: str = "") -> str | None:
+        if interface:
+            active = self._find_nm_connection(interface)
+            if active:
+                return active
+        try:
+            res = subprocess.run(
+                ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            wifi_cons: list[str] = []
+            for line in res.stdout.splitlines():
+                parts = line.rsplit(":", 1)
+                if len(parts) == 2 and parts[1] == "802-11-wireless":
+                    wifi_cons.append(parts[0])
+            if ssid and ssid in wifi_cons:
+                return ssid
+            if wifi_cons:
+                return wifi_cons[0]
+        except Exception:
+            pass
+        return None
 
     @staticmethod
     def _find_nm_connection(interface: str) -> str | None:

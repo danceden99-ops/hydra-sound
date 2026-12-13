@@ -31,7 +31,7 @@ const SETTINGS_TABS = {
   ir: { endpoint: "/api/config/ir", ignore: [] },
   network: {
     endpoint: "/api/config/network",
-    ignore: ["wifi-scan-list", "wifi-country", "wifi-ssid", "wifi-pass"],
+    ignore: ["wifi-scan-list", "wifi-country", "wifi-ssid", "wifi-pass", "wifi-band-select"],
   },
 };
 const TAB_LABELS = {
@@ -1093,12 +1093,95 @@ $("btn-connect-wifi").addEventListener("click", async () => {
     country: $("wifi-country").value.trim().toUpperCase() || "US",
   });
   $("wifi-status-msg").textContent = res.ok ? `Connected to ${ssid}` : (res.error || res.output || "Connection failed");
+  if (res.ok) {
+    loadWifiRadio();
+    loadWifiPowerSave();
+  }
   showToast(res.ok ? `Connected to ${ssid}` : "Wi-Fi connection failed");
 });
 
 
-// Wi-Fi power saving
+// Wi-Fi radio, band & power saving
 let wifiPowerSaveOn = null;
+let wifiRadioEnabled = null;
+
+async function loadWifiRadio() {
+  const info = $("wifi-radio-info"), badge = $("wifi-radio-badge"), btn = $("btn-wifi-radio-toggle");
+  if (!info || !btn) return;
+  try {
+    const st = await api("/api/network/wifi/radio");
+    renderWifiRadio(st);
+  } catch {
+    info.textContent = "Could not read Wi-Fi radio status.";
+  }
+}
+
+function renderWifiRadio(st) {
+  const info = $("wifi-radio-info"), badge = $("wifi-radio-badge"), btn = $("btn-wifi-radio-toggle");
+  const bandSel = $("wifi-band-select"), bandMsg = $("wifi-band-msg");
+  if (!st.available) {
+    wifiRadioEnabled = null;
+    if (badge) {
+      badge.hidden = false;
+      badge.textContent = "Wi-Fi N/A";
+      badge.className = "badge";
+    }
+    info.textContent = "No Wi-Fi adapter or NetworkManager detected.";
+    btn.disabled = true;
+    return;
+  }
+  wifiRadioEnabled = !!st.wifi_enabled;
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = wifiRadioEnabled ? "Wi-Fi ON" : "Wi-Fi OFF";
+    badge.className = "badge " + (wifiRadioEnabled ? "badge-success" : "badge-accent");
+  }
+  const liveBand = st.live_band ? ` | Live: ${st.live_band}${st.live_freq_mhz ? ` (${st.live_freq_mhz} MHz)` : ""}` : "";
+  info.textContent = `Interface ${st.interface || "wlan0"}: radio ${wifiRadioEnabled ? "ENABLED" : "DISABLED"}${liveBand}`;
+  btn.textContent = wifiRadioEnabled ? "Disable Wi-Fi" : "Enable Wi-Fi";
+  btn.disabled = false;
+  if (bandSel && st.band) {
+    bandSel.value = st.band;
+  }
+  if (bandMsg && !bandMsg.textContent) {
+    const label = st.band === "5ghz" ? "5 GHz Only" : st.band === "2.4ghz" ? "2.4 GHz Only" : "Auto (2.4 & 5 GHz)";
+    bandMsg.textContent = `Active band policy: ${label}${st.connection_name ? ` (${st.connection_name})` : ""}`;
+  }
+}
+
+$("btn-wifi-radio-toggle")?.addEventListener("click", async () => {
+  if (wifiRadioEnabled === null) return;
+  const btn = $("btn-wifi-radio-toggle");
+  btn.disabled = true;
+  const target = !wifiRadioEnabled;
+  const res = await api("/api/network/wifi/radio", "POST", { enabled: target });
+  $("wifi-radio-msg").textContent = res.ok
+    ? `Wi-Fi ${target ? "enabled" : "disabled"}.`
+    : (res.error || "Failed to change Wi-Fi radio state.");
+  if (res.ok && res.status) renderWifiRadio(res.status); else await loadWifiRadio();
+  await loadWifiPowerSave();
+  showToast(res.ok ? `Wi-Fi ${target ? "enabled" : "disabled"}` : "Wi-Fi radio change failed");
+});
+
+$("btn-wifi-band-apply")?.addEventListener("click", async () => {
+  const bandSel = $("wifi-band-select"), btn = $("btn-wifi-band-apply"), msg = $("wifi-band-msg");
+  if (!bandSel || !btn) return;
+  const band = bandSel.value || "auto";
+  btn.disabled = true;
+  if (msg) msg.textContent = `Applying band policy (${band})…`;
+  try {
+    const res = await api("/api/network/wifi/band", "POST", { band });
+    if (msg) {
+      msg.textContent = res.ok
+        ? (res.message || `Wi-Fi band set to ${band}.`)
+        : (res.error || "Failed to set Wi-Fi band.");
+    }
+    if (res.ok && res.status) renderWifiRadio(res.status); else await loadWifiRadio();
+    showToast(res.ok ? "Wi-Fi band updated" : "Wi-Fi band update failed");
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 async function loadWifiPowerSave() {
   const info = $("wifi-ps-info"), badge = $("wifi-ps-badge"), btn = $("btn-wifi-ps-toggle");
@@ -1140,9 +1223,11 @@ $("btn-wifi-ps-toggle")?.addEventListener("click", async () => {
   $("wifi-ps-msg").textContent = res.ok
     ? (res.persisted_nm ? "Applied and saved for future boots." : "Applied now and will be re-applied by Hydra Sound at startup.")
     : (res.error || "Failed to change Wi-Fi power saving.");
-  if (res.ok && res.status) renderWifiPowerSave(res.status); else await loadWifiPowerSave();
+  if (res.ok && res.status) renderWifiPowerSave(res.status); else await loadWifiRadio();
+loadWifiPowerSave();
   showToast(res.ok ? "Wi-Fi power saving updated" : "Wi-Fi power saving change failed");
 });
+loadWifiRadio();
 loadWifiPowerSave();
 
 $("btn-save-repo").addEventListener("click", async () => {
