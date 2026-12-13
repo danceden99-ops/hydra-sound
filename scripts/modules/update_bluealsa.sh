@@ -46,14 +46,25 @@ cd "${SRC_DIR}"
 git clone --depth 1 https://github.com/Arkq/openaptx.git
 cd openaptx
 mkdir -p build && cd build
-cmake -DCMAKE_INSTALL_PREFIX=/usr -DENABLE_SHARED=ON -DENABLE_STATIC=OFF ..
+cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_SHARED=ON -DENABLE_STATIC=OFF ..
 make -j"$(nproc)"
 make install
 ldconfig
 
+export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+if ! pkg-config --exists libopenaptx; then
+  PC_FILE="$(find /usr -name 'libopenaptx.pc' 2>/dev/null | head -n1 || true)"
+  if [[ -n "${PC_FILE}" ]]; then
+    export PKG_CONFIG_PATH="$(dirname "${PC_FILE}"):${PKG_CONFIG_PATH}"
+  else
+    export APTX_CFLAGS="-I/usr/include"
+    export APTX_LIBS="-lopenaptx"
+  fi
+fi
+
 echo "==> Step 4: Compiling bluez-alsa..."
 cd "${SRC_DIR}"
-git clone --depth 1 --branch v4.3.0 https://github.com/Arkq/bluez-alsa.git || \
+git clone --depth 1 --branch v4.3.1 https://github.com/Arkq/bluez-alsa.git || \
   git clone --depth 1 https://github.com/Arkq/bluez-alsa.git
 cd bluez-alsa
 autoreconf -fiv
@@ -62,9 +73,6 @@ autoreconf -fiv
   --sysconfdir=/etc \
   --enable-aplay \
   --enable-cli \
-  --enable-mp3=no \
-  --enable-a2dp-source=no \
-  --enable-a2dp-sink=yes \
   --enable-aac \
   --enable-aptx \
   --enable-aptx-hd \

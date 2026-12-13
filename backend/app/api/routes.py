@@ -77,6 +77,7 @@ from app.system.monitor import (
     get_app_version_info,
     get_cpu_temperature_c,
     get_installed_module_versions,
+    get_module_update_status,
     get_os_package_update_status,
     get_pi_firmware_info,
     get_pi_hardware_info,
@@ -89,6 +90,7 @@ from app.system.monitor import (
     run_script_update,
     set_ssh_credentials,
     set_ssh_enabled,
+    start_module_update,
     start_os_package_update,
     update_pi_firmware,
 )
@@ -1216,20 +1218,35 @@ async def toggle_usb_input_routing(payload: USBInputToggleRequest, request: Requ
     return {"status": "ok", **res}
 
 
+@router.get("/modules/update/status")
+async def get_module_update_progress() -> dict:
+    return get_module_update_status()
+
+
 @router.post("/modules/{module_id}/update")
 async def trigger_module_update(module_id: str, request: Request) -> dict:
     import asyncio
 
     state = request.app.state
-    cfg: HydraConfig = state.config_store.get()
+    loop = asyncio.get_running_loop()
+
     if module_id == "camilladsp":
         state.pipeline.camilla.stop()
-        res = await asyncio.to_thread(
-            run_script_update, "scripts/modules/update_camilladsp.sh"
+
+        def _finish_camilla(_ok: bool) -> None:
+            async def _restore() -> None:
+                cur_cfg: HydraConfig = state.config_store.get()
+                state.orchestrator.start_enabled_renderers(cur_cfg)
+                await state.volume_controller.apply(cur_cfg.audio, cur_cfg.volume)
+
+            asyncio.run_coroutine_threadsafe(_restore(), loop)
+
+        return start_module_update(
+            "camilladsp",
+            "scripts/modules/update_camilladsp.sh",
+            display_name="CamillaDSP (64-bit DSP Engine)",
+            on_complete=_finish_camilla,
         )
-        state.orchestrator.start_enabled_renderers(cfg)
-        await state.volume_controller.apply(cfg.audio, cfg.volume)
-        return res
 
     renderers = state.orchestrator.renderers
     if module_id not in renderers:
@@ -1240,10 +1257,18 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
             status_code=400, detail=f"{adapter.meta.display_name} is built in and has no separate update"
         )
     adapter.stop()
-    res = await asyncio.to_thread(run_module_update, adapter)
-    if adapter.is_enabled(cfg):
-        adapter.start(cfg, state.orchestrator._current_alsa_device)
-    return res
+
+    def _finish_renderer(_ok: bool) -> None:
+        cur_cfg: HydraConfig = state.config_store.get()
+        if adapter.is_enabled(cur_cfg):
+            adapter.start(cur_cfg, state.orchestrator._current_alsa_device)
+
+    return start_module_update(
+        module_id,
+        adapter.meta.update_script,
+        display_name=adapter.meta.display_name,
+        on_complete=_finish_renderer,
+    )
 
 
 class EQFilterImportRequest(BaseModel):

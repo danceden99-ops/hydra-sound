@@ -502,6 +502,7 @@ async function loadInitialConfig() {
   loadSshStatus();
   loadServerBackups();
   pollOsUpdateStatus();
+  pollModuleUpdateStatus();
 }
 
 // Event bindings
@@ -856,6 +857,48 @@ $("save-services").addEventListener("click", async () => {
   showToast("Service settings saved");
 });
 
+let moduleUpdatePollTimer = null;
+let moduleUpdateWasRunning = false;
+
+async function pollModuleUpdateStatus() {
+  const statusEl = $("modules-update-status");
+  const outEl = $("modules-update-output");
+  if (!outEl) return;
+  try {
+    const st = await api("/api/modules/update/status");
+    if (st.output) {
+      outEl.textContent = st.output;
+      outEl.scrollTop = outEl.scrollHeight;
+    }
+    if (st.running) {
+      moduleUpdateWasRunning = true;
+      if (statusEl) statusEl.textContent = `Updating ${st.display_name || st.module_id}…`;
+      document.querySelectorAll("#modules-list button").forEach((b) => { b.disabled = true; });
+      if (!moduleUpdatePollTimer) {
+        moduleUpdatePollTimer = setInterval(pollModuleUpdateStatus, 1000);
+      }
+    } else {
+      if (moduleUpdatePollTimer) {
+        clearInterval(moduleUpdatePollTimer);
+        moduleUpdatePollTimer = null;
+      }
+      document.querySelectorAll("#modules-list button").forEach((b) => { b.disabled = false; });
+      if (moduleUpdateWasRunning) {
+        moduleUpdateWasRunning = false;
+        const name = st.display_name || st.module_id || "Module";
+        if (st.ok === true) {
+          if (statusEl) statusEl.textContent = `${name} updated successfully! Refreshing versions…`;
+          showToast(`${name} updated`);
+          $("btn-check-updates")?.click();
+        } else if (st.ok === false) {
+          if (statusEl) statusEl.textContent = `${name} update failed: ${st.error || "see console output below"}`;
+          showToast(`Update failed: ${name}`);
+        }
+      }
+    }
+  } catch {}
+}
+
 $("btn-check-updates").addEventListener("click", async () => {
   const list = $("modules-list");
   list.textContent = "Checking GitHub releases…";
@@ -893,30 +936,27 @@ $("btn-check-updates").addEventListener("click", async () => {
     `;
     row.querySelector("button").addEventListener("click", async (ev) => {
       const btn = ev.currentTarget;
-      const origText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = "Updating…";
       const statusEl = $("modules-update-status");
-      const compileNote = (m.id === "spotify" || m.id === "qobuz")
-        ? " Compiling Rust source on Raspberry Pi can take 5–10 minutes; please wait."
+      const outEl = $("modules-update-output");
+      const compileNote = (m.id === "spotify" || m.id === "qobuz" || m.id === "bluetooth")
+        ? " Compiling from source on Raspberry Pi can take several minutes; live output below."
         : " Please wait…";
       statusEl.textContent = `Updating ${m.display_name}…${compileNote}`;
+      if (outEl) outEl.textContent = `Starting ${m.display_name} update…\n`;
       showToast(`Updating ${m.display_name}…`);
       try {
         const res = await api(`/api/modules/${m.id}/update`, "POST");
         if (res.ok) {
-          statusEl.textContent = `${m.display_name} updated successfully! Refreshing versions…`;
-          showToast(`${m.display_name} updated`);
-          $("btn-check-updates").click();
+          await pollModuleUpdateStatus();
         } else {
-          statusEl.textContent = `${m.display_name} update failed: ${res.error || res.stderr || "see logs"}`;
+          statusEl.textContent = `${m.display_name} update failed: ${res.error || res.detail || "see logs"}`;
           showToast(`Update failed: ${m.display_name}`);
+          btn.disabled = false;
         }
       } catch (err) {
-        statusEl.textContent = `${m.display_name} update request timed out or lost connection (build may still be finishing on the Pi).`;
-      } finally {
+        statusEl.textContent = `${m.display_name} update request failed.`;
         btn.disabled = false;
-        btn.textContent = origText;
       }
     });
     list.appendChild(row);
@@ -2250,6 +2290,7 @@ function updateInputBlocks(bt, usbIn) {
   }
   if (usbIn) {
     usbRoutingActive = Boolean(usbIn.routing);
+    const hwPresent = Boolean(usbIn.hardware_present);
     const badge = $("usb-in-status-badge");
     const btn = $("btn-usb-in-toggle");
     const txt = $("usb-in-status-text");
@@ -2258,9 +2299,13 @@ function updateInputBlocks(bt, usbIn) {
         badge.textContent = "Routing";
         badge.className = "badge badge-success";
         badge.hidden = false;
-      } else if (usbIn.enabled) {
+      } else if (usbIn.enabled && hwPresent) {
         badge.textContent = "Ready";
         badge.className = "badge badge-accent";
+        badge.hidden = false;
+      } else if (usbIn.enabled) {
+        badge.textContent = "No Hardware";
+        badge.className = "badge";
         badge.hidden = false;
       } else {
         badge.hidden = true;
@@ -2269,12 +2314,18 @@ function updateInputBlocks(bt, usbIn) {
     if (btn) {
       btn.textContent = usbRoutingActive ? "Disconnect" : "Route Input";
       btn.className = usbRoutingActive ? "btn btn-sm btn-danger" : "btn btn-sm btn-primary";
-      btn.disabled = !usbIn.enabled;
+      btn.disabled = !usbIn.enabled || (!usbRoutingActive && !hwPresent);
     }
     if (txt) {
-      txt.textContent = usbRoutingActive
-        ? `Active: ${usbIn.capture_device || "USB Capture"} @ ${(usbIn.sample_rate / 1000).toFixed(1)} kHz`
-        : "";
+      if (usbRoutingActive) {
+        txt.textContent = `Active: ${usbIn.capture_device || "USB Capture"} @ ${(usbIn.sample_rate / 1000).toFixed(1)} kHz`;
+      } else if (usbIn.enabled && !hwPresent) {
+        txt.textContent = "No recognized Dante AVIO / USB capture hardware detected.";
+      } else if (usbIn.enabled && usbIn.detected_device) {
+        txt.textContent = `Detected: ${usbIn.detected_device}`;
+      } else {
+        txt.textContent = "";
+      }
     }
   }
 }

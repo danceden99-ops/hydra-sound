@@ -23,6 +23,9 @@ class GoogleCastRenderer(RendererAdapter):
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.googlecast.enabled
 
+    async def check_upstream(self, installed: str | None) -> tuple[str, bool] | None:
+        return ("Source only (manual)", False)
+
     def build_command(self, cfg: HydraConfig, alsa_device: str) -> list[str]:
         gc = cfg.renderers.googlecast
         return [

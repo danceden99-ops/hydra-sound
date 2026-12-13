@@ -137,11 +137,32 @@ async def test_usb_input_routing_and_preemption(tmp_path: Path) -> None:
     usb_in = orch.renderers["usb_input"]
     assert isinstance(usb_in, USBInputRenderer)
 
+    # Without physical capture hardware, status must not report Ready ("advertising")
+    with patch("app.renderers.usb_input.list_capture_devices", return_value=[]):
+        usb_in.start(cfg, "hw:0,0")
+        assert usb_in.connection_status == "not_installed"
+        assert usb_in.get_status(cfg)["hardware_present"] is False
+        no_hw = await usb_in.activate_routing(cfg, orch)
+        assert no_hw["ok"] is False
+
+    fake_dante = [
+        {
+            "alsa_device": "hw:CARD=AVIOUSB,DEV=0",
+            "id": "hw:2,0",
+            "model_name": "Dante AVIO USB",
+            "is_dante_avio": True,
+            "usb_serial": "AVIO123",
+            "preferred_rate": 48000,
+            "preferred_format": "S24_4_RJ_LE",
+        }
+    ]
     with (
-        patch("app.renderers.usb_input.list_capture_devices", return_value=[]),
+        patch("app.renderers.usb_input.list_capture_devices", return_value=fake_dante),
         patch.object(camilla, "start_bridge", return_value=True) as mock_start_bridge,
         patch.object(camilla, "stop") as mock_stop,
     ):
+        usb_in.start(cfg, "hw:0,0")
+        assert usb_in.connection_status == "advertising"
         res = await usb_in.activate_routing(cfg, orch)
         assert res["ok"] is True
         assert usb_in.active_routing is True
@@ -184,3 +205,24 @@ def test_api_capture_and_input_endpoints() -> None:
         r_usb = client.get("/api/inputs/usb/status")
         assert r_usb.status_code == 200
         assert "routing" in r_usb.json()
+
+
+@pytest.mark.asyncio
+async def test_module_updates_tag_fallback_and_googlecast() -> None:
+    from unittest.mock import AsyncMock
+    from app.system.monitor import check_all_module_updates
+
+    bt = BluetoothRenderer()
+    with (
+        patch.object(bt, "get_installed_version", return_value=None),
+        patch("app.system.monitor.check_github_latest_tag", new=AsyncMock(return_value="v5.0.0")),
+        patch("app.system.monitor.check_github_latest_release", new=AsyncMock(return_value="v4.0.0")),
+    ):
+        from app.renderers.googlecast import GoogleCastRenderer
+
+        res = await check_all_module_updates({"bluetooth": bt, "googlecast": GoogleCastRenderer()})
+        by_id = {r["id"]: r for r in res}
+        assert by_id["bluetooth"]["latest_version"] == "v5.0.0"
+        assert by_id["bluetooth"]["update_available"] is True
+        assert by_id["googlecast"]["latest_version"] == "Source only (manual)"
+        assert by_id["googlecast"]["update_available"] is False

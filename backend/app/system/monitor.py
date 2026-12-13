@@ -243,7 +243,7 @@ async def check_all_module_updates(
             if custom is not None:
                 latest, update_available = custom
             else:
-                latest = await check_github_latest_release(adapter.meta.github_repo) or "Unknown"
+                latest = await check_github_latest_tag(adapter.meta.github_repo) or "Unknown"
                 update_available = bool(
                     latest != "Unknown"
                     and (not installed or latest.lstrip("v") not in installed)
@@ -320,6 +320,102 @@ def run_script_update(script_rel_path: str) -> dict[str, object]:
 def run_module_update(adapter: RendererAdapter) -> dict[str, object]:
     """Execute the module's isolated update script."""
     return run_script_update(adapter.meta.update_script)
+
+
+_module_update_lock = threading.Lock()
+_module_update_state: dict[str, object] = {
+    "running": False,
+    "module_id": "",
+    "display_name": "",
+    "ok": None,
+    "lines": [],
+    "error": "",
+}
+
+
+def get_module_update_status() -> dict[str, object]:
+    """Return live status and buffered console output for module updates."""
+    with _module_update_lock:
+        lines = list(_module_update_state["lines"])  # type: ignore[arg-type]
+        return {
+            "running": bool(_module_update_state["running"]),
+            "module_id": str(_module_update_state["module_id"] or ""),
+            "display_name": str(_module_update_state["display_name"] or ""),
+            "ok": _module_update_state["ok"],
+            "output": "\n".join(lines),
+            "line_count": len(lines),
+            "error": str(_module_update_state["error"] or ""),
+        }
+
+
+def start_module_update(
+    module_id: str,
+    script_rel_path: str,
+    display_name: str = "",
+    on_complete=None,
+) -> dict[str, object]:
+    """Run a module update script in the background and stream its output."""
+    script_path = Path(__file__).resolve().parents[3] / script_rel_path
+    if not script_path.exists():
+        return {"ok": False, "error": f"Update script not found: {script_path}"}
+
+    with _module_update_lock:
+        if _module_update_state["running"]:
+            return {
+                "ok": False,
+                "already_running": True,
+                "error": f"Update already running for {_module_update_state['display_name'] or _module_update_state['module_id']}.",
+            }
+        _module_update_state["running"] = True
+        _module_update_state["module_id"] = module_id
+        _module_update_state["display_name"] = display_name or module_id
+        _module_update_state["ok"] = None
+        _module_update_state["lines"] = [f"$ bash {script_rel_path}"]
+        _module_update_state["error"] = ""
+
+    def _worker() -> None:
+        logger.info("Running module update script (streamed): %s", script_rel_path)
+        ok = False
+        err = ""
+        try:
+            proc = subprocess.Popen(
+                ["bash", str(script_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            if proc.stdout:
+                for raw in proc.stdout:
+                    line = raw.rstrip("\r\n")
+                    with _module_update_lock:
+                        buf: list[str] = _module_update_state["lines"]  # type: ignore[assignment]
+                        buf.append(line)
+                        if len(buf) > 500:
+                            del buf[:-500]
+            rc = proc.wait(timeout=1200)
+            ok = rc == 0
+            if not ok:
+                err = f"Update script exited with code {rc}"
+                logger.error("Module update %s failed (exit=%s)", script_rel_path, rc)
+            else:
+                logger.info("Module update %s succeeded.", script_rel_path)
+        except Exception as exc:
+            err = str(exc)
+            logger.exception("Module update %s raised exception", script_rel_path)
+        finally:
+            with _module_update_lock:
+                _module_update_state["running"] = False
+                _module_update_state["ok"] = ok
+                _module_update_state["error"] = err
+            if on_complete is not None:
+                try:
+                    on_complete(ok)
+                except Exception:
+                    logger.debug("Module update on_complete callback failed", exc_info=True)
+
+    threading.Thread(target=_worker, daemon=True, name=f"mod-update-{module_id}").start()
+    return {"ok": True, "started": True, "module_id": module_id}
 
 
 async def get_app_version_info(

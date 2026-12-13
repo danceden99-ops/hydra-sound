@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from app.audio.alsa import list_capture_devices
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
 
 logger = logging.getLogger(__name__)
+
+_PROBE_TTL_S = 5.0
 
 
 class USBInputRenderer(RendererAdapter):
@@ -33,6 +36,7 @@ class USBInputRenderer(RendererAdapter):
         self.active_capture_device: str = ""
         self.active_capture_rate: int = 48000
         self.active_capture_format: str = "S32_LE"
+        self._hw_cache: tuple[float, dict | None] | None = None
 
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.usb_input.enabled
@@ -42,6 +46,48 @@ class USBInputRenderer(RendererAdapter):
 
     def is_running(self) -> bool:
         return bool(self._last_cfg is not None and self.is_enabled(self._last_cfg))
+
+    def _probe_hardware(self, cfg: HydraConfig, force: bool = False) -> dict | None:
+        """Return matching capture device dict if attached, else None (cached briefly)."""
+        now = time.monotonic()
+        if not force and self._hw_cache and (now - self._hw_cache[0]) < _PROBE_TTL_S:
+            return self._hw_cache[1]
+        uc = cfg.renderers.usb_input
+        devices = list_capture_devices()
+        matched = None
+        if uc.usb_serial:
+            matched = next((d for d in devices if d.get("usb_serial") == uc.usb_serial), None)
+        if matched is None and uc.device_id:
+            matched = next(
+                (
+                    d
+                    for d in devices
+                    if d.get("alsa_device") == uc.device_id or d.get("id") == uc.device_id
+                ),
+                None,
+            )
+        if matched is None and not uc.device_id:
+            # Auto-detect requires an actual Audinate Dante AVIO USB adapter
+            matched = next((d for d in devices if d.get("is_dante_avio")), None)
+        self._hw_cache = (now, matched)
+        return matched
+
+    def _refresh_idle_status(self, cfg: HydraConfig, force: bool = False) -> dict | None:
+        matched = self._probe_hardware(cfg, force=force)
+        if not self.is_enabled(cfg):
+            self.connection_status = "disabled"
+            self.connection_detail = "Disabled"
+            return matched
+        if self.active_routing:
+            return matched
+        if matched is not None:
+            label = matched.get("model_name") or matched.get("name") or "Dante AVIO USB"
+            self.connection_status = "advertising"
+            self.connection_detail = f"Ready ({label})"
+        else:
+            self.connection_status = "not_installed"
+            self.connection_detail = "No Dante AVIO / USB capture hardware detected"
+        return matched
 
     def start(self, cfg: HydraConfig, alsa_device: str) -> bool:
         self._stopping = False
@@ -58,8 +104,7 @@ class USBInputRenderer(RendererAdapter):
                 f"Routing {self.active_capture_device} ({self.active_capture_rate} Hz)"
             )
         else:
-            self.connection_status = "advertising"
-            self.connection_detail = "Ready for routing"
+            self._refresh_idle_status(cfg, force=True)
         return True
 
     def stop(self) -> None:
@@ -110,6 +155,14 @@ class USBInputRenderer(RendererAdapter):
             return {"ok": False, "error": "USB / Dante AVIO input is disabled in Services."}
         if self.active_routing:
             return {"ok": True, "routing": True, "device": self.active_capture_device}
+
+        matched = self._probe_hardware(cfg, force=True)
+        if matched is None:
+            self._refresh_idle_status(cfg, force=False)
+            return {
+                "ok": False,
+                "error": "No recognized Dante AVIO / USB capture hardware detected.",
+            }
 
         cap_dev, label, rate, fmt = self.resolve_capture_target(cfg)
         bit_depth = 16 if fmt == "S16_LE" else (24 if "24" in fmt else 32)
@@ -183,13 +236,17 @@ class USBInputRenderer(RendererAdapter):
         if was_active and orchestrator.stream.active_source == "usb_input":
             await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
         if self.is_enabled(cfg):
-            self.connection_status = "advertising"
-            self.connection_detail = "Ready for routing"
+            self._refresh_idle_status(cfg, force=True)
         return {"ok": True, "routing": False}
 
     def get_status(self, cfg: HydraConfig) -> dict[str, object]:
+        matched = self._refresh_idle_status(cfg) if self.is_enabled(cfg) else None
         return {
             "enabled": self.is_enabled(cfg),
+            "hardware_present": matched is not None,
+            "detected_device": (
+                matched.get("model_name") or matched.get("name") if matched else None
+            ),
             "routing": self.active_routing,
             "capture_device": self.active_capture_device or cfg.renderers.usb_input.device_id,
             "sample_rate": self.active_capture_rate if self.active_routing else cfg.renderers.usb_input.sample_rate,
