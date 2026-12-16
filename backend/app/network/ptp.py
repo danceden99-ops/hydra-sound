@@ -78,7 +78,11 @@ def parse_ethtool_t(
     has_hw_tx = "hardware-transmit" in output
     has_hw_rx = "hardware-receive" in output
     has_hw_raw = "hardware-raw-clock" in output
-    m = re.search(r"PTP Hardware Clock:\s*(\d+|none)", output, re.IGNORECASE)
+    m = re.search(
+        r"(?:PTP Hardware Clock|Hardware timestamp provider index):\s*(\d+|none)",
+        output,
+        re.IGNORECASE,
+    )
     phc_index: int | None = None
     phc_device = ""
     if m and m.group(1).lower() != "none":

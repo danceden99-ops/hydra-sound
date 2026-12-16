@@ -109,6 +109,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
 
 _camilla_log_watcher = CamillaLogWatcher(CAMILLA_LOG_PATH)
 

@@ -59,6 +59,18 @@ class TestPTPAndDiscovery(unittest.TestCase):
         self.assertTrue(parse_ethtool_eee("EEE status: disabled\n"))
         self.assertFalse(parse_ethtool_eee("EEE status: enabled - active\n"))
 
+        trixie = (
+            "Time stamping parameters for eth0:\n"
+            "Capabilities:\n"
+            "\thardware-transmit\n"
+            "\thardware-receive\n"
+            "\thardware-raw-clock\n"
+            "Hardware timestamp provider index: 0\n"
+        )
+        caps_trixie = parse_ethtool_t(trixie, "eth0", phc_exists_fn=lambda d: d == "/dev/ptp0")
+        self.assertTrue(caps_trixie.hw_ptp_ready)
+        self.assertEqual(caps_trixie.phc_device, "/dev/ptp0")
+
     def test_parse_ethtool_t_none(self) -> None:
         from app.network.ptp import parse_ethtool_t
 
