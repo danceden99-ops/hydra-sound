@@ -62,10 +62,12 @@ async def lifespan(app: FastAPI):
     root_logger.addHandler(log_handler)
     ver_info = await get_app_version_info(configured_repo=cfg.system.github_repo)
     logger.info(
-        "Hydra Sound starting (version=%s, tag=%s, commit=%s)",
+        "Hydra Sound starting (version=%s, tag=%s, commit=%s, node_role=%s, ptp_enabled=%s)",
         ver_info.get("app_version", "unknown"),
         ver_info.get("git_tag", "unknown"),
         ver_info.get("git_commit", "unknown"),
+        cfg.system.node_role,
+        cfg.ptp.enabled,
     )
 
     try:

@@ -211,7 +211,7 @@ Most services rely on open-source protocol implementations, so please note these
    sudo apt-get update
    sudo apt-get upgrade -y
    sudo apt-get install -y git
-   sudo apt-get install -y linuxptp ethtool
+   sudo apt-get install -y linuxptp ethtool avahi-utils
    ```
 4. Clone the repository and run the installer:
    ```bash
@@ -224,6 +224,7 @@ Most services rely on open-source protocol implementations, so please note these
    ```text
    http://hydrasound.local:8000
    ```
+   > **Dual-Pi Double Bass Array (DBA) Boot & Hostname Note:** If you are setting up a **Master + Rear DBA Slave** pair on the same LAN, boot the **Master Pi first** so it claims `http://hydrasound.local:8000`, and boot the **Slave Pi second** (Avahi will temporarily assign it `http://hydrasound-2.local:8000`, or you can find its IP in your router / the Master's **DBA Subwoofer** tab). Then open the Slave's Web GUI, go to the **Network** tab, change its **Hostname** from `hydrasound` to `hydrasound-dba`, and save/reboot so future boots always resolve cleanly as `http://hydrasound.local:8000` (Master) and `http://hydrasound-dba.local:8000` (Slave) regardless of boot order.
 
 For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

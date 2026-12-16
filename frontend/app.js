@@ -2497,21 +2497,36 @@ $("btn-pair-bt")?.addEventListener("click", async () => {
 let dbaLastModes = { f1: 28.58, f2: 57.17, f3: 85.75 };
 let dbaDiscoveredNodes = [];
 
+const FEET_TO_METERS = 0.3048;
+
+function getRoomDimensionsMeters() {
+  const lFt = parseFloat($("dba-room-l")?.value) || 19.7;
+  const wFt = parseFloat($("dba-room-w")?.value) || 14.8;
+  const hFt = parseFloat($("dba-room-h")?.value) || 7.9;
+  return {
+    L: +(lFt * FEET_TO_METERS).toFixed(4),
+    W: +(wFt * FEET_TO_METERS).toFixed(4),
+    H: +(hFt * FEET_TO_METERS).toFixed(4),
+  };
+}
+
 function renderDBAWallSvg(acoustics) {
   const svg = $("dba-wall-svg");
   if (!svg || !acoustics) return;
-  const W = acoustics.room_width_m || 4.5;
-  const H = acoustics.room_height_m || 2.4;
+  const wFt = ((acoustics.room_width_m || 4.5) / FEET_TO_METERS).toFixed(1);
+  const hFt = ((acoustics.room_height_m || 2.4) / FEET_TO_METERS).toFixed(1);
   const pad = 28;
   const boxW = 360 - pad * 2;
   const boxH = 180 - pad * 2;
   let inner = `<rect x="${pad}" y="${pad}" width="${boxW}" height="${boxH}" fill="none" stroke="#475569" stroke-width="2" />`;
-  inner += `<text x="180" y="16" text-anchor="middle" fill="#94a3b8" font-size="11">Rear Wall (${W}m W × ${H}m H) — f_max ≈ ${acoustics.planar_cutoff_hz} Hz</text>`;
+  inner += `<text x="180" y="16" text-anchor="middle" fill="#94a3b8" font-size="11">Rear Wall (${wFt} ft W × ${hFt} ft H) — f_max ≈ ${acoustics.planar_cutoff_hz} Hz</text>`;
   (acoustics.coordinates || []).forEach((c) => {
     const cx = pad + c.x_frac * boxW;
     const cy = pad + (1 - c.y_frac) * boxH;
+    const xFt = (c.x_m / FEET_TO_METERS).toFixed(1);
+    const yFt = (c.y_m / FEET_TO_METERS).toFixed(1);
     inner += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="#38bdf8" fill-opacity="0.3" stroke="#38bdf8" stroke-width="2" />`;
-    inner += `<text x="${cx.toFixed(1)}" y="${(cy + 20).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${c.id} (${c.x_m}m, ${c.y_m}m)</text>`;
+    inner += `<text x="${cx.toFixed(1)}" y="${(cy + 20).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${c.id} (${xFt} ft, ${yFt} ft)</text>`;
   });
   svg.innerHTML = inner;
 }
@@ -2548,13 +2563,22 @@ function updateDBAUIFromStatus(data) {
   if ($("dba-ptp-gm")) $("dba-ptp-gm").textContent = st.gm_id || "--";
 
   const dba = data.dba || {};
+  if ($("dba-room-l") && dba.room_length_m && document.activeElement !== $("dba-room-l")) {
+    $("dba-room-l").value = (dba.room_length_m / FEET_TO_METERS).toFixed(1);
+  }
+  if ($("dba-room-w") && dba.room_width_m && document.activeElement !== $("dba-room-w")) {
+    $("dba-room-w").value = (dba.room_width_m / FEET_TO_METERS).toFixed(1);
+  }
+  if ($("dba-room-h") && dba.room_height_m && document.activeElement !== $("dba-room-h")) {
+    $("dba-room-h").value = (dba.room_height_m / FEET_TO_METERS).toFixed(1);
+  }
   if ($("dba-delay-val")) $("dba-delay-val").textContent = Number(dba.rear_delay_ms ?? 14.49).toFixed(2);
   if ($("dba-trim-val")) $("dba-trim-val").textContent = Number(dba.absorption_trim_db ?? -3.0).toFixed(1);
   if ($("dba-paired-summary")) {
     if (role === "master" && dba.paired_slave_ip) {
-      $("dba-paired-summary").textContent = `Paired Rear DBA Slave: ${dba.paired_slave_hostname || "hydrasound-dba.local"} (${dba.paired_slave_ip})`;
+      $("dba-paired-summary").innerHTML = `Paired Rear DBA Slave: <strong>${dba.paired_slave_hostname || "hydrasound-dba.local"}</strong> — IP: <a href="http://${dba.paired_slave_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_slave_ip}:8000</code></a>`;
     } else if (role === "slave_dba" && dba.paired_master_ip) {
-      $("dba-paired-summary").textContent = `Paired Master Node: ${dba.paired_master_ip} (GM: ${dba.ptp_gm_id || "--"})`;
+      $("dba-paired-summary").innerHTML = `Paired Master Node: <a href="http://${dba.paired_master_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_master_ip}:8000</code></a> (GM: ${dba.ptp_gm_id || "--"})`;
     }
   }
   if (data.acoustics) {
@@ -2578,7 +2602,7 @@ async function refreshDBAStatus() {
       dbaDiscoveredNodes.forEach((n) => {
         const row = document.createElement("div");
         row.className = "service-item";
-        row.innerHTML = `<strong>${n.hostname}</strong> (${n.ip}:${n.port}) — HW PTP: ${n.ptp_hw_capable ? "Yes" : "No"} <button class="btn btn-sm btn-primary" style="margin-left:8px;">Link Rear DBA Node</button> <button class="btn btn-sm btn-outline" style="margin-left:4px;">Test Link</button>`;
+        row.innerHTML = `<strong>${n.hostname}</strong> — IP: <a href="http://${n.ip}:${n.port}" target="_blank" rel="noopener"><code>${n.ip}:${n.port}</code></a> — HW PTP: ${n.ptp_hw_capable ? "Yes" : "No"} <button class="btn btn-sm btn-primary" style="margin-left:8px;">Link Rear DBA Node</button> <button class="btn btn-sm btn-outline" style="margin-left:4px;">Test Link</button>`;
         const btns = row.querySelectorAll("button");
         btns[0].addEventListener("click", async () => {
           await api("/api/dba/pair", "POST", { target_ip: n.ip, target_port: n.port });
@@ -2654,10 +2678,28 @@ async function runDBAConfidenceTest(targetIp = null, targetPort = 8000) {
 
 $("btn-dba-confidence-test")?.addEventListener("click", () => runDBAConfidenceTest());
 
+$("btn-dba-link-manual")?.addEventListener("click", async () => {
+  const ip = ($("dba-manual-slave-ip")?.value || "").trim();
+  if (!ip) {
+    showToast("Enter the Rear DBA Slave IP address first");
+    return;
+  }
+  await api("/api/dba/pair", "POST", { target_ip: ip, target_port: 8000 });
+  showToast(`Paired with ${ip}`);
+  await refreshDBAStatus();
+});
+
+$("btn-dba-test-manual")?.addEventListener("click", () => {
+  const ip = ($("dba-manual-slave-ip")?.value || "").trim();
+  if (!ip) {
+    showToast("Enter the Rear DBA Slave IP address first");
+    return;
+  }
+  runDBAConfidenceTest(ip, 8000);
+});
+
 $("btn-dba-calc-acoustics")?.addEventListener("click", async () => {
-  const L = parseFloat($("dba-room-l").value) || 6.0;
-  const W = parseFloat($("dba-room-w").value) || 4.5;
-  const H = parseFloat($("dba-room-h").value) || 2.4;
+  const { L, W, H } = getRoomDimensionsMeters();
   const count = parseInt($("dba-sub-count").value, 10) || 1;
   const asym = $("dba-asymmetric-sub").checked;
   const res = await api("/api/dba/acoustics", "POST", {
@@ -2706,12 +2748,13 @@ $("btn-dba-trim-minus")?.addEventListener("click", () => nudgeDBA(0, -0.5));
 $("btn-dba-trim-plus")?.addEventListener("click", () => nudgeDBA(0, 0.5));
 
 $("btn-dba-apply-live")?.addEventListener("click", async () => {
+  const { L, W, H } = getRoomDimensionsMeters();
   await api("/api/dba/config", "PUT", {
     dba: {
       enabled: true,
-      room_length_m: parseFloat($("dba-room-l").value) || 6.0,
-      room_width_m: parseFloat($("dba-room-w").value) || 4.5,
-      room_height_m: parseFloat($("dba-room-h").value) || 2.4,
+      room_length_m: L,
+      room_width_m: W,
+      room_height_m: H,
       rear_sub_count: parseInt($("dba-sub-count").value, 10) || 1,
       asymmetric_rear_sub: $("dba-asymmetric-sub").checked,
       rear_delay_ms: parseFloat($("dba-delay-ms").value) || 14.49,
@@ -2735,24 +2778,26 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
     return;
   }
   const rearf = $("dba-rew-rear").files?.[0];
+  const { L, W, H } = getRoomDimensionsMeters();
   const res = await api("/api/dba/analyze", "POST", {
     left_txt: await lf.text(),
     right_txt: await rf.text(),
     rear_txt: rearf ? await rearf.text() : null,
-    room_length_m: parseFloat($("dba-room-l").value) || 6.0,
-    room_width_m: parseFloat($("dba-room-w").value) || 4.5,
-    room_height_m: parseFloat($("dba-room-h").value) || 2.4,
+    room_length_m: L,
+    room_width_m: W,
+    room_height_m: H,
     rear_sub_count: parseInt($("dba-sub-count").value, 10) || 1,
     asymmetric_rear_sub: $("dba-asymmetric-sub").checked,
   });
   if (res.analysis) {
     const r = res.analysis.recommended;
+    const inferredFt = (res.analysis.inferred_room_length_m / FEET_TO_METERS).toFixed(2);
     $("dba-delay-ms").value = r.rear_delay_ms;
     $("dba-delay-val").textContent = r.rear_delay_ms;
     $("dba-trim-db").value = r.absorption_trim_db;
     $("dba-trim-val").textContent = r.absorption_trim_db;
     $("dba-lpf-hz").value = r.lowpass_hz;
-    $("dba-analysis-result").textContent = `Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${res.analysis.inferred_room_length_m} m) → Recommended Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
+    $("dba-analysis-result").textContent = `Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${inferredFt} ft) → Recommended Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
     showToast("REW DBA analysis complete");
   }
 });

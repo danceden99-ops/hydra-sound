@@ -1833,6 +1833,12 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
             rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
         )
     state.config_store.save(cfg)
+    logger.info(
+        "DBA config updated: node_role=%s, ptp_enabled=%s, interface=%s",
+        cfg.system.node_role,
+        cfg.ptp.enabled,
+        cfg.ptp.interface,
+    )
 
     if cfg.ptp.enabled and cfg.system.node_role in ("master", "slave_dba"):
         await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, cfg.system.node_role)

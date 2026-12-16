@@ -15,7 +15,7 @@ mkdir -p "$APP_DIR" /etc/hydrasound
 apt-get update
 apt-get install -y \
   python3 python3-venv python3-pip \
-  alsa-utils libasound2-dev libasound2-plugins avahi-daemon libnss-mdns network-manager \
+  alsa-utils libasound2-dev libasound2-plugins avahi-daemon avahi-utils libnss-mdns network-manager \
   shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   curl git build-essential pkg-config iw
 

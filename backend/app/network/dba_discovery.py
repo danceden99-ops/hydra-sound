@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -19,6 +21,8 @@ logger = logging.getLogger(__name__)
 
 MASTER_SERVICE_TYPE = "_hydrasound-master._tcp"
 SLAVE_SERVICE_TYPE = "_hydrasound-dba._tcp"
+DBA_BEACON_GROUP = "239.69.10.254"
+DBA_BEACON_PORT = 5359
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,10 @@ class DBADiscoveryManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._adv_proc: subprocess.Popen | None = None
+        self._beacon_stop = threading.Event()
+        self._beacon_thread: threading.Thread | None = None
+        self._listener_stop = threading.Event()
+        self._listener_thread: threading.Thread | None = None
         self._discovered: dict[str, DiscoveredDBANode] = {}
         self._stop_event = threading.Event()
         self._scan_thread: threading.Thread | None = None
@@ -123,13 +131,29 @@ class DBADiscoveryManager:
         role = cfg.system.node_role
         if role == "standalone":
             return False
-        avahi_pub = shutil.which("avahi-publish-service")
-        if not avahi_pub:
-            logger.debug("avahi-publish-service not found; skipping DBA mDNS advertisement.")
-            return False
 
         node_id = get_node_uuid(cfg.system.node_uuid)
         hostname = f"{cfg.network.hostname}.local"
+
+        # Always start built-in UDP multicast beacon so discovery works even without avahi-utils
+        beacon_payload = {
+            "role": role,
+            "uuid": node_id,
+            "hostname": hostname,
+            "port": port,
+            "ptp_hw_capable": ptp_hw_capable,
+            "ptp_locked": ptp_locked,
+            "ptp_gm_id": ptp_gm_id,
+            "aes67_mcast": f"{cfg.dba.aes67_multicast_group}:{cfg.dba.aes67_port}",
+            "sample_rate": cfg.dba.aes67_sample_rate,
+        }
+        self._start_udp_beacon(beacon_payload)
+
+        avahi_pub = shutil.which("avahi-publish-service")
+        if not avahi_pub:
+            logger.info("avahi-publish-service not found; using built-in UDP LAN discovery beacon.")
+            return True
+
         if role == "master":
             svc_type = MASTER_SERVICE_TYPE
             svc_name = f"Hydra Sound Master ({cfg.network.hostname})"
@@ -158,13 +182,42 @@ class DBADiscoveryManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            logger.info("Advertising %s (%s) on mDNS port %d.", svc_type, hostname, port)
+            logger.info("Advertising %s (%s) on mDNS + UDP beacon port %d.", svc_type, hostname, port)
             return True
         except Exception as exc:
             logger.warning("Failed to start avahi-publish-service: %s", exc)
-            return False
+            return True
+
+    def _start_udp_beacon(self, payload: dict) -> None:
+        self._beacon_stop.clear()
+        raw = json.dumps(payload).encode("utf-8")
+
+        def _tx_loop() -> None:
+            sock = None
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                while not self._beacon_stop.is_set():
+                    try:
+                        sock.sendto(raw, (DBA_BEACON_GROUP, DBA_BEACON_PORT))
+                    except OSError:
+                        pass
+                    self._beacon_stop.wait(2.0)
+            except OSError:
+                pass
+            finally:
+                if sock is not None:
+                    sock.close()
+
+        self._beacon_thread = threading.Thread(target=_tx_loop, name="dba-udp-beacon", daemon=True)
+        self._beacon_thread.start()
 
     def stop_advertising(self) -> None:
+        self._beacon_stop.set()
+        if self._beacon_thread is not None and self._beacon_thread.is_alive():
+            self._beacon_thread.join(timeout=1.5)
+        self._beacon_thread = None
         if self._adv_proc is not None and self._adv_proc.poll() is None:
             try:
                 self._adv_proc.terminate()
@@ -176,29 +229,75 @@ class DBADiscoveryManager:
                     pass
         self._adv_proc = None
 
-    def scan_once(self, service_type: str = SLAVE_SERVICE_TYPE) -> list[DiscoveredDBANode]:
-        """Run a one-shot ``avahi-browse -r -p -t`` scan for ``service_type``."""
-        avahi_browse = shutil.which("avahi-browse")
-        if not avahi_browse:
-            return []
+    def _listen_udp_beacons(self, duration_s: float = 2.5, target_role: str = "slave_dba") -> list[DiscoveredDBANode]:
+        found: list[DiscoveredDBANode] = []
+        sock = None
         try:
-            res = subprocess.run(
-                [avahi_browse, "-r", "-p", "-t", service_type],
-                capture_output=True,
-                text=True,
-                timeout=4,
-                check=False,
-            )
-            if res.returncode != 0:
-                return []
-            found = parse_avahi_browse_output(res.stdout)
-            with self._lock:
-                for node in found:
-                    self._discovered[node.uuid] = node
-            return found
-        except Exception as exc:
-            logger.debug("avahi-browse failed: %s", exc)
-            return []
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            sock.bind(("", DBA_BEACON_PORT))
+            mreq = struct.pack("4s4s", socket.inet_aton(DBA_BEACON_GROUP), socket.inet_aton("0.0.0.0"))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+            sock.settimeout(0.4)
+            deadline = time.monotonic() + duration_s
+            while time.monotonic() < deadline:
+                try:
+                    data, addr = sock.recvfrom(4096)
+                    info = json.loads(data.decode("utf-8"))
+                    if info.get("role") != target_role:
+                        continue
+                    node = DiscoveredDBANode(
+                        role=info["role"],
+                        uuid=info.get("uuid") or addr[0],
+                        hostname=info.get("hostname") or addr[0],
+                        ip=addr[0],
+                        port=int(info.get("port", 8000)),
+                        ptp_hw_capable=bool(info.get("ptp_hw_capable", False)),
+                        ptp_locked=bool(info.get("ptp_locked", False)),
+                        ptp_gm_id=info.get("ptp_gm_id", ""),
+                        aes67_mcast=info.get("aes67_mcast", ""),
+                        sample_rate=int(info.get("sample_rate", 96000)),
+                        last_seen=time.time(),
+                    )
+                    with self._lock:
+                        self._discovered[node.uuid] = node
+                    found.append(node)
+                except TimeoutError:
+                    continue
+                except Exception:
+                    continue
+        except OSError as exc:
+            logger.debug("UDP beacon listener error: %s", exc)
+        finally:
+            if sock is not None:
+                sock.close()
+        return found
+
+    def scan_once(self, service_type: str = SLAVE_SERVICE_TYPE) -> list[DiscoveredDBANode]:
+        """Run a one-shot mDNS + UDP beacon scan for ``service_type``."""
+        target_role = "master" if "master" in service_type else "slave_dba"
+        found = self._listen_udp_beacons(duration_s=2.2, target_role=target_role)
+        avahi_browse = shutil.which("avahi-browse")
+        if avahi_browse:
+            try:
+                res = subprocess.run(
+                    [avahi_browse, "-r", "-p", "-t", service_type],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    mdns_found = parse_avahi_browse_output(res.stdout)
+                    with self._lock:
+                        for node in mdns_found:
+                            self._discovered[node.uuid] = node
+                    found.extend(mdns_found)
+            except Exception as exc:
+                logger.debug("avahi-browse failed: %s", exc)
+        return found
 
     def start_background_scan(self, service_type: str = SLAVE_SERVICE_TYPE, interval_s: float = 10.0) -> None:
         self.stop_background_scan()

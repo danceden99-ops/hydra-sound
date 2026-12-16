@@ -941,6 +941,11 @@
           </div>
         </div>
         <div id="dba-paired-summary" class="hint">No Rear DBA Slave paired yet.</div>
+        <div class="row-actions" style="margin-top: 8px;">
+          <input type="text" id="dba-manual-slave-ip" placeholder="Manual Slave IP (e.g. 192.168.1.50)" style="width: 240px;" />
+          <button class="btn btn-sm btn-primary" id="btn-dba-link-manual">Link by IP</button>
+          <button class="btn btn-sm btn-outline" id="btn-dba-test-manual">Test IP</button>
+        </div>
         <div id="dba-discovered-list" class="service-list" style="margin-top: 10px;"></div>
         <div id="dba-confidence-result" class="hint" style="margin-top: 10px;" hidden></div>
       </div>
@@ -951,9 +956,9 @@
           <span id="dba-planar-badge" class="badge badge-accent">f_max: -- Hz</span>
         </div>
         <div class="grid-2">
-          <label>Room Length L (m)<input type="number" id="dba-room-l" step="0.05" min="1" max="30" value="6.0" /></label>
-          <label>Room Width W (m)<input type="number" id="dba-room-w" step="0.05" min="1" max="30" value="4.5" /></label>
-          <label>Room Height H (m)<input type="number" id="dba-room-h" step="0.05" min="1.5" max="10" value="2.4" /></label>
+          <label>Room Length L (ft)<input type="number" id="dba-room-l" step="0.1" min="3" max="100" value="19.7" /></label>
+          <label>Room Width W (ft)<input type="number" id="dba-room-w" step="0.1" min="3" max="100" value="14.8" /></label>
+          <label>Room Height H (ft)<input type="number" id="dba-room-h" step="0.1" min="5" max="32" value="7.9" /></label>
           <label>
             Rear Subwoofer Count
             <select id="dba-sub-count">
