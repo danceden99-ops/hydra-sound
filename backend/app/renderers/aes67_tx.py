@@ -205,6 +205,8 @@ class AES67Transmitter:
                     str(rate),
                     "-c",
                     str(channels),
+                    "--period-time=4000",
+                    "--buffer-time=16000",
                     "-t",
                     "raw",
                     "-q",

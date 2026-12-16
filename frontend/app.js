@@ -2673,6 +2673,32 @@ function updateDBAUIFromStatus(data) {
     const files = [dba.rew_left_filename, dba.rew_right_filename, dba.rew_rear_filename].filter(Boolean).join(", ");
     $("dba-analysis-result").textContent = `Active REW Sweeps: ${files} — Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms, Trim: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB, LPF: ${dba.lowpass_hz ?? 80} Hz`;
   }
+  const filtersTextEl = $("dba-active-filters-text");
+  if (filtersTextEl) {
+    if (!dba.enabled) {
+      filtersTextEl.textContent = "Active DBA Filters: DISABLED (Click 'Apply to Master & Slave' to activate rear DBA DSP filters).";
+    } else {
+      const peqList = Array.isArray(dba.peq_bands) ? dba.peq_bands : [];
+      const lines = [
+        `Active DBA Filters (${role === "slave_dba" ? "Rear Slave DSP" : "Pushed to Rear Slave"}):`,
+        `  • Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms`,
+        `  • Gain / Polarity: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB (${dba.polarity_inverted !== false ? "180° Inverted" : "Normal 0°"})`,
+        `  • Low-Pass (LR24): ${Number(dba.lowpass_hz ?? 80).toFixed(1)} Hz`,
+        dba.subsonic_hpf_enabled !== false
+          ? `  • Subsonic HPF (LR24): ${Number(dba.subsonic_hpf_hz ?? 22).toFixed(1)} Hz`
+          : "  • Subsonic HPF: OFF",
+        `  • Follow Master Volume: ${dba.follow_master_volume !== false ? "ON" : "OFF"}`,
+      ];
+      if (peqList.length) {
+        peqList.forEach((b, idx) => {
+          lines.push(`  • PEQ ${idx + 1}: Peaking ${Number(b.freq_hz).toFixed(1)} Hz, ${Number(b.gain_db).toFixed(1)} dB, Q=${Number(b.q).toFixed(2)}`);
+        });
+      } else {
+        lines.push("  • PEQ Bands: None");
+      }
+      filtersTextEl.textContent = lines.join("\n");
+    }
+  }
   const isSlave = role === "slave_dba";
   const slaveBanner = $("dba-slave-sync-banner");
   if (slaveBanner) {
@@ -2927,6 +2953,7 @@ $("btn-dba-apply-live")?.addEventListener("click", async () => {
   });
   await api("/api/dba/apply", "POST");
   showToast("Applied DBA configuration to Master & Slave");
+  await refreshDBAStatus();
 });
 
 $("btn-dba-analyze")?.addEventListener("click", async () => {

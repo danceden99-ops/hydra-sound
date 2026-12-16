@@ -1829,7 +1829,22 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
         if payload.ptp is not None:
             cfg.ptp = payload.ptp
         if payload.dba is not None:
-            cfg.dba = payload.dba
+            prev_dba = cfg.dba
+            new_dba = payload.dba
+            for field_name in (
+                "paired_slave_ip",
+                "paired_slave_uuid",
+                "paired_slave_hostname",
+                "paired_master_ip",
+                "paired_master_uuid",
+                "ptp_gm_id",
+                "rew_left_filename",
+                "rew_right_filename",
+                "rew_rear_filename",
+            ):
+                if not getattr(new_dba, field_name) and getattr(prev_dba, field_name):
+                    setattr(new_dba, field_name, getattr(prev_dba, field_name))
+            cfg.dba = new_dba
         if payload.recompute_delay:
             cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
                 room_length_m=cfg.dba.room_length_m,
