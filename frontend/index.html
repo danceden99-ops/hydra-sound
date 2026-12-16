@@ -939,6 +939,7 @@
           Path Delay: <strong id="dba-ptp-delay">--</strong> ns |
           GM ID: <strong id="dba-ptp-gm">--</strong>
         </div>
+        <div id="dba-slave-sync-banner" class="hint" style="margin-top: 8px; font-weight: 500;" hidden></div>
       </div>
 
       <div class="card" id="dba-discovery-card">
@@ -950,7 +951,10 @@
           </div>
         </div>
         <div id="dba-paired-summary" class="hint">No Rear DBA Slave paired yet.</div>
-        <div class="row-actions" style="margin-top: 8px;">
+        <div id="dba-slave-pair-lock-notice" class="hint" style="margin-top: 6px;" hidden>
+          Pairing is disabled on Rear DBA Slave nodes. Open the Master node's Web UI to discover and link this Slave.
+        </div>
+        <div id="dba-master-pair-controls" class="row-actions" style="margin-top: 8px;">
           <input type="text" id="dba-manual-slave-ip" placeholder="Manual Slave IP (e.g. 192.168.1.50)" style="width: 240px;" />
           <button class="btn btn-sm btn-primary" id="btn-dba-link-manual">Link by IP</button>
           <button class="btn btn-sm btn-outline" id="btn-dba-test-manual">Test IP</button>

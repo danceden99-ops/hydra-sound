@@ -232,3 +232,20 @@ textarea.sdp-box {
 
 /* Tab with edits that have not been saved yet */
 .tab.unsaved::after { content: " \25CF"; color: #e0a030; }
+
+/* Greyed-out Master-only tabs and non-AES67 badges when in synced DBA Slave mode */
+.tab.tab-slave-disabled {
+  opacity: 0.4;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.tab.tab-slave-disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
+.badge-slave-muted {
+  opacity: 0.45;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+}

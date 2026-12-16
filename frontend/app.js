@@ -76,9 +76,49 @@ window.addEventListener("beforeunload", (ev) => {
   ev.returnValue = "";  // the browser shows its own "Leave site?" prompt
 });
 
+const SLAVE_LOCKED_TABS = new Set(["audio", "eq", "volume", "services", "ir"]);
+let dbaSlaveLockedMode = false;
+let dbaSlaveMasterIp = "";
+
+function syncSlaveModeTabs(data) {
+  const ptpSt = (data && data.ptp && data.ptp.status) || {};
+  const dba = (data && data.dba) || {};
+  const isSlaveSynced =
+    Boolean(data) &&
+    data.node_role === "slave_dba" &&
+    (ptpSt.lock_state === "SLAVE_LOCKED" || Boolean(dba.paired_master_ip));
+  dbaSlaveLockedMode = isSlaveSynced;
+  dbaSlaveMasterIp = dba.paired_master_ip || "";
+
+  document.querySelectorAll(".tab").forEach((btn) => {
+    const locked = isSlaveSynced && SLAVE_LOCKED_TABS.has(btn.dataset.tab);
+    btn.classList.toggle("tab-slave-disabled", locked);
+    btn.setAttribute("aria-disabled", locked ? "true" : "false");
+    btn.title = locked ? "Disabled in synced DBA Slave mode — adjust on the Master node" : "";
+  });
+
+  if (isSlaveSynced) {
+    const activeTab = document.querySelector(".tab.active");
+    if (activeTab && SLAVE_LOCKED_TABS.has(activeTab.dataset.tab)) {
+      document.querySelectorAll(".tab, .tab-panel").forEach((el) => el.classList.remove("active"));
+      const dbaBtn = document.querySelector('.tab[data-tab="dba"]');
+      if (dbaBtn) dbaBtn.classList.add("active");
+      if ($("tab-dba")) $("tab-dba").classList.add("active");
+    }
+  }
+}
+
 // Tabs
 document.querySelectorAll(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
+    if (dbaSlaveLockedMode && SLAVE_LOCKED_TABS.has(btn.dataset.tab)) {
+      const masterHint = dbaSlaveMasterIp ? ` (${dbaSlaveMasterIp}:8000)` : "";
+      window.alert(
+        `This node is in synced DBA Slave mode.\n\n` +
+        `"${TAB_LABELS[btn.dataset.tab] || btn.dataset.tab}" is managed by the Master node${masterHint}. Please make adjustments on the Master Web GUI.`
+      );
+      return;
+    }
     const current = document.querySelector(".tab.active");
     const from = current ? current.dataset.tab : "";
     if (from && from !== btn.dataset.tab && dirtyTabs.has(from)) {
@@ -213,6 +253,7 @@ function renderNetworkSummary(netStatus, hostnameFallback = "hydrasound") {
 }
 
 function updateLiveUI(data) {
+  syncSlaveModeTabs(data);
   const { stream, volume, system, dsp_active } = data;
   if (data.network) {
     latestNetStatus = data.network;
@@ -314,7 +355,7 @@ function updateLiveUI(data) {
   }
   toneActive = Boolean(data.test_tone_active);
   updateToneControls();
-  const disabled = volume.mode === "disabled";
+  const disabled = volume.mode === "disabled" || dbaSlaveLockedMode;
   $("vol-slider").disabled = disabled;
   $("btn-mute").disabled = disabled;
   const effMax = data.effective_max_volume ?? volume.max_volume;
@@ -329,22 +370,29 @@ function updateLiveUI(data) {
 
   const strip = $("renderer-status-strip");
   if (strip && data.renderers) {
+    const isSlaveRole = data.node_role === "slave_dba";
     strip.innerHTML = "";
     Object.entries(data.renderers).forEach(([id, r]) => {
       if (!r.enabled) return;
       const b = document.createElement("span");
-      const cls =
-        r.status === "connected" ? "badge badge-success" :
-        r.status === "error" ? "badge badge-danger" :
-        r.status === "advertising" ? "badge badge-accent" : "badge";
-      b.className = cls;
-      b.title = r.detail || "";
-      const label =
-        r.status === "connected" ? "Connected" :
-        r.status === "advertising" ? "Ready" :
-        r.status === "error" ? "Error" :
-        r.status === "not_installed" ? "Not Installed" : "Stopped";
-      b.textContent = `${r.display_name}: ${label}`;
+      if (isSlaveRole && id !== "aes67") {
+        b.className = "badge badge-slave-muted";
+        b.title = "Inactive in DBA Slave mode (AES67 only)";
+        b.textContent = `${r.display_name}: Inactive (Slave)`;
+      } else {
+        const cls =
+          r.status === "connected" ? "badge badge-success" :
+          r.status === "error" ? "badge badge-danger" :
+          r.status === "advertising" ? "badge badge-accent" : "badge";
+        b.className = cls;
+        b.title = r.detail || "";
+        const label =
+          r.status === "connected" ? "Connected" :
+          r.status === "advertising" ? "Ready" :
+          r.status === "error" ? "Error" :
+          r.status === "not_installed" ? "Not Installed" : "Stopped";
+        b.textContent = `${r.display_name}: ${label}`;
+      }
       strip.appendChild(b);
     });
   }
@@ -2625,11 +2673,39 @@ function updateDBAUIFromStatus(data) {
     const files = [dba.rew_left_filename, dba.rew_right_filename, dba.rew_rear_filename].filter(Boolean).join(", ");
     $("dba-analysis-result").textContent = `Active REW Sweeps: ${files} — Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms, Trim: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB, LPF: ${dba.lowpass_hz ?? 80} Hz`;
   }
+  const isSlave = role === "slave_dba";
+  const slaveBanner = $("dba-slave-sync-banner");
+  if (slaveBanner) {
+    if (isSlave) {
+      slaveBanner.hidden = false;
+      if (st.lock_state === "SLAVE_LOCKED") {
+        slaveBanner.textContent = `PTP Slave Mode Active — Locked to Master (${dba.paired_master_ip || st.gm_id || "GM"}). Awaiting audio/DSP from Master.`;
+      } else if (ptp.enabled) {
+        slaveBanner.textContent = `PTP Slave Mode Active (${st.lock_state || "ACQUIRING"}) — Awaiting PTP sync and pairing from the Master node.`;
+      } else {
+        slaveBanner.textContent = "Rear DBA Slave role selected — Enable IEEE 1588v2 PTP Synchronization and click Save Role & PTP Settings to await sync from the Master.";
+      }
+    } else {
+      slaveBanner.hidden = true;
+      slaveBanner.textContent = "";
+    }
+  }
+  if ($("dba-slave-pair-lock-notice")) {
+    $("dba-slave-pair-lock-notice").hidden = !isSlave;
+  }
+  ["btn-dba-scan", "btn-dba-confidence-test", "dba-manual-slave-ip", "btn-dba-link-manual", "btn-dba-test-manual"].forEach((id) => {
+    if ($(id)) $(id).disabled = isSlave;
+  });
+
   if ($("dba-paired-summary")) {
     if (role === "master" && dba.paired_slave_ip) {
       $("dba-paired-summary").innerHTML = `Paired Rear DBA Slave: <strong>${dba.paired_slave_hostname || "hydrasound-dba.local"}</strong> — IP: <a href="http://${dba.paired_slave_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_slave_ip}:8000</code></a>`;
-    } else if (role === "slave_dba" && dba.paired_master_ip) {
+    } else if (isSlave && dba.paired_master_ip) {
       $("dba-paired-summary").innerHTML = `Paired Master Node: <a href="http://${dba.paired_master_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_master_ip}:8000</code></a> (GM: ${dba.ptp_gm_id || "--"})`;
+    } else if (isSlave) {
+      $("dba-paired-summary").textContent = "Awaiting pairing from Master node (pairing is disabled on Slave).";
+    } else {
+      $("dba-paired-summary").textContent = "No Rear DBA Slave paired yet.";
     }
   }
   if (data.acoustics) {
@@ -2647,6 +2723,7 @@ async function refreshDBAStatus() {
     const res = await api("/api/dba/status");
     updateDBAUIFromStatus(res);
     const list = $("dba-discovered-list");
+    const isSlave = (res.node_role || "standalone") === "slave_dba";
     dbaDiscoveredNodes = Array.isArray(res.discovered_nodes) ? res.discovered_nodes : [];
     if (list) {
       list.replaceChildren();
@@ -2655,12 +2732,18 @@ async function refreshDBAStatus() {
         row.className = "service-item";
         row.innerHTML = `<strong>${n.hostname}</strong> — IP: <a href="http://${n.ip}:${n.port}" target="_blank" rel="noopener"><code>${n.ip}:${n.port}</code></a> — HW PTP: ${n.ptp_hw_capable ? "Yes" : "No"} <button class="btn btn-sm btn-primary" style="margin-left:8px;">Link Rear DBA Node</button> <button class="btn btn-sm btn-outline" style="margin-left:4px;">Test Link</button>`;
         const btns = row.querySelectorAll("button");
-        btns[0].addEventListener("click", async () => {
-          await api("/api/dba/pair", "POST", { target_ip: n.ip, target_port: n.port });
-          showToast(`Paired with ${n.hostname}`);
-          await refreshDBAStatus();
-        });
-        btns[1].addEventListener("click", () => runDBAConfidenceTest(n.ip, n.port));
+        if (isSlave) {
+          btns[0].disabled = true;
+          btns[0].title = "Initiate pairing from the Master node UI only";
+          btns[1].disabled = true;
+        } else {
+          btns[0].addEventListener("click", async () => {
+            await api("/api/dba/pair", "POST", { target_ip: n.ip, target_port: n.port });
+            showToast(`Paired with ${n.hostname}`);
+            await refreshDBAStatus();
+          });
+          btns[1].addEventListener("click", () => runDBAConfidenceTest(n.ip, n.port));
+        }
         list.appendChild(row);
       });
     }
