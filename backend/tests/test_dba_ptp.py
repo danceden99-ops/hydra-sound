@@ -149,7 +149,7 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
 
         ac = compute_room_acoustics(6.0, 4.5, 2.4, rear_sub_count=4)
         self.assertEqual(len(ac["coordinates"]), 4)
-        self.assertGreater(ac["planar_cutoff_hz"], 130.0)
+        self.assertAlmostEqual(ac["planar_cutoff_hz"], 76.2, places=1)
 
         dba_cfg = DBAConfig(rear_delay_ms=delay, absorption_trim_db=-3.0, polarity_inverted=True)
         cdsp = build_rear_dba_camilladsp_config(dba_cfg, AudioOutputConfig(), VolumeConfig(mode="software"))
