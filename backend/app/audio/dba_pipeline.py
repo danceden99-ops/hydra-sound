@@ -1,0 +1,279 @@
+"""Rear DBA CamillaDSP pipeline builder and room-dimension acoustic calculations."""
+
+from __future__ import annotations
+
+import math
+
+import yaml
+from app.audio.camilladsp import (
+    get_effective_max_volume,
+    resolve_output_format,
+    volume_percent_to_db,
+)
+from app.config import AudioOutputConfig, DBAConfig, VolumeConfig
+
+SPEED_OF_SOUND_M_S = 343.0
+
+
+def compute_rear_dba_delay_ms(
+    room_length_m: float,
+    front_extra_latency_ms: float = 0.0,
+    aes67_link_offset_ms: float = 3.0,
+    rear_dac_latency_ms: float = 0.5,
+) -> float:
+    """Compute Rear DBA CamillaDSP delay (ms) from Section 4.2 timing budget."""
+    t_transit_ms = (room_length_m / SPEED_OF_SOUND_M_S) * 1000.0
+    delay = t_transit_ms + front_extra_latency_ms - aes67_link_offset_ms - rear_dac_latency_ms
+    return round(max(0.0, delay), 2)
+
+
+def compute_room_acoustics(
+    room_length_m: float,
+    room_width_m: float,
+    room_height_m: float,
+    rear_sub_count: int = 1,
+    asymmetric_rear_sub: bool = False,
+) -> dict:
+    """Compute longitudinal modes, planar cutoff f_max, and rear-wall grid coordinates."""
+    f1 = SPEED_OF_SOUND_M_S / (2.0 * max(0.5, room_length_m))
+    f2 = 2.0 * f1
+    f3 = 3.0 * f1
+    t_transit_ms = (room_length_m / SPEED_OF_SOUND_M_S) * 1000.0
+
+    if rear_sub_count == 4:
+        n_h, n_v = 2, 2
+        coords = [
+            {"id": "Rear-TL", "x_m": round(0.25 * room_width_m, 3), "y_m": round(0.75 * room_height_m, 3), "x_frac": 0.25, "y_frac": 0.75},
+            {"id": "Rear-TR", "x_m": round(0.75 * room_width_m, 3), "y_m": round(0.75 * room_height_m, 3), "x_frac": 0.75, "y_frac": 0.75},
+            {"id": "Rear-BL", "x_m": round(0.25 * room_width_m, 3), "y_m": round(0.25 * room_height_m, 3), "x_frac": 0.25, "y_frac": 0.25},
+            {"id": "Rear-BR", "x_m": round(0.75 * room_width_m, 3), "y_m": round(0.25 * room_height_m, 3), "x_frac": 0.75, "y_frac": 0.25},
+        ]
+    elif rear_sub_count == 2:
+        n_h, n_v = 2, 1
+        coords = [
+            {"id": "Rear-L", "x_m": round(0.25 * room_width_m, 3), "y_m": round(0.5 * room_height_m, 3), "x_frac": 0.25, "y_frac": 0.5},
+            {"id": "Rear-R", "x_m": round(0.75 * room_width_m, 3), "y_m": round(0.5 * room_height_m, 3), "x_frac": 0.75, "y_frac": 0.5},
+        ]
+    else:
+        n_h, n_v = 1, 1
+        coords = [
+            {"id": "Rear-C", "x_m": round(0.5 * room_width_m, 3), "y_m": round(0.5 * room_height_m, 3), "x_frac": 0.5, "y_frac": 0.5},
+        ]
+
+    dx = room_width_m / n_h
+    dy = room_height_m / n_v
+    f_max_hz = SPEED_OF_SOUND_M_S / (2.0 * max(dx, dy))
+
+    if asymmetric_rear_sub or rear_sub_count == 1:
+        # Target primary longitudinal mode(s) without wasting excursion above planar limit
+        rec_lowpass = max(50.0, min(80.0, round(max(f2 * 1.15, f_max_hz), 1)))
+    else:
+        rec_lowpass = max(50.0, min(150.0, round(f_max_hz * 0.95, 1)))
+
+    return {
+        "room_length_m": room_length_m,
+        "room_width_m": room_width_m,
+        "room_height_m": room_height_m,
+        "rear_sub_count": rear_sub_count,
+        "t_transit_ms": round(t_transit_ms, 2),
+        "longitudinal_modes_hz": {
+            "f1": round(f1, 2),
+            "f2": round(f2, 2),
+            "f3": round(f3, 2),
+        },
+        "spacing_m": {"dx": round(dx, 3), "dy": round(dy, 3)},
+        "planar_cutoff_hz": round(f_max_hz, 1),
+        "recommended_lowpass_hz": rec_lowpass,
+        "coordinates": coords,
+    }
+
+
+def _butterworth_q_values(order: int) -> list[float]:
+    """Return Q values for cascaded 2nd-order Butterworth sections."""
+    if order == 2:
+        return [1.0 / math.sqrt(2.0)]
+    if order == 4:
+        return [0.5411961, 1.3065630]
+    if order == 8:
+        return [0.5097956, 0.6013449, 0.8999762, 2.5629154]
+    return [1.0 / math.sqrt(2.0)]
+
+
+def _lr_q_values(slope_db_oct: int) -> list[float]:
+    """Return Q values for Linkwitz-Riley (12/24/48 dB/oct) 2nd-order sections."""
+    if slope_db_oct == 12:
+        return [0.5]
+    if slope_db_oct == 48:
+        q4 = _butterworth_q_values(4)
+        return q4 + q4
+    # 24 dB/oct (LR4 = two cascaded 2nd-order Butterworth sections)
+    return [1.0 / math.sqrt(2.0), 1.0 / math.sqrt(2.0)]
+
+
+def build_rear_dba_camilladsp_config(
+    dba_cfg: DBAConfig,
+    audio_cfg: AudioOutputConfig,
+    volume_cfg: VolumeConfig,
+    sample_rate: int = 96000,
+    capture_device: str = "hw:Loopback,1,0",
+) -> dict:
+    """Build the Rear DBA CamillaDSP configuration dictionary (Section 4.1 & 9.1)."""
+    out_fmt, dither_bits = resolve_output_format(audio_cfg)
+
+    if dba_cfg.stereo_dba:
+        mixer_mapping = [
+            {"dest": 0, "sources": [{"channel": 0, "gain": 0.0, "inverted": False}]},
+            {"dest": 1, "sources": [{"channel": 1, "gain": 0.0, "inverted": False}]},
+        ]
+    else:
+        # Mono bass sum: 0.5*L + 0.5*R (-6.02 dB per channel) routed to both outputs
+        mixer_mapping = [
+            {
+                "dest": 0,
+                "sources": [
+                    {"channel": 0, "gain": -6.0206, "inverted": False},
+                    {"channel": 1, "gain": -6.0206, "inverted": False},
+                ],
+            },
+            {
+                "dest": 1,
+                "sources": [
+                    {"channel": 0, "gain": -6.0206, "inverted": False},
+                    {"channel": 1, "gain": -6.0206, "inverted": False},
+                ],
+            },
+        ]
+
+    filters: dict[str, dict] = {
+        "dba_delay": {
+            "type": "Delay",
+            "parameters": {
+                "delay": float(dba_cfg.rear_delay_ms),
+                "unit": "ms",
+                "subsample": True,
+            },
+        },
+        "dba_trim_polarity": {
+            "type": "Gain",
+            "parameters": {
+                "gain": float(dba_cfg.absorption_trim_db),
+                "inverted": bool(dba_cfg.polarity_inverted),
+                "mute": False,
+            },
+        },
+    }
+
+    filter_names_common: list[str] = ["dba_delay", "dba_trim_polarity"]
+
+    # Low-pass crossover (Linkwitz-Riley 12/24/48 dB/oct)
+    for idx, q in enumerate(_lr_q_values(dba_cfg.lowpass_slope)):
+        fname = f"dba_lpf_{idx}"
+        filters[fname] = {
+            "type": "Biquad",
+            "parameters": {
+                "type": "Lowpass",
+                "freq": float(dba_cfg.lowpass_hz),
+                "q": round(q, 6),
+            },
+        }
+        filter_names_common.append(fname)
+
+    # Subsonic protection HPF (24 dB/oct LR4) for output-limited rear subs
+    if dba_cfg.subsonic_hpf_enabled:
+        for idx, q in enumerate(_lr_q_values(24)):
+            fname = f"dba_hpf_{idx}"
+            filters[fname] = {
+                "type": "Biquad",
+                "parameters": {
+                    "type": "Highpass",
+                    "freq": float(dba_cfg.subsonic_hpf_hz),
+                    "q": round(q, 6),
+                },
+            }
+            filter_names_common.append(fname)
+
+    # Residual non-axial modal PEQ (cut-only)
+    for idx, band in enumerate(dba_cfg.peq_bands[:3]):
+        if not band.enabled:
+            continue
+        fname = f"dba_peq_{idx}"
+        filters[fname] = {
+            "type": "Biquad",
+            "parameters": {
+                "type": band.type,
+                "freq": float(band.freq),
+                "gain": float(min(0.0, band.gain)),
+                "q": float(band.q),
+            },
+        }
+        filter_names_common.append(fname)
+
+    # Master-tracked volume fader (Aux1) with hard ceiling enforcement
+    eff_max_pct = get_effective_max_volume(volume_cfg)
+    max_limit_db = volume_percent_to_db(eff_max_pct, volume_cfg.curve)
+    if volume_cfg.mode == "software":
+        filters["dba_master_volume"] = {
+            "type": "Volume",
+            "parameters": {
+                "ramp_time": 100,
+                "fader": "Aux1",
+                "limit": round(max_limit_db, 2),
+            },
+        }
+        filter_names_common.append("dba_master_volume")
+
+    if dither_bits is not None:
+        filters["output_dither"] = {
+            "type": "Dither",
+            "parameters": {
+                "type": "Triangular",
+                "bits": dither_bits,
+            },
+        }
+        filter_names_common.append("output_dither")
+
+    pipeline: list[dict] = [
+        {"type": "Mixer", "name": "dba_bass_mix"},
+        {"type": "Filter", "channels": [0, 1], "names": filter_names_common},
+    ]
+
+    return {
+        "devices": {
+            "samplerate": sample_rate,
+            "chunksize": 1024,
+            "enable_rate_adjust": True,
+            "target_level": 1024,
+            "adjust_period": 3,
+            "capture": {
+                "type": "Alsa",
+                "channels": 2,
+                "device": capture_device,
+                "format": "S32_LE",
+            },
+            "playback": {
+                "type": "Alsa",
+                "channels": 2,
+                "device": audio_cfg.device_id,
+                "format": out_fmt,
+            },
+        },
+        "mixers": {
+            "dba_bass_mix": {
+                "channels": {"in": 2, "out": 2},
+                "mapping": mixer_mapping,
+            }
+        },
+        "filters": filters,
+        "pipeline": pipeline,
+    }
+
+
+def render_rear_dba_camilladsp_yaml(
+    dba_cfg: DBAConfig,
+    audio_cfg: AudioOutputConfig,
+    volume_cfg: VolumeConfig,
+    sample_rate: int = 96000,
+) -> str:
+    """Serialize Rear DBA CamillaDSP configuration to YAML."""
+    cfg = build_rear_dba_camilladsp_config(dba_cfg, audio_cfg, volume_cfg, sample_rate=sample_rate)
+    return yaml.safe_dump(cfg, sort_keys=False)

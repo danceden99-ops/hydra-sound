@@ -218,6 +218,9 @@ class AES67Config(BaseModel):
     sap_discovery: bool = True
     # Jitter buffer: absorbs network jitter and clock drift (no PTP lock is attempted).
     latency_ms: int = Field(default=50, ge=10, le=1000)
+    # Deterministic PTP playout mode (used by DBA Slave or PTP-locked AES67).
+    ptp_synced: bool = False
+    ptp_link_offset_ms: float = Field(default=3.0, ge=0.5, le=50.0)
 
     @field_validator("multicast_group", "source_ip", "interface_ip")
     @classmethod
@@ -294,6 +297,69 @@ class SystemConfig(BaseModel):
     logging_enabled: bool = False
     # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
     volatile_journal: bool = True
+    node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
+    node_uuid: str = ""
+
+
+class PTPConfig(BaseModel):
+    """IEEE 1588v2 Precision Time Protocol (linuxptp) configuration."""
+
+    enabled: bool = False
+    interface: str = "eth0"
+    domain: int = Field(default=0, ge=0, le=127)
+    priority1: int = Field(default=120, ge=0, le=255)
+    dscp_event: int = Field(default=46, ge=0, le=63)
+    dscp_general: int = Field(default=34, ge=0, le=63)
+    disable_eee: bool = True
+    os_ptp_tuning_enabled: bool = False
+    disable_wifi_bt_overlays: bool = False
+
+    @field_validator("interface")
+    @classmethod
+    def _validate_iface(cls, v: str) -> str:
+        v = v.strip() or "eth0"
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]{1,32}", v):
+            raise ValueError("Invalid network interface name")
+        return v
+
+
+class DBAConfig(BaseModel):
+    """Double Bass Array (DBA) Master/Slave topology, room acoustics, and DSP settings."""
+
+    enabled: bool = False
+    # Pairing metadata
+    paired_slave_ip: str = ""
+    paired_slave_hostname: str = ""
+    paired_slave_uuid: str = ""
+    paired_master_ip: str = ""
+    paired_master_uuid: str = ""
+    ptp_gm_id: str = ""
+    # AES67 multicast transport between Master and Rear DBA Slave
+    aes67_multicast_group: str = "239.69.10.1"
+    aes67_port: int = Field(default=5004, ge=1024, le=65535)
+    aes67_sample_rate: int = Field(default=96000, ge=44100, le=192000)
+    aes67_encoding: Literal["L16", "L24"] = "L24"
+    aes67_ptime_ms: float = Field(default=1.0, ge=0.25, le=4.0)
+    aes67_link_offset_ms: float = Field(default=3.0, ge=0.5, le=50.0)
+    # Physical room dimensions & rear array geometry
+    room_length_m: float = Field(default=6.0, ge=1.0, le=30.0)
+    room_width_m: float = Field(default=4.5, ge=1.0, le=30.0)
+    room_height_m: float = Field(default=2.4, ge=1.5, le=10.0)
+    rear_sub_count: Literal[1, 2, 4] = 1
+    stereo_dba: bool = False
+    asymmetric_rear_sub: bool = False
+    # Rear DBA DSP parameters
+    rear_delay_ms: float = Field(default=14.49, ge=0.0, le=100.0)
+    front_extra_latency_ms: float = Field(default=0.0, ge=0.0, le=500.0)
+    rear_dac_latency_ms: float = Field(default=0.5, ge=0.0, le=50.0)
+    polarity_inverted: bool = True
+    absorption_trim_db: float = Field(default=-3.0, ge=-30.0, le=6.0)
+    lowpass_hz: float = Field(default=80.0, ge=30.0, le=200.0)
+    lowpass_slope: Literal[12, 24, 48] = 24
+    subsonic_hpf_enabled: bool = True
+    subsonic_hpf_hz: float = Field(default=22.0, ge=10.0, le=40.0)
+    follow_master_volume: bool = True
+    peq_bands: list[EQBand] = Field(default_factory=list)
 
 
 class EQBand(BaseModel):
@@ -359,6 +425,8 @@ class HydraConfig(BaseModel):
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     renderers: RenderersConfig = Field(default_factory=RenderersConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
+    ptp: PTPConfig = Field(default_factory=PTPConfig)
+    dba: DBAConfig = Field(default_factory=DBAConfig)
 
 
 class ConfigStore:

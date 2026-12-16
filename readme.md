@@ -206,11 +206,12 @@ Most services rely on open-source protocol implementations, so please note these
 
 1. Flash **Raspberry Pi OS Lite (64-bit)** (Debian Bookworm or newer) and boot your Pi. *(Use the **Lite** image rather than Desktop so PipeWire/PulseAudio does not compete for exclusive bit-perfect ALSA access.)*
 2. *(Optional)* Enable SSH if you are running headless (either in Raspberry Pi Imager or via `sudo raspi-config` → **Interface Options** → **SSH**).
-3. Update Raspberry Pi OS packages to the latest versions and install `git`:
+3. Update Raspberry Pi OS packages to the latest versions and install `git` (plus `linuxptp` and `ethtool` if using PTP-synchronized Double Bass Array / AES67):
    ```bash
    sudo apt-get update
    sudo apt-get upgrade -y
    sudo apt-get install -y git
+   sudo apt-get install -y linuxptp ethtool
    ```
 4. Clone the repository and run the installer:
    ```bash

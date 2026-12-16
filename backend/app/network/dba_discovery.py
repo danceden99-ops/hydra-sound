@@ -1,0 +1,261 @@
+"""Zero-config Avahi/mDNS discovery & pairing for Hydra Sound Master/Slave DBA nodes."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import httpx
+from app.config import HydraConfig
+
+logger = logging.getLogger(__name__)
+
+MASTER_SERVICE_TYPE = "_hydrasound-master._tcp"
+SLAVE_SERVICE_TYPE = "_hydrasound-dba._tcp"
+
+
+@dataclass(frozen=True)
+class DiscoveredDBANode:
+    role: str
+    uuid: str
+    hostname: str
+    ip: str
+    port: int = 8000
+    ptp_hw_capable: bool = False
+    ptp_locked: bool = False
+    ptp_gm_id: str = ""
+    aes67_mcast: str = ""
+    sample_rate: int = 96000
+    last_seen: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def get_node_uuid(configured_uuid: str = "") -> str:
+    """Return a stable node UUID (derived from ``/etc/machine-id`` when available)."""
+    if configured_uuid:
+        return configured_uuid
+    mid = Path("/etc/machine-id")
+    if mid.is_file():
+        raw = mid.read_text(encoding="utf-8").strip()
+        if raw:
+            return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"hydrasound-{raw}"))
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"hydrasound-{socket.gethostname()}"))
+
+
+def _parse_txt_records(txt_field: str) -> dict[str, str]:
+    """Parse Avahi parsable TXT field (quoted space-separated key=val tokens)."""
+    out: dict[str, str] = {}
+    for token in txt_field.split('"'):
+        token = token.strip()
+        if "=" in token:
+            k, v = token.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def parse_avahi_browse_output(output: str, now: float | None = None) -> list[DiscoveredDBANode]:
+    """Parse ``avahi-browse -r -p -t`` output into ``DiscoveredDBANode`` entries."""
+    ts = now if now is not None else time.time()
+    nodes: dict[str, DiscoveredDBANode] = {}
+    for line in output.splitlines():
+        if not line.startswith("="):
+            continue
+        parts = line.split(";")
+        if len(parts) < 10:
+            continue
+        proto = parts[2]
+        if proto != "IPv4":
+            continue
+        svc_type = parts[4]
+        hostname = parts[6]
+        ip = parts[7]
+        try:
+            port = int(parts[8])
+        except ValueError:
+            port = 8000
+        txt = _parse_txt_records(";".join(parts[9:]))
+        role = txt.get("role") or ("master" if "master" in svc_type else "slave_dba")
+        node_id = txt.get("uuid") or f"{hostname}:{ip}"
+        nodes[node_id] = DiscoveredDBANode(
+            role=role,
+            uuid=node_id,
+            hostname=txt.get("hostname", hostname),
+            ip=ip,
+            port=port,
+            ptp_hw_capable=txt.get("ptp_hw_capable", "").lower() == "true",
+            ptp_locked=txt.get("ptp_locked", "").lower() == "true",
+            ptp_gm_id=txt.get("ptp_gm_id", ""),
+            aes67_mcast=txt.get("aes67_mcast", ""),
+            sample_rate=int(txt.get("sample_rate", "96000") or 96000),
+            last_seen=ts,
+        )
+    return list(nodes.values())
+
+
+class DBADiscoveryManager:
+    """Advertises this node's DBA role via Avahi and discovers peer DBA nodes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._adv_proc: subprocess.Popen | None = None
+        self._discovered: dict[str, DiscoveredDBANode] = {}
+        self._stop_event = threading.Event()
+        self._scan_thread: threading.Thread | None = None
+
+    def start_advertising(
+        self,
+        cfg: HydraConfig,
+        ptp_hw_capable: bool = False,
+        ptp_locked: bool = False,
+        ptp_gm_id: str = "",
+        port: int = 8000,
+    ) -> bool:
+        self.stop_advertising()
+        role = cfg.system.node_role
+        if role == "standalone":
+            return False
+        avahi_pub = shutil.which("avahi-publish-service")
+        if not avahi_pub:
+            logger.debug("avahi-publish-service not found; skipping DBA mDNS advertisement.")
+            return False
+
+        node_id = get_node_uuid(cfg.system.node_uuid)
+        hostname = f"{cfg.network.hostname}.local"
+        if role == "master":
+            svc_type = MASTER_SERVICE_TYPE
+            svc_name = f"Hydra Sound Master ({cfg.network.hostname})"
+            txt = [
+                "role=master",
+                f"uuid={node_id}",
+                f"ptp_gm_id={ptp_gm_id}",
+                f"ptp_domain={cfg.ptp.domain}",
+                f"aes67_mcast={cfg.dba.aes67_multicast_group}:{cfg.dba.aes67_port}",
+                f"sample_rate={cfg.dba.aes67_sample_rate}",
+            ]
+        else:
+            svc_type = SLAVE_SERVICE_TYPE
+            svc_name = f"Hydra Sound DBA Slave ({cfg.network.hostname})"
+            txt = [
+                "role=slave_dba",
+                f"uuid={node_id}",
+                f"hostname={hostname}",
+                f"ptp_hw_capable={'true' if ptp_hw_capable else 'false'}",
+                f"ptp_locked={'true' if ptp_locked else 'false'}",
+            ]
+
+        try:
+            self._adv_proc = subprocess.Popen(
+                [avahi_pub, svc_name, svc_type, str(port), *txt],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            logger.info("Advertising %s (%s) on mDNS port %d.", svc_type, hostname, port)
+            return True
+        except Exception as exc:
+            logger.warning("Failed to start avahi-publish-service: %s", exc)
+            return False
+
+    def stop_advertising(self) -> None:
+        if self._adv_proc is not None and self._adv_proc.poll() is None:
+            try:
+                self._adv_proc.terminate()
+                self._adv_proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self._adv_proc.kill()
+                except Exception:
+                    pass
+        self._adv_proc = None
+
+    def scan_once(self, service_type: str = SLAVE_SERVICE_TYPE) -> list[DiscoveredDBANode]:
+        """Run a one-shot ``avahi-browse -r -p -t`` scan for ``service_type``."""
+        avahi_browse = shutil.which("avahi-browse")
+        if not avahi_browse:
+            return []
+        try:
+            res = subprocess.run(
+                [avahi_browse, "-r", "-p", "-t", service_type],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            if res.returncode != 0:
+                return []
+            found = parse_avahi_browse_output(res.stdout)
+            with self._lock:
+                for node in found:
+                    self._discovered[node.uuid] = node
+            return found
+        except Exception as exc:
+            logger.debug("avahi-browse failed: %s", exc)
+            return []
+
+    def start_background_scan(self, service_type: str = SLAVE_SERVICE_TYPE, interval_s: float = 10.0) -> None:
+        self.stop_background_scan()
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                self.scan_once(service_type)
+                self._stop_event.wait(interval_s)
+
+        self._scan_thread = threading.Thread(
+            target=_loop, name="dba-mdns-scan", daemon=True
+        )
+        self._scan_thread.start()
+
+    def stop_background_scan(self) -> None:
+        self._stop_event.set()
+        if self._scan_thread is not None:
+            self._scan_thread.join(timeout=2)
+            self._scan_thread = None
+
+    def get_discovered_nodes(self, max_age_s: float = 120.0) -> list[dict]:
+        now = time.time()
+        with self._lock:
+            fresh = [
+                n.to_dict()
+                for n in self._discovered.values()
+                if (now - n.last_seen) <= max_age_s
+            ]
+        return fresh
+
+
+async def pair_with_slave_node(
+    slave_ip: str,
+    slave_port: int,
+    payload: dict,
+    timeout_s: float = 5.0,
+) -> dict:
+    """Send REST pairing request to a discovered Rear DBA Slave node."""
+    url = f"http://{slave_ip}:{slave_port}/api/dba/pair"
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        resp = await client.post(url, json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def push_slave_command(
+    slave_ip: str,
+    slave_port: int,
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    timeout_s: float = 3.0,
+) -> dict:
+    """Send a control/telemetry REST call to the paired Rear DBA Slave node."""
+    url = f"http://{slave_ip}:{slave_port}{path}"
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        resp = await client.request(method, url, json=payload)
+        resp.raise_for_status()
+        return resp.json()

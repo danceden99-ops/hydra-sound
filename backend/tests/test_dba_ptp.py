@@ -1,0 +1,180 @@
+"""Unit tests for Hydra Sound PTP-Synchronized Double Bass Array (DBA) modules."""
+
+from __future__ import annotations
+
+import io
+import math
+import sys
+import unittest
+import zipfile
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+try:
+    import pydantic  # noqa: F401
+    import yaml  # noqa: F401
+    HAS_DEPS = True
+except ImportError:
+    HAS_DEPS = False
+
+
+class TestTestToneGenerators(unittest.TestCase):
+    def test_sine_wav_header_and_size(self) -> None:
+        from app.audio.testtones import generate_sine_wav_bytes
+
+        wav = generate_sine_wav_bytes(freq_hz=35.0, duration_s=0.5, sample_rate=48000)
+        self.assertEqual(wav[:4], b"RIFF")
+        self.assertEqual(wav[8:12], b"WAVE")
+        # 0.5s * 48000 * 2ch * 2bytes + 44 header
+        self.assertEqual(len(wav), 44 + 24000 * 4)
+
+    def test_bandlimited_pink_noise_wav(self) -> None:
+        from app.audio.testtones import generate_bandlimited_pink_noise_wav_bytes
+
+        wav = generate_bandlimited_pink_noise_wav_bytes(low_hz=30.0, high_hz=80.0, duration_s=0.5, sample_rate=48000)
+        self.assertEqual(wav[:4], b"RIFF")
+        self.assertEqual(len(wav), 44 + 24000 * 4)
+
+
+@unittest.skipUnless(HAS_DEPS, "pydantic/pyyaml not installed in this Python environment")
+class TestPTPAndDiscovery(unittest.TestCase):
+    def test_parse_ethtool_t_ready(self) -> None:
+        from app.network.ptp import parse_ethtool_eee, parse_ethtool_t
+
+        sample = (
+            "Time stamping parameters for eth0:\n"
+            "Capabilities:\n"
+            "\thardware-transmit\n"
+            "\thardware-receive\n"
+            "\thardware-raw-clock\n"
+            "PTP Hardware Clock: 0\n"
+        )
+        caps = parse_ethtool_t(sample, "eth0", phc_exists_fn=lambda d: d == "/dev/ptp0")
+        self.assertTrue(caps.hw_ptp_ready)
+        self.assertEqual(caps.phc_index, 0)
+        self.assertEqual(caps.phc_device, "/dev/ptp0")
+        self.assertTrue(parse_ethtool_eee("EEE status: disabled\n"))
+        self.assertFalse(parse_ethtool_eee("EEE status: enabled - active\n"))
+
+    def test_parse_ethtool_t_none(self) -> None:
+        from app.network.ptp import parse_ethtool_t
+
+        sample = "Time stamping parameters for wlan0:\nCapabilities:\n\tsoftware-transmit\nPTP Hardware Clock: none\n"
+        caps = parse_ethtool_t(sample, "wlan0")
+        self.assertFalse(caps.hw_ptp_ready)
+        self.assertIsNone(caps.phc_index)
+
+    def test_parse_pmc_and_render_ptp4l(self) -> None:
+        from app.config import PTPConfig
+        from app.network.ptp import parse_pmc_output, render_ptp4l_config
+
+        pmc = "offsetFromMaster -85\nmeanPathDelay 1420\ngmIdentity b827eb.fffe.123456\nportState SLAVE\n"
+        parsed = parse_pmc_output(pmc)
+        self.assertEqual(parsed["offset_ns"], -85.0)
+        self.assertEqual(parsed["mean_path_delay_ns"], 1420.0)
+        self.assertEqual(parsed["port_state"], "SLAVE")
+
+        conf_m = render_ptp4l_config(PTPConfig(), "master")
+        conf_s = render_ptp4l_config(PTPConfig(), "slave_dba")
+        self.assertIn("slaveOnly               0", conf_m)
+        self.assertIn("slaveOnly               1", conf_s)
+        self.assertIn("dscp_event              46", conf_m)
+
+    def test_parse_avahi_browse(self) -> None:
+        from app.network.dba_discovery import parse_avahi_browse_output
+
+        line = '=;eth0;IPv4;Hydra Sound DBA Slave;_hydrasound-dba._tcp;local;hydrasound-dba.local;192.168.1.50;8000;"role=slave_dba" "uuid=abc-123" "ptp_hw_capable=true" "ptp_locked=true"'
+        nodes = parse_avahi_browse_output(line, now=100.0)
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(nodes[0].ip, "192.168.1.50")
+        self.assertTrue(nodes[0].ptp_hw_capable)
+        self.assertTrue(nodes[0].ptp_locked)
+
+    def test_evaluate_ptp_confidence(self) -> None:
+        from app.network.ptp import evaluate_ptp_confidence
+
+        master_ok = {"capabilities": {"hw_ptp_ready": True, "phc_device": "/dev/ptp0", "eee_disabled": True}, "status": {"lock_state": "MASTER_GM"}}
+        slave_ok = {"capabilities": {"hw_ptp_ready": True, "phc_device": "/dev/ptp0", "eee_disabled": True}, "status": {"lock_state": "SLAVE_LOCKED", "offset_ns": 120.0, "mean_path_delay_ns": 1400.0}}
+        res_pass = evaluate_ptp_confidence(master_ok, slave_ok, [0.4, 0.5, 0.45])
+        self.assertEqual(res_pass["verdict"], "PASS")
+
+        slave_no_hw = {"capabilities": {"hw_ptp_ready": False, "eee_disabled": False}, "status": {"lock_state": "FALLBACK"}}
+        res_fail = evaluate_ptp_confidence(master_ok, slave_no_hw, [0.5, 0.6], failed_probes=1)
+        self.assertEqual(res_fail["verdict"], "FAIL")
+
+
+@unittest.skipUnless(HAS_DEPS, "pydantic/pyyaml not installed in this Python environment")
+class TestAES67TxAndDBAPipeline(unittest.TestCase):
+    def test_sdp_and_rtp_and_pcm_encoding(self) -> None:
+        from app.renderers.aes67_tx import build_aes67_sdp, build_rtp_packet, encode_pcm_to_aes67
+
+        sdp = build_aes67_sdp(
+            stream_name="Hydra DBA",
+            origin_ip="192.168.1.10",
+            multicast_group="239.69.10.1",
+            port=5004,
+            sample_rate=96000,
+            ptp_gm_id="b8-27-eb-ff-fe-12-34-56",
+        )
+        self.assertIn("a=ts-refclk:ptp=IEEE1588-2008:b8-27-eb-ff-fe-12-34-56:0", sdp)
+        self.assertIn("a=rtpmap:96 L24/96000/2", sdp)
+
+        # S32_LE -> L24 BE
+        pcm = b"\x00\x11\x22\x33"
+        l24 = encode_pcm_to_aes67(pcm, in_sample_bytes=4, encoding="L24")
+        self.assertEqual(l24, b"\x33\x22\x11")
+
+        pkt = build_rtp_packet(96, 1, 48000, 0x12345678, l24)
+        self.assertEqual(len(pkt), 15)
+        self.assertEqual(pkt[0], 0x80)
+
+    def test_dba_timing_and_acoustics_and_camilladsp(self) -> None:
+        from app.audio.dba_pipeline import (
+            build_rear_dba_camilladsp_config,
+            compute_rear_dba_delay_ms,
+            compute_room_acoustics,
+        )
+        from app.config import AudioOutputConfig, DBAConfig, VolumeConfig
+
+        # Example from Section 4.2: 6.0m room, 1.5ms front extra, 3.0ms AES67, 0.5ms DAC -> 15.49 ms
+        delay = compute_rear_dba_delay_ms(6.0, front_extra_latency_ms=1.5, aes67_link_offset_ms=3.0, rear_dac_latency_ms=0.5)
+        self.assertAlmostEqual(delay, 15.49, places=2)
+
+        ac = compute_room_acoustics(6.0, 4.5, 2.4, rear_sub_count=4)
+        self.assertEqual(len(ac["coordinates"]), 4)
+        self.assertGreater(ac["planar_cutoff_hz"], 130.0)
+
+        dba_cfg = DBAConfig(rear_delay_ms=delay, absorption_trim_db=-3.0, polarity_inverted=True)
+        cdsp = build_rear_dba_camilladsp_config(dba_cfg, AudioOutputConfig(), VolumeConfig(mode="software"))
+        self.assertTrue(cdsp["devices"]["enable_rate_adjust"])
+        self.assertTrue(cdsp["filters"]["dba_delay"]["parameters"]["subsample"])
+        self.assertTrue(cdsp["filters"]["dba_trim_polarity"]["parameters"]["inverted"])
+
+    def test_rew_analyzer_and_zip_package(self) -> None:
+        from app.audio.dba_analyzer import analyze_rew_dba, build_dba_filter_package_zip
+        from app.config import AudioOutputConfig, DBAConfig, VolumeConfig
+
+        # Synthetic REW sweep with peak around 28.6 Hz (6.0 m room fundamental)
+        lines = ["* REW Export"]
+        for f in range(15, 251, 1):
+            bump = 10.0 * math.exp(-((f - 28.6) / 3.0) ** 2)
+            lines.append(f"{f}.0 {75.0 + bump:.2f} 0.0")
+        txt = "\n".join(lines)
+
+        res = analyze_rew_dba(txt, txt, room_length_m=6.0, room_width_m=4.5, room_height_m=2.4)
+        self.assertAlmostEqual(res["matched_f1_hz"], 29.0, delta=1.5)
+        self.assertTrue(res["recommended"]["polarity_inverted"])
+
+        zbytes = build_dba_filter_package_zip(DBAConfig(), AudioOutputConfig(), VolumeConfig(), analysis=res)
+        with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("hydrasound_dba_slave_camilladsp.yml", names)
+            self.assertIn("hydrasound_dba_master_tap.yml", names)
+            self.assertIn("dba_recommendation_summary.txt", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

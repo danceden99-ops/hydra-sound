@@ -88,6 +88,7 @@
     <nav class="tabs">
       <button class="tab active" data-tab="audio">Audio &amp; DSP</button>
       <button class="tab" data-tab="eq">Room EQ</button>
+      <button class="tab" data-tab="dba">DBA Subwoofer</button>
       <button class="tab" data-tab="volume">Volume Settings</button>
       <button class="tab" data-tab="services">Services &amp; Updates</button>
       <button class="tab" data-tab="ir">IR Remote</button>
@@ -883,6 +884,157 @@
           <div id="sys-logs-meta" class="hint">File logging is disabled (SD card protection).</div>
           <pre id="sys-logs-output" class="hint" style="margin-top: 10px; max-height: 280px; overflow: auto; white-space: pre-wrap; background: var(--surface); padding: 10px; border-radius: 6px; border: 1px solid var(--border);"></pre>
         </div>
+      </div>
+    </section>
+
+    <!-- DBA Subwoofer & PTP Sync -->
+    <section class="tab-panel" id="tab-dba" hidden>
+      <div class="card">
+        <div class="card-header">
+          <h2>Double Bass Array (DBA) &amp; IEEE 1588v2 PTP</h2>
+          <span id="dba-ptp-badge" class="badge">PTP: STANDALONE</span>
+        </div>
+        <div class="grid-2">
+          <label>
+            Node Role
+            <select id="dba-node-role">
+              <option value="standalone">Standalone (Normal Renderer)</option>
+              <option value="master">Front Master Node (PTP Grandmaster + AES67 TX)</option>
+              <option value="slave_dba">Rear DBA Slave Node (PTP Slave + Rear Sub DSP)</option>
+            </select>
+          </label>
+          <label>
+            PTP Network Interface
+            <input type="text" id="dba-ptp-iface" value="eth0" />
+          </label>
+        </div>
+        <div class="row-actions" style="margin-top: 10px;">
+          <label class="toggle">
+            <input type="checkbox" id="dba-ptp-enabled" />
+            <span>Enable IEEE 1588v2 PTP Synchronization</span>
+          </label>
+          <label class="toggle">
+            <input type="checkbox" id="dba-os-tuning-enabled" />
+            <span>PTP OS &amp; RT Tuning (Disable EEE, Performance Governor, SCHED_FIFO)</span>
+          </label>
+        </div>
+        <div class="row-actions" style="margin-top: 10px;">
+          <button class="btn btn-primary" id="btn-dba-save-role">Save Role &amp; PTP Settings</button>
+          <button class="btn btn-outline" id="btn-dba-probe-ptp">Probe Hardware PTP (ethtool -T)</button>
+          <button class="btn btn-outline" id="btn-dba-apply-os-tuning">Apply OS Tuning</button>
+        </div>
+        <div id="dba-ptp-telemetry" class="hint" style="margin-top: 10px;">
+          Lock State: <strong id="dba-ptp-lock">--</strong> |
+          Timing Mode: <strong id="dba-timing-mode">--</strong> |
+          Offset: <strong id="dba-ptp-offset">--</strong> ns |
+          Path Delay: <strong id="dba-ptp-delay">--</strong> ns |
+          GM ID: <strong id="dba-ptp-gm">--</strong>
+        </div>
+      </div>
+
+      <div class="card" id="dba-discovery-card">
+        <div class="card-header">
+          <h2>Rear DBA Node Discovery &amp; Pairing</h2>
+          <div class="row-actions">
+            <button class="btn btn-sm btn-outline" id="btn-dba-scan">Scan LAN (mDNS)</button>
+            <button class="btn btn-sm btn-primary" id="btn-dba-confidence-test">Run PTP Confidence Test</button>
+          </div>
+        </div>
+        <div id="dba-paired-summary" class="hint">No Rear DBA Slave paired yet.</div>
+        <div id="dba-discovered-list" class="service-list" style="margin-top: 10px;"></div>
+        <div id="dba-confidence-result" class="hint" style="margin-top: 10px;" hidden></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Room Dimensions &amp; Rear-Wall Placement Map</h2>
+          <span id="dba-planar-badge" class="badge badge-accent">f_max: -- Hz</span>
+        </div>
+        <div class="grid-2">
+          <label>Room Length L (m)<input type="number" id="dba-room-l" step="0.05" min="1" max="30" value="6.0" /></label>
+          <label>Room Width W (m)<input type="number" id="dba-room-w" step="0.05" min="1" max="30" value="4.5" /></label>
+          <label>Room Height H (m)<input type="number" id="dba-room-h" step="0.05" min="1.5" max="10" value="2.4" /></label>
+          <label>
+            Rear Subwoofer Count
+            <select id="dba-sub-count">
+              <option value="1">1 Sub (Centered / Targeted Mode Absorber)</option>
+              <option value="2">2 Subs (1/4 &amp; 3/4 Width)</option>
+              <option value="4">4 Subs (2x2 Planar Grid)</option>
+            </select>
+          </label>
+        </div>
+        <label class="toggle" style="margin-top: 8px;">
+          <input type="checkbox" id="dba-asymmetric-sub" />
+          <span>Asymmetric / Output-Limited Rear Sub (e.g. Single 10" Sealed — Lower LPF &amp; Enable 22 Hz Subsonic HPF)</span>
+        </label>
+        <div class="row-actions" style="margin-top: 10px;">
+          <button class="btn btn-outline" id="btn-dba-calc-acoustics">Recalculate Modes &amp; Delay</button>
+        </div>
+        <div id="dba-acoustics-info" class="hint" style="margin-top: 8px;"></div>
+        <svg id="dba-wall-svg" viewBox="0 0 360 180" style="width: 100%; max-width: 460px; margin-top: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px;"></svg>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Walk-the-Back-Wall &amp; Calibration Test Tones</h2>
+          <button class="btn btn-sm btn-danger" id="btn-dba-stop-tone">Stop Tone</button>
+        </div>
+        <div class="row-actions">
+          <button class="btn btn-outline" id="btn-dba-tone-f1">Play f1 Mode</button>
+          <button class="btn btn-outline" id="btn-dba-tone-f2">Play 2*f1 Mode</button>
+          <button class="btn btn-outline" id="btn-dba-tone-pink">Play 30-80 Hz Pink Noise</button>
+          <input type="number" id="dba-custom-tone-hz" min="20" max="150" step="0.5" value="35" style="width: 85px;" />
+          <button class="btn btn-outline" id="btn-dba-tone-custom">Play Custom Hz</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Rear DBA DSP &amp; Live Nulling Controls</h2>
+          <div class="row-actions">
+            <a class="btn btn-sm btn-outline" href="/api/dba/package" download="hydrasound_dba_package.zip" style="text-decoration: none;">Download ZIP</a>
+            <button class="btn btn-sm btn-primary" id="btn-dba-apply-live">Apply to Master &amp; Slave</button>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label>Rear Delay (ms): <strong id="dba-delay-val">14.49</strong> ms</label>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-outline" id="btn-dba-delay-minus">-0.1 ms</button>
+              <input type="number" id="dba-delay-ms" step="0.1" min="0" max="100" value="14.49" style="width: 95px;" />
+              <button class="btn btn-sm btn-outline" id="btn-dba-delay-plus">+0.1 ms</button>
+            </div>
+          </div>
+          <div>
+            <label>Absorption Trim (dB): <strong id="dba-trim-val">-3.0</strong> dB</label>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-outline" id="btn-dba-trim-minus">-0.5 dB</button>
+              <input type="number" id="dba-trim-db" step="0.5" min="-30" max="6" value="-3.0" style="width: 95px;" />
+              <button class="btn btn-sm btn-outline" id="btn-dba-trim-plus">+0.5 dB</button>
+            </div>
+          </div>
+          <label>Low-Pass Cutoff (Hz)<input type="number" id="dba-lpf-hz" step="1" min="30" max="200" value="80" /></label>
+          <label>Subsonic HPF (Hz)<input type="number" id="dba-hpf-hz" step="1" min="10" max="40" value="22" /></label>
+        </div>
+        <div class="row-actions" style="margin-top: 10px;">
+          <label class="toggle"><input type="checkbox" id="dba-polarity-inv" checked /><span>Invert Polarity (180° Absorption)</span></label>
+          <label class="toggle"><input type="checkbox" id="dba-hpf-enabled" checked /><span>Enable 24 dB/oct Subsonic HPF</span></label>
+          <label class="toggle"><input type="checkbox" id="dba-follow-vol" checked /><span>Follow Master Volume (Aux1)</span></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Automated REW .txt Sweep Analyzer</h2>
+          <button class="btn btn-sm btn-primary" id="btn-dba-analyze">Analyze REW Sweeps</button>
+        </div>
+        <div class="grid-2">
+          <label>Left + Subs (.txt)<input type="file" id="dba-rew-left" accept=".txt" /></label>
+          <label>Right + Subs (.txt)<input type="file" id="dba-rew-right" accept=".txt" /></label>
+          <label>Rear DBA Raw (.txt, optional)<input type="file" id="dba-rew-rear" accept=".txt" /></label>
+        </div>
+        <div id="dba-analysis-result" class="hint" style="margin-top: 10px;">Upload Left &amp; Right REW .txt sweeps to compute modal cancellation &amp; recommended filters.</div>
+        <canvas id="dba-analysis-chart" width="640" height="220" style="width: 100%; max-width: 720px; margin-top: 10px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px;" hidden></canvas>
       </div>
     </section>
   </main>

@@ -24,8 +24,11 @@ from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
 from app.audio.pipeline import AudioPipelineManager
 from app.config import ConfigStore
 from app.ir.controller import IRManager
+from app.network.dba_discovery import DBADiscoveryManager
 from app.network.manager import NetworkManager
+from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
+from app.renderers.aes67_tx import AES67Transmitter
 from app.system.health import HealthMonitor
 from app.system.logger import Rolling500FileHandler
 from app.system.monitor import (
@@ -89,6 +92,9 @@ async def lifespan(app: FastAPI):
     ir_manager = IRManager()
     network_manager = NetworkManager()
     hotplug_monitor = USBHotplugMonitor()
+    ptp_manager = PTPManager()
+    dba_discovery = DBADiscoveryManager()
+    aes67_tx = AES67Transmitter()
 
     reconcile_audio_device_identity(cfg)
     ensure_runtime_dirs()
@@ -103,6 +109,26 @@ async def lifespan(app: FastAPI):
     app.state.ir_manager = ir_manager
     app.state.network_manager = network_manager
     app.state.hotplug_monitor = hotplug_monitor
+    app.state.ptp_manager = ptp_manager
+    app.state.dba_discovery = dba_discovery
+    app.state.aes67_tx = aes67_tx
+    app.state.dba_last_analysis = None
+
+    # Probe hardware PTP capabilities & start PTP/mDNS discovery if configured
+    caps = await asyncio.to_thread(ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
+    if cfg.system.node_role in ("master", "slave_dba"):
+        if cfg.ptp.enabled:
+            await asyncio.to_thread(ptp_manager.start, cfg.ptp, cfg.system.node_role)
+        ptp_state = ptp_manager.get_status_dict()["status"]
+        await asyncio.to_thread(
+            dba_discovery.start_advertising,
+            cfg,
+            caps.hw_ptp_ready,
+            ptp_state.get("lock_state") == "SLAVE_LOCKED",
+            ptp_state.get("gm_id", "") or cfg.dba.ptp_gm_id,
+        )
+        if cfg.system.node_role == "master":
+            dba_discovery.start_background_scan()
 
     async def _apply_wifi_settings() -> None:
         if not cfg.network.wifi_enabled:
@@ -314,6 +340,10 @@ async def lifespan(app: FastAPI):
     health_task.cancel()
     hotplug_monitor.stop()
     ir_manager.stop_listener()
+    aes67_tx.stop()
+    dba_discovery.stop_background_scan()
+    dba_discovery.stop_advertising()
+    ptp_manager.stop()
     proc = getattr(app.state, "test_tone_proc", None)
     if proc is not None and proc.poll() is None:
         proc.terminate()
@@ -365,6 +395,10 @@ async def ws_status(websocket: WebSocket) -> None:
                     "bluetooth": state.orchestrator.renderers["bluetooth"].get_status(),
                     "usb_input": state.orchestrator.renderers["usb_input"].get_status(cfg),
                     "audio_health": await get_audio_health(state, cfg),
+                    "node_role": cfg.system.node_role,
+                    "ptp": state.ptp_manager.get_status_dict(),
+                    "dba": cfg.dba.model_dump(),
+                    "aes67_tx": state.aes67_tx.get_status(),
                 }
             )
             await asyncio.sleep(1.0)

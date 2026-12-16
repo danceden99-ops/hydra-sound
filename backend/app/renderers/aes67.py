@@ -58,6 +58,36 @@ class _RxPacket:
         return self.stream.player_format()
 
 
+class PTPPlayoutScheduler:
+    """Deterministic PTP RTP playout offset calculator (with jitter-buffer fallback)."""
+
+    def __init__(self, link_offset_ms: float = 3.0) -> None:
+        self.link_offset_ms = link_offset_ms
+        self.ptp_locked = False
+        self._initial_aligned = False
+
+    def reset(self) -> None:
+        self._initial_aligned = False
+
+    def compute_initial_pad_frames(
+        self,
+        rtp_timestamp: int,
+        sample_rate: int,
+        now_ns: int | None = None,
+    ) -> int:
+        """Compute silence frames needed so playout aligns to ``t_rtp + link_offset_ms``."""
+        if not self.ptp_locked or self._initial_aligned:
+            return 0
+        self._initial_aligned = True
+        ns = now_ns if now_ns is not None else time.clock_gettime_ns(time.CLOCK_REALTIME)
+        now_rtp = ((ns * sample_rate) // 1_000_000_000) & 0xFFFFFFFF
+        # Age of packet in samples since it was stamped at Master
+        age_samples = signed_diff(now_rtp, rtp_timestamp, 32)
+        target_samples = int(round(self.link_offset_ms * sample_rate / 1000.0))
+        pad = target_samples - age_samples
+        return max(0, min(pad, sample_rate // 10))
+
+
 class AES67Renderer(NetworkAudioRenderer):
     SOURCE = "aes67"
     LABEL = "AES67"
@@ -82,7 +112,21 @@ class AES67Renderer(NetworkAudioRenderer):
         self._sap_thread: threading.Thread | None = None
         self._discovered: dict[tuple[str, int], dict] = {}
         self._discovered_lock = threading.Lock()
+        self._ptp_scheduler = PTPPlayoutScheduler()
+        self._ptp_synced = False
         super().__init__()
+
+    def set_ptp_lock_state(self, locked: bool, link_offset_ms: float | None = None) -> None:
+        """Update PTP lock state from ``PTPManager`` for deterministic playout."""
+        self._ptp_scheduler.ptp_locked = locked
+        if link_offset_ms is not None:
+            self._ptp_scheduler.link_offset_ms = link_offset_ms
+
+    @property
+    def timing_mode(self) -> str:
+        if self._ptp_synced and self._ptp_scheduler.ptp_locked:
+            return "PTP Deterministic"
+        return "Jitter Buffer Fallback"
 
     def get_installed_version(self) -> str | None:
         return "built in (AES67 / RTP L16-L24 receive, no PTP)"
@@ -105,11 +149,15 @@ class AES67Renderer(NetworkAudioRenderer):
         self._start_sap(rc)
         label = stream.name if rc.sdp.strip() else stream.group
         self._channel_offset = rc.channel_offset
+        self._ptp_synced = rc.ptp_synced
+        self._ptp_scheduler.link_offset_ms = rc.ptp_link_offset_ms
+        self._ptp_scheduler.reset()
         return sock, f"Listening for AES67 stream '{label}' ({stream.describe()})"
 
     def _reset_protocol_state(self) -> None:
         self._ssrc: int | None = None
         self._expected_ts: int | None = None
+        self._ptp_scheduler.reset()
 
     def _handle_datagram(
         self, data: bytes, sender: str, now: float, cfg: HydraConfig, alsa_device: str
@@ -149,6 +197,13 @@ class AES67Renderer(NetworkAudioRenderer):
                 self.packets_lost += -(-diff // frames)
                 session.feed_silence(diff)  # keep timing across the loss
             # diff == 0: in order. Larger jumps (sender restarted): resync, no fill.
+        else:
+            if self._ptp_synced and self._ptp_scheduler.ptp_locked:
+                pad_frames = self._ptp_scheduler.compute_initial_pad_frames(
+                    rtp.timestamp, stream.sample_rate
+                )
+                if pad_frames > 0:
+                    session.feed_silence(pad_frames)
         self._expected_ts = (rtp.timestamp + frames) & 0xFFFFFFFF
         pcm = convert_payload(stream, rtp.payload, self._channel_offset)
         if pcm:

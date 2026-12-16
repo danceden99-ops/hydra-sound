@@ -1,0 +1,500 @@
+"""IEEE 1588v2 Precision Time Protocol (linuxptp) & ethtool -T hardware probe."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Callable, Literal
+
+from app.config import PTPConfig
+
+logger = logging.getLogger(__name__)
+
+PTP_CONFIG_DIR = Path(
+    os.environ.get("HYDRA_PTP_DIR", "/etc/hydrasound")
+)
+
+
+@dataclass(frozen=True)
+class PTPCapabilities:
+    interface: str
+    has_hw_tx: bool = False
+    has_hw_rx: bool = False
+    has_hw_raw_clock: bool = False
+    phc_index: int | None = None
+    phc_device: str = ""
+    eee_disabled: bool | None = None
+    hw_ptp_ready: bool = False
+    error: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class PTPStatus:
+    running: bool = False
+    role: str = "standalone"
+    lock_state: str = "UNLOCKED"  # UNLOCKED | ACQUIRING | MASTER_GM | SLAVE_LOCKED | FALLBACK
+    gm_id: str = ""
+    local_clock_id: str = ""
+    offset_ns: float | None = None
+    mean_path_delay_ns: float | None = None
+    port_state: str = "UNKNOWN"
+    timing_mode: str = "Jitter Buffer Fallback"
+    last_updated: float = 0.0
+    error: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def parse_ethtool_t(
+    output: str,
+    interface: str = "eth0",
+    phc_exists_fn: Callable[[str], bool] | None = None,
+) -> PTPCapabilities:
+    """Parse ``ethtool -T <interface>`` output into ``PTPCapabilities``."""
+    has_hw_tx = "hardware-transmit" in output
+    has_hw_rx = "hardware-receive" in output
+    has_hw_raw = "hardware-raw-clock" in output
+    m = re.search(r"PTP Hardware Clock:\s*(\d+|none)", output, re.IGNORECASE)
+    phc_index: int | None = None
+    phc_device = ""
+    if m and m.group(1).lower() != "none":
+        phc_index = int(m.group(1))
+        phc_device = f"/dev/ptp{phc_index}"
+
+    phc_ok = phc_index is not None
+    if phc_ok and phc_exists_fn is not None:
+        phc_ok = phc_exists_fn(phc_device)
+
+    hw_ready = has_hw_tx and has_hw_rx and has_hw_raw and phc_ok
+    return PTPCapabilities(
+        interface=interface,
+        has_hw_tx=has_hw_tx,
+        has_hw_rx=has_hw_rx,
+        has_hw_raw_clock=has_hw_raw,
+        phc_index=phc_index,
+        phc_device=phc_device,
+        hw_ptp_ready=hw_ready,
+    )
+
+
+def parse_ethtool_eee(output: str) -> bool | None:
+    """Return True if EEE is disabled, False if enabled, None if unknown."""
+    m = re.search(r"EEE status:\s*(enabled|disabled)", output, re.IGNORECASE)
+    if not m:
+        return None
+    return m.group(1).lower() == "disabled"
+
+
+def parse_pmc_output(output: str) -> dict:
+    """Parse ``pmc`` CURRENT_DATA_SET / PORT_DATA_SET / TIME_STATUS_NP output."""
+    result: dict = {}
+    if m := re.search(r"offsetFromMaster\s+(-?\d+(?:\.\d+)?)", output):
+        result["offset_ns"] = float(m.group(1))
+    if m := re.search(r"meanPathDelay\s+(-?\d+(?:\.\d+)?)", output):
+        result["mean_path_delay_ns"] = float(m.group(1))
+    if m := re.search(r"gmIdentity\s+([0-9a-fA-F.\-:]+)", output):
+        result["gm_id"] = m.group(1)
+    if m := re.search(r"clockIdentity\s+([0-9a-fA-F.\-:]+)", output):
+        result["local_clock_id"] = m.group(1)
+    if m := re.search(r"portState\s+(\w+)", output):
+        result["port_state"] = m.group(1).upper()
+    return result
+
+
+def render_ptp4l_config(cfg: PTPConfig, role: Literal["master", "slave_dba"]) -> str:
+    """Render ``ptp4l`` profile matching Hydra Sound DBA specification."""
+    slave_only = 1 if role == "slave_dba" else 0
+    priority1 = 200 if role == "slave_dba" else cfg.priority1
+    return (
+        "[global]\n"
+        f"domainNumber            {cfg.domain}\n"
+        f"slaveOnly               {slave_only}\n"
+        f"priority1               {priority1}\n"
+        "delay_mechanism         E2E\n"
+        "network_transport       UDPv4\n"
+        "time_stamping           hardware\n"
+        "hwts_filter             full\n"
+        f"dscp_event              {cfg.dscp_event}\n"
+        f"dscp_general            {cfg.dscp_general}\n"
+        "logAnnounceInterval     1\n"
+        "logSyncInterval         -3\n"
+        "logMinDelayReqInterval  -3\n"
+    )
+
+
+class PTPManager:
+    """Manages ``ethtool -T`` capability probing and ``ptp4l`` / ``phc2sys`` daemons."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ptp4l_proc: subprocess.Popen | None = None
+        self._phc2sys_proc: subprocess.Popen | None = None
+        self._role: str = "standalone"
+        self._interface: str = "eth0"
+        self._domain: int = 0
+        self._capabilities = PTPCapabilities(interface="eth0")
+        self._status = PTPStatus()
+
+    def probe_hardware_timestamping(self, interface: str = "eth0") -> PTPCapabilities:
+        """Run ``ethtool -T`` and ``ethtool --show-eee`` to verify hardware PTP."""
+        ethtool = shutil.which("ethtool")
+        if not ethtool:
+            caps = PTPCapabilities(
+                interface=interface,
+                error="ethtool binary not found",
+            )
+            with self._lock:
+                self._capabilities = caps
+            return caps
+
+        try:
+            res = subprocess.run(
+                [ethtool, "-T", interface],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode != 0:
+                caps = PTPCapabilities(
+                    interface=interface,
+                    error=(res.stderr or res.stdout or "ethtool -T failed").strip(),
+                )
+            else:
+                caps = parse_ethtool_t(
+                    res.stdout,
+                    interface=interface,
+                    phc_exists_fn=lambda dev: Path(dev).exists(),
+                )
+            eee_res = subprocess.run(
+                [ethtool, "--show-eee", interface],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            eee_disabled = parse_ethtool_eee(eee_res.stdout) if eee_res.returncode == 0 else None
+            caps = PTPCapabilities(
+                interface=caps.interface,
+                has_hw_tx=caps.has_hw_tx,
+                has_hw_rx=caps.has_hw_rx,
+                has_hw_raw_clock=caps.has_hw_raw_clock,
+                phc_index=caps.phc_index,
+                phc_device=caps.phc_device,
+                eee_disabled=eee_disabled,
+                hw_ptp_ready=caps.hw_ptp_ready,
+                error=caps.error,
+            )
+        except Exception as exc:
+            caps = PTPCapabilities(interface=interface, error=str(exc))
+
+        with self._lock:
+            self._capabilities = caps
+        return caps
+
+    def disable_eee(self, interface: str = "eth0") -> bool:
+        """Disable Energy-Efficient Ethernet (IEEE 802.3az) on ``interface``."""
+        ethtool = shutil.which("ethtool")
+        if not ethtool:
+            return False
+        try:
+            res = subprocess.run(
+                [ethtool, "--set-eee", interface, "eee", "off"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return res.returncode == 0
+        except Exception as exc:
+            logger.debug("ethtool --set-eee failed on %s: %s", interface, exc)
+            return False
+
+    def start(self, cfg: PTPConfig, role: Literal["standalone", "master", "slave_dba"]) -> bool:
+        """Start ``ptp4l`` and ``phc2sys`` if enabled and role is master/slave_dba."""
+        self.stop()
+        with self._lock:
+            self._role = role
+            self._interface = cfg.interface
+            self._domain = cfg.domain
+            self._status = PTPStatus(role=role)
+
+        if not cfg.enabled or role == "standalone":
+            return False
+
+        caps = self.probe_hardware_timestamping(cfg.interface)
+        if cfg.disable_eee:
+            self.disable_eee(cfg.interface)
+
+        ptp4l_bin = shutil.which("ptp4l")
+        phc2sys_bin = shutil.which("phc2sys")
+        if not ptp4l_bin or not phc2sys_bin:
+            msg = "linuxptp (ptp4l/phc2sys) not installed; using Jitter Buffer Fallback."
+            logger.warning(msg)
+            with self._lock:
+                self._status.lock_state = "FALLBACK"
+                self._status.timing_mode = "Jitter Buffer Fallback"
+                self._status.error = msg
+            return False
+
+        if not caps.hw_ptp_ready:
+            msg = f"Hardware PTP unavailable on {cfg.interface}; using Jitter Buffer Fallback."
+            logger.warning(msg)
+            with self._lock:
+                self._status.lock_state = "FALLBACK"
+                self._status.timing_mode = "Jitter Buffer Fallback"
+                self._status.error = caps.error or msg
+            return False
+
+        conf_dir = PTP_CONFIG_DIR if PTP_CONFIG_DIR.exists() and os.access(PTP_CONFIG_DIR, os.W_OK) else Path("/tmp/hydrasound-ptp")
+        conf_dir.mkdir(parents=True, exist_ok=True)
+        conf_name = "ptp4l-master.conf" if role == "master" else "ptp4l-slave.conf"
+        conf_path = conf_dir / conf_name
+        conf_path.write_text(render_ptp4l_config(cfg, role), encoding="utf-8")
+
+        try:
+            self._ptp4l_proc = subprocess.Popen(
+                [ptp4l_bin, "-i", cfg.interface, "-f", str(conf_path), "-m"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if role == "master":
+                phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", cfg.interface, "-O", "0", "-w", "-m"]
+            else:
+                phc_cmd = [phc2sys_bin, "-s", cfg.interface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
+            self._phc2sys_proc = subprocess.Popen(
+                phc_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with self._lock:
+                self._status.running = True
+                self._status.lock_state = "MASTER_GM" if role == "master" else "ACQUIRING"
+                self._status.timing_mode = "PTP Deterministic"
+                self._status.error = ""
+            logger.info("Started linuxptp (%s) on %s (domain %d).", role, cfg.interface, cfg.domain)
+            return True
+        except Exception as exc:
+            logger.warning("Failed to start linuxptp: %s", exc)
+            self.stop()
+            with self._lock:
+                self._status.lock_state = "FALLBACK"
+                self._status.timing_mode = "Jitter Buffer Fallback"
+                self._status.error = str(exc)
+            return False
+
+    def stop(self) -> None:
+        for proc_attr in ("_phc2sys_proc", "_ptp4l_proc"):
+            proc = getattr(self, proc_attr, None)
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            setattr(self, proc_attr, None)
+        with self._lock:
+            self._status.running = False
+
+    def poll_status(self) -> PTPStatus:
+        """Query ``pmc`` for live PTP lock state, GM ID, offset, and path delay."""
+        with self._lock:
+            running = self._ptp4l_proc is not None and self._ptp4l_proc.poll() is None
+            role = self._role
+            domain = self._domain
+
+        if not running:
+            with self._lock:
+                self._status.running = False
+                if self._status.lock_state not in ("FALLBACK", "UNLOCKED"):
+                    self._status.lock_state = "UNLOCKED"
+                self._status.last_updated = time.time()
+                return PTPStatus(**asdict(self._status))
+
+        pmc_bin = shutil.which("pmc")
+        parsed: dict = {}
+        if pmc_bin:
+            try:
+                res = subprocess.run(
+                    [
+                        pmc_bin,
+                        "-u",
+                        "-b",
+                        "0",
+                        "-d",
+                        str(domain),
+                        "GET CURRENT_DATA_SET",
+                        "GET PORT_DATA_SET",
+                        "GET PARENT_DATA_SET",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    parsed = parse_pmc_output(res.stdout)
+            except Exception as exc:
+                logger.debug("pmc poll failed: %s", exc)
+
+        with self._lock:
+            self._status.running = True
+            self._status.last_updated = time.time()
+            if "offset_ns" in parsed:
+                self._status.offset_ns = parsed["offset_ns"]
+            if "mean_path_delay_ns" in parsed:
+                self._status.mean_path_delay_ns = parsed["mean_path_delay_ns"]
+            if "gm_id" in parsed:
+                self._status.gm_id = parsed["gm_id"]
+            if "local_clock_id" in parsed:
+                self._status.local_clock_id = parsed["local_clock_id"]
+            if "port_state" in parsed:
+                self._status.port_state = parsed["port_state"]
+                if parsed["port_state"] == "SLAVE":
+                    self._status.lock_state = "SLAVE_LOCKED"
+                    self._status.timing_mode = "PTP Deterministic"
+                elif parsed["port_state"] == "MASTER":
+                    self._status.lock_state = "MASTER_GM"
+                    self._status.timing_mode = "PTP Deterministic"
+                else:
+                    self._status.lock_state = "ACQUIRING" if role == "slave_dba" else "MASTER_GM"
+            return PTPStatus(**asdict(self._status))
+
+    def get_status_dict(self) -> dict:
+        with self._lock:
+            return {
+                "capabilities": self._capabilities.to_dict(),
+                "status": self._status.to_dict(),
+            }
+
+
+def evaluate_ptp_confidence(
+    master_ptp: dict,
+    slave_ptp: dict,
+    rtt_samples_ms: list[float],
+    failed_probes: int = 0,
+) -> dict:
+    """Evaluate Master<->Slave network and hardware PTP readiness for DBA."""
+    checks: list[dict] = []
+    m_caps = master_ptp.get("capabilities", {})
+    s_caps = slave_ptp.get("capabilities", {})
+    s_stat = slave_ptp.get("status", {})
+
+    # 1. Hardware PTP capability on both nodes
+    m_hw = bool(m_caps.get("hw_ptp_ready"))
+    s_hw = bool(s_caps.get("hw_ptp_ready"))
+    checks.append(
+        {
+            "name": "Hardware PTP Timestamping",
+            "status": "PASS" if (m_hw and s_hw) else "FAIL",
+            "detail": (
+                f"Master={m_caps.get('phc_device') or 'none'}, "
+                f"Slave={s_caps.get('phc_device') or 'none'}"
+            ),
+        }
+    )
+
+    # 2. Energy-Efficient Ethernet (802.3az)
+    m_eee = m_caps.get("eee_disabled")
+    s_eee = s_caps.get("eee_disabled")
+    if m_eee is True and s_eee is True:
+        eee_status = "PASS"
+    elif m_eee is False or s_eee is False:
+        eee_status = "WARN"
+    else:
+        eee_status = "WARN"
+    checks.append(
+        {
+            "name": "Energy-Efficient Ethernet (EEE Off)",
+            "status": eee_status,
+            "detail": f"Master EEE disabled={m_eee}, Slave EEE disabled={s_eee}",
+        }
+    )
+
+    # 3. Network RTT, Jitter, and Loss
+    total = len(rtt_samples_ms) + failed_probes
+    loss_pct = (failed_probes / total * 100.0) if total > 0 else 100.0
+    if rtt_samples_ms:
+        min_rtt = min(rtt_samples_ms)
+        avg_rtt = sum(rtt_samples_ms) / len(rtt_samples_ms)
+        max_rtt = max(rtt_samples_ms)
+        jitter = max_rtt - min_rtt
+    else:
+        min_rtt = avg_rtt = max_rtt = jitter = 0.0
+
+    if failed_probes > 0 or not rtt_samples_ms or avg_rtt > 10.0:
+        net_status = "FAIL"
+    elif avg_rtt <= 2.5 and jitter <= 2.0:
+        net_status = "PASS"
+    else:
+        net_status = "WARN"
+    checks.append(
+        {
+            "name": "Wired Link Latency & Jitter",
+            "status": net_status,
+            "detail": (
+                f"avg={avg_rtt:.2f} ms, min={min_rtt:.2f} ms, max={max_rtt:.2f} ms, "
+                f"jitter={jitter:.2f} ms, loss={loss_pct:.0f}%"
+            ),
+        }
+    )
+
+    # 4. Live PTP Lock & Sub-Microsecond Offset (if running)
+    offset_ns = s_stat.get("offset_ns")
+    lock_state = s_stat.get("lock_state", "UNLOCKED")
+    if lock_state == "SLAVE_LOCKED" and offset_ns is not None:
+        if abs(float(offset_ns)) < 1000.0:
+            lock_check = "PASS"
+        elif abs(float(offset_ns)) < 5000.0:
+            lock_check = "WARN"
+        else:
+            lock_check = "FAIL"
+        lock_detail = f"SLAVE_LOCKED (offset={offset_ns} ns, delay={s_stat.get('mean_path_delay_ns')} ns)"
+    else:
+        lock_check = "WARN"
+        lock_detail = f"State={lock_state} (pair & enable PTP to verify <1000 ns lock)"
+    checks.append(
+        {
+            "name": "PTP Clock Lock & Offset",
+            "status": lock_check,
+            "detail": lock_detail,
+        }
+    )
+
+    statuses = {c["status"] for c in checks}
+    if "FAIL" in statuses:
+        verdict = "FAIL"
+    elif "WARN" in statuses:
+        verdict = "WARN"
+    else:
+        verdict = "PASS"
+
+    return {
+        "verdict": verdict,
+        "checks": checks,
+        "metrics": {
+            "samples": len(rtt_samples_ms),
+            "failed_probes": failed_probes,
+            "loss_pct": round(loss_pct, 1),
+            "min_rtt_ms": round(min_rtt, 3),
+            "avg_rtt_ms": round(avg_rtt, 3),
+            "max_rtt_ms": round(max_rtt, 3),
+            "jitter_ms": round(jitter, 3),
+            "slave_offset_ns": offset_ns,
+            "slave_lock_state": lock_state,
+        },
+    }

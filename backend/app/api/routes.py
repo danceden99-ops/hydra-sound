@@ -6,10 +6,11 @@ import asyncio
 import logging
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.audio.alsa import (
     format_named_alsa_device,
@@ -43,11 +44,21 @@ from app.audio.testtones import (
     MAX_TONE_FILES,
     ToneLibrary,
     ToneLibraryError,
+    generate_bandlimited_pink_noise_wav_bytes,
+    generate_sine_wav_bytes,
+)
+from app.audio.dba_analyzer import analyze_rew_dba, build_dba_filter_package_zip
+from app.audio.dba_pipeline import (
+    compute_rear_dba_delay_ms,
+    compute_room_acoustics,
+    render_rear_dba_camilladsp_yaml,
 )
 from app.audio.vban import REVIEWED_UPSTREAM_VERSION, UPSTREAM_REPO
 from app.config import (
     AudioOutputConfig,
+    DBAConfig,
     EQBand,
+    PTPConfig,
     EQPreset,
     HydraConfig,
     IRConfig,
@@ -283,6 +294,10 @@ class TonePlayRequest(BaseModel):
     # False (default): test volume is capped at 50 %. True: the cap is lifted and only
     # the max safety volume (max_volume / HYDRA_HARD_MAX_VOLUME) limits it.
     override_test_cap: bool = False
+    mode: Literal["default", "sine", "pink_noise"] = "default"
+    freq_hz: float | None = Field(default=None, ge=15.0, le=500.0)
+    low_hz: float = Field(default=30.0, ge=15.0, le=200.0)
+    high_hz: float = Field(default=80.0, ge=20.0, le=400.0)
 
 
 class ToneUploadRequest(BaseModel):
@@ -396,6 +411,31 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
     if tone_path is not None:
         cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tone_path)]
         stderr = subprocess.PIPE
+    elif payload is not None and payload.mode == "pink_noise":
+        from app.system.os_tuning import RUNTIME_DIR, ensure_runtime_dirs
+
+        ensure_runtime_dirs()
+        wav_bytes = generate_bandlimited_pink_noise_wav_bytes(
+            low_hz=payload.low_hz,
+            high_hz=payload.high_hz,
+            duration_s=15.0,
+        )
+        tmp_dir = RUNTIME_DIR if RUNTIME_DIR.is_dir() else _tone_library(request).dir
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_wav = tmp_dir / "dba_pink_noise.wav"
+        tmp_wav.write_bytes(wav_bytes)
+        cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tmp_wav)]
+        stderr = subprocess.PIPE
+        tone_name = f"Pink Noise ({payload.low_hz:g}-{payload.high_hz:g} Hz)"
+    elif payload is not None and payload.mode == "sine" and payload.freq_hz is not None:
+        fmt = select_best_pcm_format(cfg.audio.device_id)
+        if fmt == "S24_4_RJ_LE":
+            fmt = "S24_LE"
+        elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
+            fmt = "S32_LE"
+        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", f"{payload.freq_hz:g}", "-F", fmt]
+        stderr = subprocess.DEVNULL
+        tone_name = f"Sine {payload.freq_hz:g} Hz"
     else:
         fmt = select_best_pcm_format(cfg.audio.device_id)
         if fmt == "S24_4_RJ_LE":
@@ -1693,4 +1733,445 @@ async def preview_eq_response(payload: EQPreviewRequest) -> dict:
         "biquad_right": [round(float(x), 2) for x in right],
         "target": [round(float(x), 2) for x in tgt],
         "headroom_db": headroom,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Double Bass Array (DBA) & IEEE 1588v2 PTP Endpoints
+# ---------------------------------------------------------------------------
+
+
+class DBAConfigUpdateRequest(BaseModel):
+    node_role: Literal["standalone", "master", "slave_dba"] | None = None
+    ptp: PTPConfig | None = None
+    dba: DBAConfig | None = None
+    recompute_delay: bool = False
+
+
+class DBAOSTuningRequest(BaseModel):
+    enabled: bool
+    interface: str = "eth0"
+    disable_wifi_bt: bool = False
+
+
+class DBAPairRequest(BaseModel):
+    # Master -> initiate pairing with target_ip
+    target_ip: str | None = None
+    target_port: int = 8000
+    # Slave <- receive pairing from Master
+    master_ip: str | None = None
+    master_uuid: str | None = None
+    ptp_gm_id: str = ""
+    ptp_domain: int = 0
+    aes67_multicast_group: str = "239.69.10.1"
+    aes67_port: int = 5004
+    aes67_sample_rate: int = 96000
+    aes67_encoding: Literal["L16", "L24"] = "L24"
+    aes67_link_offset_ms: float = 3.0
+
+
+class DBAAnalyzeRequest(BaseModel):
+    left_txt: str
+    right_txt: str
+    rear_txt: str | None = None
+    room_length_m: float = Field(default=6.0, ge=1.0, le=30.0)
+    room_width_m: float = Field(default=4.5, ge=1.0, le=30.0)
+    room_height_m: float = Field(default=2.4, ge=1.5, le=10.0)
+    rear_sub_count: Literal[1, 2, 4] = 1
+    asymmetric_rear_sub: bool = False
+
+
+class DBANudgeRequest(BaseModel):
+    rear_delay_ms: float | None = Field(default=None, ge=0.0, le=100.0)
+    absorption_trim_db: float | None = Field(default=None, ge=-30.0, le=6.0)
+    polarity_inverted: bool | None = None
+
+
+class DBAAcousticsRequest(BaseModel):
+    room_length_m: float = Field(default=6.0, ge=1.0, le=30.0)
+    room_width_m: float = Field(default=4.5, ge=1.0, le=30.0)
+    room_height_m: float = Field(default=2.4, ge=1.5, le=10.0)
+    rear_sub_count: Literal[1, 2, 4] = 1
+    asymmetric_rear_sub: bool = False
+
+
+@router.get("/dba/status")
+async def get_dba_status(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ptp_status = await asyncio.to_thread(state.ptp_manager.poll_status)
+    ptp_dict = state.ptp_manager.get_status_dict()
+    ptp_dict["status"] = asdict(ptp_status)
+    acoustics = compute_room_acoustics(
+        room_length_m=cfg.dba.room_length_m,
+        room_width_m=cfg.dba.room_width_m,
+        room_height_m=cfg.dba.room_height_m,
+        rear_sub_count=cfg.dba.rear_sub_count,
+        asymmetric_rear_sub=cfg.dba.asymmetric_rear_sub,
+    )
+    return {
+        "node_role": cfg.system.node_role,
+        "ptp": ptp_dict,
+        "dba": cfg.dba.model_dump(),
+        "aes67_tx": state.aes67_tx.get_status(),
+        "discovered_nodes": state.dba_discovery.get_discovered_nodes(),
+        "acoustics": acoustics,
+    }
+
+
+@router.put("/dba/config")
+async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    if payload.node_role is not None:
+        cfg.system.node_role = payload.node_role
+    if payload.ptp is not None:
+        cfg.ptp = payload.ptp
+    if payload.dba is not None:
+        cfg.dba = payload.dba
+    if payload.recompute_delay:
+        cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
+            room_length_m=cfg.dba.room_length_m,
+            front_extra_latency_ms=cfg.dba.front_extra_latency_ms,
+            aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
+            rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
+        )
+    state.config_store.save(cfg)
+
+    if cfg.ptp.enabled and cfg.system.node_role in ("master", "slave_dba"):
+        await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, cfg.system.node_role)
+    else:
+        await asyncio.to_thread(state.ptp_manager.stop)
+
+    ptp_dict = state.ptp_manager.get_status_dict()
+    await asyncio.to_thread(
+        state.dba_discovery.start_advertising,
+        cfg,
+        ptp_dict["capabilities"].get("hw_ptp_ready", False),
+        ptp_dict["status"].get("lock_state") == "SLAVE_LOCKED",
+        ptp_dict["status"].get("gm_id", "") or cfg.dba.ptp_gm_id,
+    )
+    if cfg.system.node_role == "master":
+        state.dba_discovery.start_background_scan()
+    else:
+        state.dba_discovery.stop_background_scan()
+
+    return {"ok": True, "node_role": cfg.system.node_role, "ptp": ptp_dict, "dba": cfg.dba.model_dump()}
+
+
+@router.post("/dba/os-tuning")
+async def configure_dba_os_tuning(payload: DBAOSTuningRequest, request: Request) -> dict:
+    from app.system.os_tuning import apply_ptp_os_tuning
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    result = await asyncio.to_thread(
+        apply_ptp_os_tuning,
+        payload.enabled,
+        payload.interface,
+        payload.disable_wifi_bt,
+    )
+    cfg.ptp.os_ptp_tuning_enabled = payload.enabled
+    cfg.ptp.disable_wifi_bt_overlays = payload.disable_wifi_bt
+    state.config_store.save(cfg)
+    return {"ok": True, **result}
+
+
+@router.post("/dba/ptp/probe")
+async def probe_ptp_hardware(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    caps = await asyncio.to_thread(state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
+    return {"ok": True, "capabilities": caps.to_dict()}
+
+
+@router.post("/dba/discovery/scan")
+async def scan_dba_nodes(request: Request) -> dict:
+    from app.network.dba_discovery import MASTER_SERVICE_TYPE, SLAVE_SERVICE_TYPE
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    svc = MASTER_SERVICE_TYPE if cfg.system.node_role == "slave_dba" else SLAVE_SERVICE_TYPE
+    await asyncio.to_thread(state.dba_discovery.scan_once, svc)
+    return {"ok": True, "nodes": state.dba_discovery.get_discovered_nodes()}
+
+
+@router.post("/dba/pair")
+async def pair_dba_node(payload: DBAPairRequest, request: Request) -> dict:
+    from app.network.dba_discovery import get_node_uuid, pair_with_slave_node
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+
+    if payload.target_ip:
+        # Master initiating pairing with a discovered Slave
+        ptp_dict = state.ptp_manager.get_status_dict()
+        net_status = await asyncio.to_thread(state.network_manager.get_status, cfg.network)
+        req_body = {
+            "master_ip": net_status.get("ip_address") or "",
+            "master_uuid": get_node_uuid(cfg.system.node_uuid),
+            "ptp_gm_id": ptp_dict["status"].get("gm_id") or ptp_dict["status"].get("local_clock_id") or cfg.dba.ptp_gm_id,
+            "ptp_domain": cfg.ptp.domain,
+            "aes67_multicast_group": cfg.dba.aes67_multicast_group,
+            "aes67_port": cfg.dba.aes67_port,
+            "aes67_sample_rate": cfg.dba.aes67_sample_rate,
+            "aes67_encoding": cfg.dba.aes67_encoding,
+            "aes67_link_offset_ms": cfg.dba.aes67_link_offset_ms,
+        }
+        try:
+            slave_resp = await pair_with_slave_node(payload.target_ip, payload.target_port, req_body)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to pair with Slave {payload.target_ip}: {exc}") from exc
+
+        cfg.dba.paired_slave_ip = payload.target_ip
+        cfg.dba.paired_slave_uuid = slave_resp.get("slave_uuid", "")
+        cfg.dba.paired_slave_hostname = slave_resp.get("hostname", "")
+        state.config_store.save(cfg)
+        return {"ok": True, "role": "master", "paired_slave": slave_resp}
+
+    # Slave receiving pairing from Master
+    cfg.system.node_role = "slave_dba"
+    cfg.dba.enabled = True
+    cfg.dba.paired_master_ip = payload.master_ip or ""
+    cfg.dba.paired_master_uuid = payload.master_uuid or ""
+    cfg.dba.ptp_gm_id = payload.ptp_gm_id
+    cfg.dba.aes67_multicast_group = payload.aes67_multicast_group
+    cfg.dba.aes67_port = payload.aes67_port
+    cfg.dba.aes67_sample_rate = payload.aes67_sample_rate
+    cfg.dba.aes67_encoding = payload.aes67_encoding
+    cfg.dba.aes67_link_offset_ms = payload.aes67_link_offset_ms
+    cfg.ptp.enabled = True
+    cfg.ptp.domain = payload.ptp_domain
+    cfg.renderers.aes67.enabled = True
+    cfg.renderers.aes67.multicast_group = payload.aes67_multicast_group
+    cfg.renderers.aes67.port = payload.aes67_port
+    cfg.renderers.aes67.sample_rate = payload.aes67_sample_rate
+    cfg.renderers.aes67.encoding = payload.aes67_encoding
+    cfg.renderers.aes67.ptp_synced = True
+    cfg.renderers.aes67.ptp_link_offset_ms = payload.aes67_link_offset_ms
+    state.config_store.save(cfg)
+
+    await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, "slave_dba")
+    state.orchestrator.start_enabled_renderers(cfg)
+    return {
+        "ok": True,
+        "role": "slave_dba",
+        "slave_uuid": get_node_uuid(cfg.system.node_uuid),
+        "hostname": f"{cfg.network.hostname}.local",
+    }
+
+
+@router.post("/dba/analyze")
+async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    try:
+        analysis = await asyncio.to_thread(
+            analyze_rew_dba,
+            payload.left_txt,
+            payload.right_txt,
+            payload.rear_txt,
+            payload.room_length_m,
+            payload.room_width_m,
+            payload.room_height_m,
+            payload.rear_sub_count,
+            payload.asymmetric_rear_sub,
+            cfg.dba.front_extra_latency_ms,
+            cfg.dba.aes67_link_offset_ms,
+            cfg.dba.rear_dac_latency_ms,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    state.dba_last_analysis = analysis
+    return {"ok": True, "analysis": analysis}
+
+
+@router.get("/dba/package")
+async def download_dba_package(request: Request) -> Response:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    zip_bytes = build_dba_filter_package_zip(
+        cfg.dba,
+        cfg.audio,
+        cfg.volume,
+        analysis=getattr(state, "dba_last_analysis", None),
+    )
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="hydrasound_dba_package.zip"'},
+    )
+
+
+@router.put("/dba/profile")
+async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
+    """Apply Rear DBA DSP profile locally (used by Master push or Slave GUI)."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cfg.dba = payload
+    state.config_store.save(cfg)
+    yaml_text = render_rear_dba_camilladsp_yaml(
+        cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
+    )
+    return {"ok": True, "dba": cfg.dba.model_dump(), "camilladsp_yaml": yaml_text}
+
+
+@router.post("/dba/apply")
+async def apply_dba_master_and_slave(request: Request) -> dict:
+    from app.network.dba_discovery import push_slave_command
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cfg.dba.enabled = True
+    state.config_store.save(cfg)
+
+    tx_started = False
+    if cfg.system.node_role == "master":
+        net_status = await asyncio.to_thread(state.network_manager.get_status, cfg.network)
+        origin_ip = str(net_status.get("ip_address") or "127.0.0.1")
+        ptp_dict = state.ptp_manager.get_status_dict()
+        tx_started = await asyncio.to_thread(
+            state.aes67_tx.start,
+            cfg.dba,
+            cfg.ptp,
+            "hw:Loopback,1,1",
+            origin_ip,
+            ptp_dict["status"].get("gm_id") or cfg.dba.ptp_gm_id,
+        )
+
+    slave_result = None
+    if cfg.dba.paired_slave_ip:
+        try:
+            slave_result = await push_slave_command(
+                cfg.dba.paired_slave_ip,
+                8000,
+                "PUT",
+                "/api/dba/profile",
+                cfg.dba.model_dump(),
+            )
+        except Exception as exc:
+            slave_result = {"ok": False, "error": str(exc)}
+
+    return {"ok": True, "aes67_tx_started": tx_started, "slave": slave_result}
+
+
+@router.post("/dba/nudge")
+async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
+    from app.network.dba_discovery import push_slave_command
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    if payload.rear_delay_ms is not None:
+        cfg.dba.rear_delay_ms = round(payload.rear_delay_ms, 2)
+    if payload.absorption_trim_db is not None:
+        cfg.dba.absorption_trim_db = round(payload.absorption_trim_db, 2)
+    if payload.polarity_inverted is not None:
+        cfg.dba.polarity_inverted = payload.polarity_inverted
+    state.config_store.save(cfg)
+
+    slave_result = None
+    if cfg.system.node_role == "master" and cfg.dba.paired_slave_ip:
+        try:
+            slave_result = await push_slave_command(
+                cfg.dba.paired_slave_ip,
+                8000,
+                "PUT",
+                "/api/dba/profile",
+                cfg.dba.model_dump(),
+            )
+        except Exception as exc:
+            slave_result = {"ok": False, "error": str(exc)}
+
+    return {"ok": True, "dba": cfg.dba.model_dump(), "slave": slave_result}
+
+
+@router.post("/dba/acoustics")
+async def calculate_dba_acoustics(payload: DBAAcousticsRequest) -> dict:
+    return {
+        "ok": True,
+        "acoustics": compute_room_acoustics(
+            room_length_m=payload.room_length_m,
+            room_width_m=payload.room_width_m,
+            room_height_m=payload.room_height_m,
+            rear_sub_count=payload.rear_sub_count,
+            asymmetric_rear_sub=payload.asymmetric_rear_sub,
+        ),
+    }
+
+
+class DBAConfidenceTestRequest(BaseModel):
+    target_ip: str | None = None
+    target_port: int = Field(default=8000, ge=1, le=65535)
+    samples: int = Field(default=10, ge=3, le=50)
+
+
+@router.get("/dba/confidence-check")
+async def dba_confidence_probe(request: Request) -> dict:
+    """Lightweight probe endpoint called by Master during PTP confidence testing."""
+    import time
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    caps = await asyncio.to_thread(state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
+    ptp_status = await asyncio.to_thread(state.ptp_manager.poll_status)
+    return {
+        "ok": True,
+        "server_time_ns": time.time_ns(),
+        "ptp": {
+            "capabilities": caps.to_dict(),
+            "status": asdict(ptp_status),
+        },
+    }
+
+
+@router.post("/dba/confidence-test")
+async def run_dba_confidence_test(payload: DBAConfidenceTestRequest, request: Request) -> dict:
+    """Run a Master <-> Slave network & PTP readiness confidence test."""
+    import time
+
+    import httpx
+    from app.network.ptp import evaluate_ptp_confidence
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    target_ip = (payload.target_ip or cfg.dba.paired_slave_ip or "").strip()
+    if not target_ip:
+        raise HTTPException(
+            status_code=400,
+            detail="No target Slave IP provided or paired. Scan and select a Slave node first.",
+        )
+
+    master_caps = await asyncio.to_thread(
+        state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface
+    )
+    master_status = await asyncio.to_thread(state.ptp_manager.poll_status)
+    master_ptp = {
+        "capabilities": master_caps.to_dict(),
+        "status": asdict(master_status),
+    }
+
+    url = f"http://{target_ip}:{payload.target_port}/api/dba/confidence-check"
+    rtts: list[float] = []
+    failed = 0
+    slave_ptp: dict = {}
+
+    async with httpx.AsyncClient(timeout=2.5) as client:
+        for _ in range(payload.samples):
+            t0 = time.perf_counter()
+            try:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                rtts.append((time.perf_counter() - t0) * 1000.0)
+                data = resp.json()
+                if "ptp" in data:
+                    slave_ptp = data["ptp"]
+            except Exception:
+                failed += 1
+
+    report = evaluate_ptp_confidence(master_ptp, slave_ptp, rtts, failed_probes=failed)
+    return {
+        "ok": True,
+        "target_ip": target_ip,
+        "target_port": payload.target_port,
+        **report,
     }

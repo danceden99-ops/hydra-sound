@@ -1,0 +1,347 @@
+"""PTP-synchronized AES67 L16/L24 RTP multicast transmitter & SDP generator (Master node)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+from app.config import DBAConfig, PTPConfig
+
+logger = logging.getLogger(__name__)
+
+SAP_GROUP = "224.2.127.254"
+SAP_PORT = 9875
+
+
+def build_aes67_sdp(
+    stream_name: str,
+    origin_ip: str,
+    multicast_group: str,
+    port: int,
+    sample_rate: int = 96000,
+    channels: int = 2,
+    encoding: str = "L24",
+    ptime_ms: float = 1.0,
+    payload_type: int = 96,
+    ptp_gm_id: str = "00-00-00-00-00-00-00-00",
+    ptp_domain: int = 0,
+    ttl: int = 32,
+) -> str:
+    """Build an AES67 / RFC 7273 SDP description with IEEE 1588-2008 PTP reference."""
+    sess_id = int(time.time())
+    gm = ptp_gm_id or "00-00-00-00-00-00-00-00"
+    ptime_str = f"{ptime_ms:g}"
+    lines = [
+        "v=0",
+        f"o=- {sess_id} {sess_id} IN IP4 {origin_ip}",
+        f"s={stream_name}",
+        f"c=IN IP4 {multicast_group}/{ttl}",
+        "t=0 0",
+        f"a=clock-domain:PTPv2 {ptp_domain}",
+        f"m=audio {port} RTP/AVP {payload_type}",
+        f"a=rtpmap:{payload_type} {encoding}/{sample_rate}/{channels}",
+        f"a=ptime:{ptime_str}",
+        f"a=ts-refclk:ptp=IEEE1588-2008:{gm}:{ptp_domain}",
+        "a=mediaclk:direct=0",
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def build_rtp_packet(
+    payload_type: int,
+    sequence: int,
+    timestamp: int,
+    ssrc: int,
+    payload: bytes,
+    marker: bool = False,
+) -> bytes:
+    """Pack a 12-byte RFC 3550 RTP v2 header + PCM payload."""
+    b0 = 0x80  # V=2, P=0, X=0, CC=0
+    b1 = (0x80 if marker else 0x00) | (payload_type & 0x7F)
+    header = struct.pack(
+        "!BBHII",
+        b0,
+        b1,
+        sequence & 0xFFFF,
+        timestamp & 0xFFFFFFFF,
+        ssrc & 0xFFFFFFFF,
+    )
+    return header + payload
+
+
+def encode_pcm_to_aes67(
+    pcm_le: bytes,
+    in_sample_bytes: int = 3,
+    encoding: str = "L24",
+) -> bytes:
+    """Convert little-endian PCM (S16_LE / S24_3LE / S32_LE) to big-endian AES67 L16/L24."""
+    if encoding == "L16":
+        if in_sample_bytes != 2:
+            raise ValueError("L16 encoding expects 2-byte S16_LE input")
+        out = bytearray(len(pcm_le))
+        out[0::2] = pcm_le[1::2]
+        out[1::2] = pcm_le[0::2]
+        return bytes(out)
+
+    # L24 output (3 bytes big-endian per sample)
+    if in_sample_bytes == 3:
+        out = bytearray(len(pcm_le))
+        out[0::3] = pcm_le[2::3]
+        out[1::3] = pcm_le[1::3]
+        out[2::3] = pcm_le[0::3]
+        return bytes(out)
+    if in_sample_bytes == 4:
+        # S32_LE -> take top 24 bits (bytes 1, 2, 3) in big-endian order (3, 2, 1)
+        n_samples = len(pcm_le) // 4
+        out = bytearray(n_samples * 3)
+        out[0::3] = pcm_le[3::4]
+        out[1::3] = pcm_le[2::4]
+        out[2::3] = pcm_le[1::4]
+        return bytes(out)
+    raise ValueError(f"Unsupported input sample width: {in_sample_bytes}")
+
+
+def ptp_rtp_timestamp(sample_rate: int, clock_ns: int | None = None) -> int:
+    """Compute 32-bit RTP timestamp locked to PTP wall-clock nanoseconds."""
+    ns = clock_ns if clock_ns is not None else time.clock_gettime_ns(time.CLOCK_REALTIME)
+    return ((ns * sample_rate) // 1_000_000_000) & 0xFFFFFFFF
+
+
+class AES67Transmitter:
+    """Captures post-FIR stereo monitor audio and streams PTP-stamped AES67 multicast."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running = False
+        self._stop_event = threading.Event()
+        self._tx_thread: threading.Thread | None = None
+        self._sap_thread: threading.Thread | None = None
+        self._arecord_proc: subprocess.Popen | None = None
+        self._sock: socket.socket | None = None
+        self._ssrc = random.randint(1, 0xFFFFFFFF)
+        self._seq = 0
+        self._packets_sent = 0
+        self._bytes_sent = 0
+        self._last_sdp = ""
+        self._last_error = ""
+
+    def start(
+        self,
+        dba_cfg: DBAConfig,
+        ptp_cfg: PTPConfig,
+        capture_device: str = "hw:Loopback,1,1",
+        origin_ip: str = "127.0.0.1",
+        ptp_gm_id: str = "",
+    ) -> bool:
+        """Start capturing post-FIR audio and streaming AES67 multicast."""
+        self.stop()
+        arecord_bin = shutil.which("arecord")
+        if not arecord_bin:
+            with self._lock:
+                self._last_error = "arecord not found; AES67 TX inactive."
+            logger.warning(self._last_error)
+            return False
+
+        rate = dba_cfg.aes67_sample_rate
+        encoding = dba_cfg.aes67_encoding
+        channels = 2
+        alsa_fmt = "S16_LE" if encoding == "L16" else "S32_LE"
+        in_sample_bytes = 2 if encoding == "L16" else 4
+        frames_per_pkt = max(1, int(round(rate * dba_cfg.aes67_ptime_ms / 1000.0)))
+        read_bytes = frames_per_pkt * channels * in_sample_bytes
+
+        sdp = build_aes67_sdp(
+            stream_name="Hydra Sound DBA Master",
+            origin_ip=origin_ip,
+            multicast_group=dba_cfg.aes67_multicast_group,
+            port=dba_cfg.aes67_port,
+            sample_rate=rate,
+            channels=channels,
+            encoding=encoding,
+            ptime_ms=dba_cfg.aes67_ptime_ms,
+            ptp_gm_id=ptp_gm_id or dba_cfg.ptp_gm_id,
+            ptp_domain=ptp_cfg.domain,
+        )
+
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 32)
+            # DSCP 34 (AF41) for AES67 audio -> TOS = 34 << 2 = 136
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, ptp_cfg.dscp_general << 2)
+            except OSError:
+                pass
+            if origin_ip and origin_ip != "127.0.0.1":
+                try:
+                    sock.setsockopt(
+                        socket.IPPROTO_IP,
+                        socket.IP_MULTICAST_IF,
+                        socket.inet_aton(origin_ip),
+                    )
+                except OSError:
+                    pass
+        except OSError as exc:
+            with self._lock:
+                self._last_error = f"AES67 TX socket error: {exc}"
+            logger.warning(self._last_error)
+            return False
+
+        try:
+            proc = subprocess.Popen(
+                [
+                    arecord_bin,
+                    "-D",
+                    capture_device,
+                    "-f",
+                    alsa_fmt,
+                    "-r",
+                    str(rate),
+                    "-c",
+                    str(channels),
+                    "-t",
+                    "raw",
+                    "-q",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except Exception as exc:
+            sock.close()
+            with self._lock:
+                self._last_error = f"arecord failed: {exc}"
+            logger.warning(self._last_error)
+            return False
+
+        self._stop_event.clear()
+        with self._lock:
+            self._sock = sock
+            self._arecord_proc = proc
+            self._last_sdp = sdp
+            self._last_error = ""
+            self._running = True
+            self._packets_sent = 0
+            self._bytes_sent = 0
+
+        dest = (dba_cfg.aes67_multicast_group, dba_cfg.aes67_port)
+        self._tx_thread = threading.Thread(
+            target=self._tx_loop,
+            args=(proc, sock, dest, rate, frames_per_pkt, read_bytes, in_sample_bytes, encoding),
+            daemon=True,
+            name="aes67-tx",
+        )
+        self._tx_thread.start()
+
+        self._sap_thread = threading.Thread(
+            target=self._sap_loop,
+            args=(origin_ip, sdp),
+            daemon=True,
+            name="aes67-tx-sap",
+        )
+        self._sap_thread.start()
+        logger.info(
+            "AES67 TX started -> %s:%d (%d Hz, %s, %.2f ms ptime)",
+            dest[0],
+            dest[1],
+            rate,
+            encoding,
+            dba_cfg.aes67_ptime_ms,
+        )
+        return True
+
+    def _tx_loop(
+        self,
+        proc: subprocess.Popen,
+        sock: socket.socket,
+        dest: tuple[str, int],
+        rate: int,
+        frames_per_pkt: int,
+        read_bytes: int,
+        in_sample_bytes: int,
+        encoding: str,
+    ) -> None:
+        assert proc.stdout is not None
+        ts = ptp_rtp_timestamp(rate)
+        while not self._stop_event.is_set():
+            raw = proc.stdout.read(read_bytes)
+            if not raw or len(raw) < read_bytes:
+                if proc.poll() is not None:
+                    break
+                continue
+            payload = encode_pcm_to_aes67(raw, in_sample_bytes=in_sample_bytes, encoding=encoding)
+            pkt = build_rtp_packet(
+                payload_type=96,
+                sequence=self._seq,
+                timestamp=ts,
+                ssrc=self._ssrc,
+                payload=payload,
+            )
+            try:
+                sock.sendto(pkt, dest)
+                self._packets_sent += 1
+                self._bytes_sent += len(pkt)
+            except OSError:
+                break
+            self._seq = (self._seq + 1) & 0xFFFF
+            ts = (ts + frames_per_pkt) & 0xFFFFFFFF
+
+    def _sap_loop(self, origin_ip: str, sdp: str) -> None:
+        try:
+            sap_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sap_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 32)
+            msg_hash = os.getpid() & 0xFFFF
+            ip_bytes = socket.inet_aton(origin_ip if origin_ip else "127.0.0.1")
+            hdr = struct.pack("!BBH4s", 0x20, 0x00, msg_hash, ip_bytes)
+            sap_pkt = hdr + b"application/sdp\x00" + sdp.encode("utf-8")
+            while not self._stop_event.is_set():
+                try:
+                    sap_sock.sendto(sap_pkt, (SAP_GROUP, SAP_PORT))
+                except OSError:
+                    pass
+                self._stop_event.wait(5.0)
+            sap_sock.close()
+        except OSError:
+            pass
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._arecord_proc is not None and self._arecord_proc.poll() is None:
+            try:
+                self._arecord_proc.terminate()
+                self._arecord_proc.wait(timeout=2)
+            except Exception:
+                try:
+                    self._arecord_proc.kill()
+                except Exception:
+                    pass
+        self._arecord_proc = None
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        for t in (self._tx_thread, self._sap_thread):
+            if t is not None and t.is_alive():
+                t.join(timeout=1.5)
+        self._tx_thread = None
+        self._sap_thread = None
+        with self._lock:
+            self._running = False
+
+    def get_status(self) -> dict:
+        with self._lock:
+            return {
+                "running": self._running,
+                "packets_sent": self._packets_sent,
+                "bytes_sent": self._bytes_sent,
+                "sdp": self._last_sdp,
+                "error": self._last_error,
+            }

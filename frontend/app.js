@@ -2489,3 +2489,272 @@ $("btn-pair-bt")?.addEventListener("click", async () => {
     btn.textContent = orig;
   }
 });
+
+// ---------------------------------------------------------------------------
+// Double Bass Array (DBA) & IEEE 1588v2 PTP Controls
+// ---------------------------------------------------------------------------
+
+let dbaLastModes = { f1: 28.58, f2: 57.17, f3: 85.75 };
+let dbaDiscoveredNodes = [];
+
+function renderDBAWallSvg(acoustics) {
+  const svg = $("dba-wall-svg");
+  if (!svg || !acoustics) return;
+  const W = acoustics.room_width_m || 4.5;
+  const H = acoustics.room_height_m || 2.4;
+  const pad = 28;
+  const boxW = 360 - pad * 2;
+  const boxH = 180 - pad * 2;
+  let inner = `<rect x="${pad}" y="${pad}" width="${boxW}" height="${boxH}" fill="none" stroke="#475569" stroke-width="2" />`;
+  inner += `<text x="180" y="16" text-anchor="middle" fill="#94a3b8" font-size="11">Rear Wall (${W}m W × ${H}m H) — f_max ≈ ${acoustics.planar_cutoff_hz} Hz</text>`;
+  (acoustics.coordinates || []).forEach((c) => {
+    const cx = pad + c.x_frac * boxW;
+    const cy = pad + (1 - c.y_frac) * boxH;
+    inner += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="#38bdf8" fill-opacity="0.3" stroke="#38bdf8" stroke-width="2" />`;
+    inner += `<text x="${cx.toFixed(1)}" y="${(cy + 20).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="10">${c.id} (${c.x_m}m, ${c.y_m}m)</text>`;
+  });
+  svg.innerHTML = inner;
+}
+
+function updateDBAUIFromStatus(data) {
+  if (!data) return;
+  const role = data.node_role || "standalone";
+  if ($("dba-node-role") && document.activeElement !== $("dba-node-role")) {
+    $("dba-node-role").value = role;
+  }
+  const ptp = data.ptp || {};
+  const caps = ptp.capabilities || {};
+  const st = ptp.status || {};
+  const badge = $("dba-ptp-badge");
+  if (badge) {
+    if (role === "standalone") {
+      badge.textContent = "PTP: STANDALONE";
+      badge.className = "badge";
+    } else if (caps.hw_ptp_ready && caps.eee_disabled !== false) {
+      badge.textContent = `HW PTP READY (${caps.phc_device || "/dev/ptp0"} | EEE Off)`;
+      badge.className = "badge badge-success";
+    } else if (caps.hw_ptp_ready) {
+      badge.textContent = "EEE ON — Jitter Risk";
+      badge.className = "badge badge-warn";
+    } else {
+      badge.textContent = "SW TIMESTAMPING ONLY";
+      badge.className = "badge badge-danger";
+    }
+  }
+  if ($("dba-ptp-lock")) $("dba-ptp-lock").textContent = st.lock_state || "--";
+  if ($("dba-timing-mode")) $("dba-timing-mode").textContent = st.timing_mode || "--";
+  if ($("dba-ptp-offset")) $("dba-ptp-offset").textContent = st.offset_ns != null ? String(st.offset_ns) : "--";
+  if ($("dba-ptp-delay")) $("dba-ptp-delay").textContent = st.mean_path_delay_ns != null ? String(st.mean_path_delay_ns) : "--";
+  if ($("dba-ptp-gm")) $("dba-ptp-gm").textContent = st.gm_id || "--";
+
+  const dba = data.dba || {};
+  if ($("dba-delay-val")) $("dba-delay-val").textContent = Number(dba.rear_delay_ms ?? 14.49).toFixed(2);
+  if ($("dba-trim-val")) $("dba-trim-val").textContent = Number(dba.absorption_trim_db ?? -3.0).toFixed(1);
+  if ($("dba-paired-summary")) {
+    if (role === "master" && dba.paired_slave_ip) {
+      $("dba-paired-summary").textContent = `Paired Rear DBA Slave: ${dba.paired_slave_hostname || "hydrasound-dba.local"} (${dba.paired_slave_ip})`;
+    } else if (role === "slave_dba" && dba.paired_master_ip) {
+      $("dba-paired-summary").textContent = `Paired Master Node: ${dba.paired_master_ip} (GM: ${dba.ptp_gm_id || "--"})`;
+    }
+  }
+  if (data.acoustics) {
+    dbaLastModes = data.acoustics.longitudinal_modes_hz || dbaLastModes;
+    if ($("dba-planar-badge")) $("dba-planar-badge").textContent = `f_max: ${data.acoustics.planar_cutoff_hz} Hz`;
+    if ($("dba-acoustics-info")) {
+      $("dba-acoustics-info").textContent = `Longitudinal Modes: f1 = ${dbaLastModes.f1} Hz, 2*f1 = ${dbaLastModes.f2} Hz, 3*f1 = ${dbaLastModes.f3} Hz | Transit: ${data.acoustics.t_transit_ms} ms | Rec. LPF: ${data.acoustics.recommended_lowpass_hz} Hz`;
+    }
+    renderDBAWallSvg(data.acoustics);
+  }
+}
+
+async function refreshDBAStatus() {
+  try {
+    const res = await api("/api/dba/status");
+    updateDBAUIFromStatus(res);
+    const list = $("dba-discovered-list");
+    dbaDiscoveredNodes = Array.isArray(res.discovered_nodes) ? res.discovered_nodes : [];
+    if (list) {
+      list.replaceChildren();
+      dbaDiscoveredNodes.forEach((n) => {
+        const row = document.createElement("div");
+        row.className = "service-item";
+        row.innerHTML = `<strong>${n.hostname}</strong> (${n.ip}:${n.port}) — HW PTP: ${n.ptp_hw_capable ? "Yes" : "No"} <button class="btn btn-sm btn-primary" style="margin-left:8px;">Link Rear DBA Node</button> <button class="btn btn-sm btn-outline" style="margin-left:4px;">Test Link</button>`;
+        const btns = row.querySelectorAll("button");
+        btns[0].addEventListener("click", async () => {
+          await api("/api/dba/pair", "POST", { target_ip: n.ip, target_port: n.port });
+          showToast(`Paired with ${n.hostname}`);
+          await refreshDBAStatus();
+        });
+        btns[1].addEventListener("click", () => runDBAConfidenceTest(n.ip, n.port));
+        list.appendChild(row);
+      });
+    }
+  } catch {}
+}
+
+$("btn-dba-save-role")?.addEventListener("click", async () => {
+  const res = await api("/api/dba/config", "PUT", {
+    node_role: $("dba-node-role").value,
+    ptp: {
+      enabled: $("dba-ptp-enabled").checked,
+      interface: $("dba-ptp-iface").value || "eth0",
+      os_ptp_tuning_enabled: $("dba-os-tuning-enabled").checked,
+    },
+  });
+  if (res.ok) {
+    showToast("DBA role & PTP settings saved");
+    await refreshDBAStatus();
+  }
+});
+
+$("btn-dba-probe-ptp")?.addEventListener("click", async () => {
+  await api("/api/dba/ptp/probe", "POST");
+  showToast("Hardware PTP capabilities probed");
+  await refreshDBAStatus();
+});
+
+$("btn-dba-apply-os-tuning")?.addEventListener("click", async () => {
+  const res = await api("/api/dba/os-tuning", "POST", {
+    enabled: $("dba-os-tuning-enabled").checked,
+    interface: $("dba-ptp-iface").value || "eth0",
+  });
+  showToast(res.simulated ? "OS tuning simulated (non-systemd host)" : "PTP OS tuning applied");
+});
+
+$("btn-dba-scan")?.addEventListener("click", async () => {
+  await api("/api/dba/discovery/scan", "POST");
+  await refreshDBAStatus();
+  showToast("mDNS scan complete");
+});
+
+async function runDBAConfidenceTest(targetIp = null, targetPort = 8000) {
+  const box = $("dba-confidence-result");
+  if (box) {
+    box.hidden = false;
+    box.textContent = "Running Master ↔ Slave PTP & network confidence test (10 probes)…";
+  }
+  const ip = targetIp || (dbaDiscoveredNodes[0] && dbaDiscoveredNodes[0].ip) || null;
+  const port = targetIp ? targetPort : (dbaDiscoveredNodes[0] && dbaDiscoveredNodes[0].port) || 8000;
+  try {
+    const res = await api("/api/dba/confidence-test", "POST", {
+      target_ip: ip,
+      target_port: port,
+      samples: 10,
+    });
+    if (!box) return;
+    const badgeCls = res.verdict === "PASS" ? "badge-success" : res.verdict === "WARN" ? "badge-warn" : "badge-danger";
+    const checksHtml = (res.checks || [])
+      .map((c) => `<li><strong>[${c.status}] ${c.name}:</strong> ${c.detail}</li>`)
+      .join("");
+    box.innerHTML = `<div><span class="badge ${badgeCls}">CONFIDENCE TEST: ${res.verdict}</span> Target: <strong>${res.target_ip}:${res.target_port}</strong></div><ul style="margin:6px 0 0 18px;">${checksHtml}</ul>`;
+  } catch (err) {
+    if (box) box.textContent = `Confidence test failed: ${err?.message || err}`;
+  }
+}
+
+$("btn-dba-confidence-test")?.addEventListener("click", () => runDBAConfidenceTest());
+
+$("btn-dba-calc-acoustics")?.addEventListener("click", async () => {
+  const L = parseFloat($("dba-room-l").value) || 6.0;
+  const W = parseFloat($("dba-room-w").value) || 4.5;
+  const H = parseFloat($("dba-room-h").value) || 2.4;
+  const count = parseInt($("dba-sub-count").value, 10) || 1;
+  const asym = $("dba-asymmetric-sub").checked;
+  const res = await api("/api/dba/acoustics", "POST", {
+    room_length_m: L,
+    room_width_m: W,
+    room_height_m: H,
+    rear_sub_count: count,
+    asymmetric_rear_sub: asym,
+  });
+  if (res.acoustics) {
+    updateDBAUIFromStatus({ acoustics: res.acoustics });
+    const delay = Math.max(0, L / 0.343 - 3.5).toFixed(2);
+    $("dba-delay-ms").value = delay;
+    $("dba-delay-val").textContent = delay;
+    $("dba-lpf-hz").value = res.acoustics.recommended_lowpass_hz;
+  }
+});
+
+async function playDBATone(body) {
+  await api("/api/audio/test-tone", "POST", body);
+}
+
+$("btn-dba-tone-f1")?.addEventListener("click", () => playDBATone({ mode: "sine", freq_hz: dbaLastModes.f1 }));
+$("btn-dba-tone-f2")?.addEventListener("click", () => playDBATone({ mode: "sine", freq_hz: dbaLastModes.f2 }));
+$("btn-dba-tone-pink")?.addEventListener("click", () => playDBATone({ mode: "pink_noise", low_hz: 30, high_hz: 80 }));
+$("btn-dba-tone-custom")?.addEventListener("click", () => playDBATone({ mode: "sine", freq_hz: parseFloat($("dba-custom-tone-hz").value) || 35 }));
+$("btn-dba-stop-tone")?.addEventListener("click", () => playDBATone({}));
+
+async function nudgeDBA(deltaDelay, deltaTrim) {
+  const delay = Math.max(0, (parseFloat($("dba-delay-ms").value) || 0) + deltaDelay);
+  const trim = Math.max(-30, Math.min(6, (parseFloat($("dba-trim-db").value) || 0) + deltaTrim));
+  $("dba-delay-ms").value = delay.toFixed(2);
+  $("dba-trim-db").value = trim.toFixed(1);
+  $("dba-delay-val").textContent = delay.toFixed(2);
+  $("dba-trim-val").textContent = trim.toFixed(1);
+  await api("/api/dba/nudge", "POST", {
+    rear_delay_ms: delay,
+    absorption_trim_db: trim,
+    polarity_inverted: $("dba-polarity-inv").checked,
+  });
+}
+
+$("btn-dba-delay-minus")?.addEventListener("click", () => nudgeDBA(-0.1, 0));
+$("btn-dba-delay-plus")?.addEventListener("click", () => nudgeDBA(0.1, 0));
+$("btn-dba-trim-minus")?.addEventListener("click", () => nudgeDBA(0, -0.5));
+$("btn-dba-trim-plus")?.addEventListener("click", () => nudgeDBA(0, 0.5));
+
+$("btn-dba-apply-live")?.addEventListener("click", async () => {
+  await api("/api/dba/config", "PUT", {
+    dba: {
+      enabled: true,
+      room_length_m: parseFloat($("dba-room-l").value) || 6.0,
+      room_width_m: parseFloat($("dba-room-w").value) || 4.5,
+      room_height_m: parseFloat($("dba-room-h").value) || 2.4,
+      rear_sub_count: parseInt($("dba-sub-count").value, 10) || 1,
+      asymmetric_rear_sub: $("dba-asymmetric-sub").checked,
+      rear_delay_ms: parseFloat($("dba-delay-ms").value) || 14.49,
+      absorption_trim_db: parseFloat($("dba-trim-db").value) || -3.0,
+      polarity_inverted: $("dba-polarity-inv").checked,
+      lowpass_hz: parseFloat($("dba-lpf-hz").value) || 80,
+      subsonic_hpf_enabled: $("dba-hpf-enabled").checked,
+      subsonic_hpf_hz: parseFloat($("dba-hpf-hz").value) || 22,
+      follow_master_volume: $("dba-follow-vol").checked,
+    },
+  });
+  await api("/api/dba/apply", "POST");
+  showToast("Applied DBA configuration to Master & Slave");
+});
+
+$("btn-dba-analyze")?.addEventListener("click", async () => {
+  const lf = $("dba-rew-left").files?.[0];
+  const rf = $("dba-rew-right").files?.[0];
+  if (!lf || !rf) {
+    showToast("Please select both Left and Right REW .txt files");
+    return;
+  }
+  const rearf = $("dba-rew-rear").files?.[0];
+  const res = await api("/api/dba/analyze", "POST", {
+    left_txt: await lf.text(),
+    right_txt: await rf.text(),
+    rear_txt: rearf ? await rearf.text() : null,
+    room_length_m: parseFloat($("dba-room-l").value) || 6.0,
+    room_width_m: parseFloat($("dba-room-w").value) || 4.5,
+    room_height_m: parseFloat($("dba-room-h").value) || 2.4,
+    rear_sub_count: parseInt($("dba-sub-count").value, 10) || 1,
+    asymmetric_rear_sub: $("dba-asymmetric-sub").checked,
+  });
+  if (res.analysis) {
+    const r = res.analysis.recommended;
+    $("dba-delay-ms").value = r.rear_delay_ms;
+    $("dba-delay-val").textContent = r.rear_delay_ms;
+    $("dba-trim-db").value = r.absorption_trim_db;
+    $("dba-trim-val").textContent = r.absorption_trim_db;
+    $("dba-lpf-hz").value = r.lowpass_hz;
+    $("dba-analysis-result").textContent = `Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${res.analysis.inferred_room_length_m} m) → Recommended Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
+    showToast("REW DBA analysis complete");
+  }
+});
+
+document.querySelector('.tab[data-tab="dba"]')?.addEventListener("click", refreshDBAStatus);
