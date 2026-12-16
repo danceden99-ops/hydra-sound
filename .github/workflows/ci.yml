@@ -41,4 +41,4 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements.txt
       - name: Run unit tests
-        run: pytest backend/tests -v
+        run: PYTHONPATH=backend pytest backend/tests -v

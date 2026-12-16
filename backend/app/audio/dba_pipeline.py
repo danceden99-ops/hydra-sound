@@ -7,8 +7,8 @@ import math
 import yaml
 from app.audio.camilladsp import (
     get_effective_max_volume,
+    percent_to_db,
     resolve_output_format,
-    volume_percent_to_db,
 )
 from app.config import AudioOutputConfig, DBAConfig, VolumeConfig
 
@@ -210,7 +210,7 @@ def build_rear_dba_camilladsp_config(
 
     # Master-tracked volume fader (Aux1) with hard ceiling enforcement
     eff_max_pct = get_effective_max_volume(volume_cfg)
-    max_limit_db = volume_percent_to_db(eff_max_pct, volume_cfg.curve)
+    max_limit_db = percent_to_db(eff_max_pct, volume_cfg.curve)
     if volume_cfg.mode == "software":
         filters["dba_master_volume"] = {
             "type": "Volume",
