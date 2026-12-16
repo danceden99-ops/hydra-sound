@@ -7,7 +7,6 @@ import shutil
 from pathlib import Path
 
 import httpx
-
 from app.audio.alsa import format_named_alsa_device
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata

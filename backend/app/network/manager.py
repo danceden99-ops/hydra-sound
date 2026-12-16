@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 from pathlib import Path
+from typing import ClassVar
 
 from app.config import NetworkConfig
 
@@ -514,8 +515,8 @@ class NetworkManager:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
-    _BAND_TO_NM = {"auto": "", "2.4ghz": "bg", "5ghz": "a"}
-    _NM_TO_BAND = {"": "auto", "--": "auto", "bg": "2.4ghz", "a": "5ghz"}
+    _BAND_TO_NM: ClassVar[dict[str, str]] = {"auto": "", "2.4ghz": "bg", "5ghz": "a"}
+    _NM_TO_BAND: ClassVar[dict[str, str]] = {"": "auto", "--": "auto", "bg": "2.4ghz", "a": "5ghz"}
 
     def get_wifi_radio_status(self, cfg: NetworkConfig) -> dict[str, object]:
         """Return live Wi-Fi radio state, configured band lock, and live frequency."""

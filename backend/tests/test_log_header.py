@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi.testclient import TestClient
-
 from app.config import HydraConfig
 from app.orchestrator.manager import StreamOrchestrator
 from app.system.logheader import build_log_header
+from fastapi.testclient import TestClient
 
 NOW = datetime(2026, 12, 12, 18, 0, 0, tzinfo=UTC)
 VERSION = {"app_version": "3.0.0", "git_tag": "v3.0.0", "git_commit": "abc1234"}

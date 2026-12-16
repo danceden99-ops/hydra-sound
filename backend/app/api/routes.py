@@ -96,8 +96,6 @@ from app.system.monitor import (
     get_upstream_review_status,
     install_github_release,
     list_github_releases,
-    run_module_update,
-    run_script_update,
     set_ssh_credentials,
     set_ssh_enabled,
     start_module_update,

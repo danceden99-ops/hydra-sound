@@ -233,6 +233,7 @@ def test_api_capture_and_input_endpoints() -> None:
 @pytest.mark.asyncio
 async def test_module_updates_tag_fallback_and_googlecast() -> None:
     from unittest.mock import AsyncMock
+
     from app.renderers.googlecast import GoogleCastRenderer
     from app.system.monitor import check_all_module_updates
 

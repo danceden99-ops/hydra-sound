@@ -11,12 +11,11 @@ import time
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
-
 from app.config import HydraConfig, SlimprotoConfig
 from app.renderers import slimproto as sp
 from app.renderers.base import MAX_LOG_LINE, truncate_log_line
 from app.renderers.slimproto import SlimprotoRenderer
+from pydantic import ValidationError
 
 
 def L(func: str, msg: str, n: int = 100) -> str:

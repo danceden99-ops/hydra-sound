@@ -9,11 +9,9 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 import urllib.request
 
 import httpx
-
 from app.audio.alsa import format_named_alsa_device, plug_wrap_device
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
@@ -350,7 +348,7 @@ class BluetoothRenderer(RendererAdapter):
             )
             for line in (res.stdout or "").splitlines():
                 s = line.strip()
-                if s.startswith("Name:") or s.startswith("Alias:"):
+                if s.startswith(("Name:", "Alias:")):
                     return s.split(":", 1)[1].strip()
         except Exception:
             pass
