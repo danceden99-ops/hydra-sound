@@ -224,6 +224,17 @@ class PTPManager:
 
         with self._lock:
             self._capabilities = caps
+        logger.info(
+            "PTP probe (%s): hw_tx=%s hw_rx=%s hw_raw=%s phc=%s eee_disabled=%s ready=%s%s",
+            interface,
+            caps.has_hw_tx,
+            caps.has_hw_rx,
+            caps.has_hw_raw_clock,
+            caps.phc_device or "none",
+            caps.eee_disabled,
+            caps.hw_ptp_ready,
+            f" err={caps.error}" if caps.error else "",
+        )
         return caps
 
     def disable_eee(self, interface: str = "eth0") -> bool:
@@ -289,8 +300,22 @@ class PTPManager:
             self._ptp4l_proc = subprocess.Popen(
                 [ptp4l_bin, "-i", cfg.interface, "-f", str(conf_path), "-m"],
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
             )
+            time.sleep(0.25)
+            if self._ptp4l_proc.poll() is not None:
+                err_txt = ""
+                try:
+                    err_txt = (self._ptp4l_proc.stderr.read() or b"").decode("utf-8", "replace").strip()
+                except Exception:
+                    pass
+                logger.warning("ptp4l exited immediately (rc=%s): %s", self._ptp4l_proc.returncode, err_txt)
+                self.stop()
+                with self._lock:
+                    self._status.lock_state = "FALLBACK"
+                    self._status.timing_mode = "Jitter Buffer Fallback"
+                    self._status.error = err_txt or f"ptp4l exited (rc={self._ptp4l_proc.returncode})"
+                return False
             if use_hw:
                 if role == "master":
                     phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", cfg.interface, "-O", "0", "-w", "-m"]

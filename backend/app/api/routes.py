@@ -2177,6 +2177,13 @@ async def run_dba_confidence_test(payload: DBAConfidenceTestRequest, request: Re
                 failed += 1
 
     report = evaluate_ptp_confidence(master_ptp, slave_ptp, rtts, failed_probes=failed)
+    logger.info(
+        "DBA confidence test -> %s:%d verdict=%s metrics=%s",
+        target_ip,
+        payload.target_port,
+        report.get("verdict"),
+        report.get("metrics"),
+    )
     return {
         "ok": True,
         "target_ip": target_ip,
