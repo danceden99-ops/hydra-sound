@@ -8,10 +8,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel, Field
-
 from app.audio.alsa import (
     format_named_alsa_device,
     get_device_capabilities,
@@ -57,11 +53,11 @@ from app.config import (
     AudioOutputConfig,
     DBAConfig,
     EQBand,
-    PTPConfig,
     EQPreset,
     HydraConfig,
     IRConfig,
     NetworkConfig,
+    PTPConfig,
     RenderersConfig,
     RoomEQConfig,
     SystemConfig,
@@ -108,6 +104,9 @@ from app.system.speedtest import (
     list_test_interfaces,
     start_speed_test,
 )
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api")
 
