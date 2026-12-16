@@ -8,6 +8,7 @@ status. Credentials are never included: only an allow-list of sections is expand
 
 from __future__ import annotations
 
+import os
 import platform
 from collections.abc import Mapping
 from datetime import datetime
@@ -17,6 +18,8 @@ from app.config import HydraConfig
 from app.renderers.base import RendererAdapter
 
 OS_RELEASE = Path("/etc/os-release")
+SYS_NET_DIR = Path("/sys/class/net")
+PROC_ASOUND_CARDS = Path("/proc/asound/cards")
 
 # Renderer sections whose settings are printed in full. Spotify and Qobuz hold
 # credentials and are reduced to enabled/disabled; AirPlay/Cast have nothing useful.
@@ -31,6 +34,40 @@ def _os_name() -> str:
     except OSError:
         pass
     return platform.platform()
+
+
+def _memory_summary() -> str:
+    try:
+        import psutil
+
+        vm = psutil.virtual_memory()
+        return f"{vm.total // (1024 * 1024)}MB total, {vm.available // (1024 * 1024)}MB avail ({vm.percent:.0f}% used)"
+    except Exception:
+        return "unknown"
+
+
+def _net_interfaces() -> str:
+    try:
+        if SYS_NET_DIR.is_dir():
+            names = sorted(p.name for p in SYS_NET_DIR.iterdir() if p.name != "lo")
+            return ", ".join(names) or "none"
+    except OSError:
+        pass
+    return "unknown"
+
+
+def _alsa_cards() -> str:
+    try:
+        if PROC_ASOUND_CARDS.is_file():
+            cards = []
+            for line in PROC_ASOUND_CARDS.read_text(encoding="utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if stripped and stripped[0].isdigit() and "[" in stripped:
+                    cards.append(stripped.split(":", 1)[0].strip())
+            return ", ".join(cards) or "none"
+    except OSError:
+        pass
+    return "unknown"
 
 
 def build_log_header(
@@ -55,6 +92,15 @@ def build_log_header(
         (
             f"# host: {pi_model or platform.node() or 'unknown'} | {_os_name()} | "
             f"{platform.machine()} | python {platform.python_version()}"
+        ),
+        (
+            f"# system: kernel={platform.release()} | cpu_cores={os.cpu_count() or '?'} | "
+            f"ram={_memory_summary()}"
+        ),
+        (
+            f"# hardware: role={cfg.system.node_role} | ptp_iface={cfg.ptp.interface} | "
+            f"net_ifaces=[{_net_interfaces()}] | audio_dev={cfg.audio.device_id} ({cfg.audio.device_name}) | "
+            f"alsa_cards=[{_alsa_cards()}]"
         ),
     ]
     lines.append("# modules:")
