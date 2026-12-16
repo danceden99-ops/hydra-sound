@@ -230,6 +230,22 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
+## PTP-Synchronized Double Bass Array (DBA) Workflow
+
+1. **First, configure the Rear Slave Pi:**
+   - Open the Slave's Web GUI → **DBA Subwoofer** tab.
+   - Set **Node Role** to **Rear DBA Slave Node**, check **Enable IEEE 1588v2 PTP Synchronization** (and **PTP OS & RT Tuning**), and click **Save Role & PTP Settings**.
+   - The Slave confirms **PTP Slave Mode Active — Awaiting PTP sync and pairing from the Master node**. Pairing controls are disabled on the Slave so all pairing and DSP control happen from the Master.
+2. **Do all remaining configuration and control from the Master Pi:**
+   - Open the Master's Web GUI → **DBA Subwoofer** tab, set **Node Role** to **Front Master Node**, enable **IEEE 1588v2 PTP Synchronization**, and click **Save Role & PTP Settings**.
+   - Click **Scan LAN (mDNS)** (or enter the Slave IP manually) and click **Link Rear DBA Node** / **Link by IP**.
+   - Click **Run PTP Confidence Test** to verify hardware/software PTP timestamping, EEE Off, link latency/jitter, and `SLAVE_LOCKED` (typically settles in 5–15 seconds).
+   - Once synced, the Slave Web GUI automatically simplifies: Master-managed tabs (**Audio & DSP**, **Room EQ**, **Volume Settings**, **Services & Updates**, **IR Remote**) are greyed out with a reminder popup, and on **Now Playing** only **AES67** remains active while other streaming service badges are greyed out.
+   - Enter your room dimensions (**in feet**), optionally upload Left/Right/Rear **REW `.txt` sweeps** in **Automated REW .txt Sweep Analyzer**, and click **Apply to Master & Slave**. Active DBA filter parameters (delay, trim, polarity, LPF, HPF, and PEQ bands) are shown in text under **Rear DBA DSP & Live Nulling Controls**, and you can inspect Master DSP filters/volume/resampling anytime in **Audio & DSP → Active CamillaDSP Filters & Pipeline**.
+   - To return to normal non-DBA listening, click **Disable & Clear DBA Filters** on the Master.
+
+---
+
 ## Security & Credentials
 
 > **Recommended:** Use **Zeroconf / LAN Discovery** (enabled by default) for **Spotify Connect** and **Qobuz Connect** instead of entering your username and password in the Web GUI. With Zeroconf, your phone or desktop app authenticates directly with the service and streams to Hydra Sound over your local network—so your account credentials are **never stored** on the Raspberry Pi.
