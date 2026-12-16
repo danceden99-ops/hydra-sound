@@ -360,6 +360,9 @@ class DBAConfig(BaseModel):
     subsonic_hpf_hz: float = Field(default=22.0, ge=10.0, le=40.0)
     follow_master_volume: bool = True
     peq_bands: list[EQBand] = Field(default_factory=list)
+    rew_left_filename: str = ""
+    rew_right_filename: str = ""
+    rew_rear_filename: str = ""
 
 
 class EQBand(BaseModel):

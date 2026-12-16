@@ -54,6 +54,7 @@
         </div>
       </div>
       <div id="renderer-status-strip" class="row-actions" style="margin-top: 12px;"></div>
+      <div id="dba-now-playing-strip" class="hint" hidden style="margin-top: 8px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface);"></div>
       <div class="eq-quick-row">
         <label for="eq-quick-select">Room EQ:</label>
         <select id="eq-quick-select">
@@ -175,6 +176,13 @@
         </div>
       </div>
       <pre id="audio-caps-output" class="service-item hint" hidden style="margin-top: 12px; white-space: pre-wrap; overflow-x: auto;"></pre>
+      <div class="service-item" style="margin-top: 12px;">
+        <div class="card-header">
+          <strong>Active CamillaDSP Filters &amp; Pipeline</strong>
+          <button class="btn btn-sm btn-outline" id="btn-inspect-cdsp">Refresh Active Filters</button>
+        </div>
+        <div id="cdsp-inspect-output" class="hint" style="margin-top: 8px;">Click <strong>Refresh Active Filters</strong> to inspect currently loaded CamillaDSP filters (Room EQ, DBA, Volume, Resampling).</div>
+      </div>
     </section>
 
     <!-- Room EQ Tab -->
@@ -1000,6 +1008,7 @@
           <div class="row-actions">
             <a class="btn btn-sm btn-outline" href="/api/dba/package" download="hydrasound_dba_package.zip" style="text-decoration: none;">Download ZIP</a>
             <button class="btn btn-sm btn-primary" id="btn-dba-apply-live">Apply to Master &amp; Slave</button>
+            <button class="btn btn-sm btn-danger" id="btn-dba-clear">Disable &amp; Clear DBA Filters</button>
           </div>
         </div>
         <div class="grid-2">
@@ -1046,6 +1055,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=10"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

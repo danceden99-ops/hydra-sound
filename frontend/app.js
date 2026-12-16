@@ -229,19 +229,60 @@ function updateLiveUI(data) {
   badge.textContent = dsp_active ? "DSP (32-BIT+)" : "BIT-PERFECT";
 
   const srcBadge = $("stream-source");
+  const isDbaSlaveIdle = data.node_role === "slave_dba" && !stream.active_source;
   if (stream.active_source) {
     const pauseInfo = stream.state === "paused" && stream.pause_remaining_seconds !== null
       ? ` (PAUSED ${stream.pause_remaining_seconds}s)`
       : ` (${stream.state.toUpperCase()})`;
     srcBadge.textContent = `${stream.active_source.toUpperCase()}${pauseInfo}`;
     $("btn-release-lock").hidden = false;
+  } else if (isDbaSlaveIdle) {
+    const ptpSt = (data.ptp && data.ptp.status) || {};
+    const locked = ptpSt.lock_state === "SLAVE_LOCKED";
+    srcBadge.textContent = locked ? "DBA SLAVE (PTP LOCKED)" : `DBA SLAVE (${ptpSt.lock_state || "LISTENING"})`;
+    $("btn-release-lock").hidden = true;
   } else {
     srcBadge.textContent = "IDLE";
     $("btn-release-lock").hidden = true;
   }
 
-  $("track-title").textContent = stream.title || (stream.active_source ? "Streaming Active" : "Waiting for stream…");
-  $("track-artist").textContent = [stream.artist, stream.album].filter(Boolean).join(" — ") || "Discoverable on LAN";
+  if (isDbaSlaveIdle) {
+    const ptpSt = (data.ptp && data.ptp.status) || {};
+    const dba = data.dba || {};
+    const locked = ptpSt.lock_state === "SLAVE_LOCKED";
+    const offStr = ptpSt.offset_ns != null ? `${ptpSt.offset_ns} ns` : "--";
+    $("track-title").textContent = locked
+      ? "Rear DBA Mode Active — Locked to Master"
+      : "Rear DBA Mode — Listening for Master AES67 Stream";
+    $("track-artist").textContent = `PTP Offset: ${offStr} | Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms | Trim: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB | LPF: ${dba.lowpass_hz ?? 80} Hz`;
+  } else {
+    $("track-title").textContent = stream.title || (stream.active_source ? "Streaming Active" : "Waiting for stream…");
+    $("track-artist").textContent = [stream.artist, stream.album].filter(Boolean).join(" — ") || "Discoverable on LAN";
+  }
+
+  const dbaStrip = $("dba-now-playing-strip");
+  if (dbaStrip) {
+    const role = data.node_role || "standalone";
+    if (role === "standalone") {
+      dbaStrip.hidden = true;
+    } else {
+      const ptpCaps = (data.ptp && data.ptp.capabilities) || {};
+      const ptpSt = (data.ptp && data.ptp.status) || {};
+      const dba = data.dba || {};
+      const tx = data.aes67_tx || {};
+      const dbaLabel = dba.enabled ? "ACTIVE" : "STANDBY";
+      const ptpLabel = ptpSt.lock_state || (ptpSt.running ? "RUNNING" : "OFF");
+      if (role === "master") {
+        const slaveStr = dba.paired_slave_ip ? `Slave: ${dba.paired_slave_ip}` : "Slave: Unpaired";
+        const txStr = tx.running ? `AES67 TX: ON (${tx.packets_sent || 0} pkts)` : "AES67 TX: OFF";
+        dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | ${slaveStr} | ${txStr}`;
+      } else {
+        const offStr = ptpSt.offset_ns != null ? `${ptpSt.offset_ns} ns` : "--";
+        dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (Offset: ${offStr}) | Master: ${dba.paired_master_ip || "--"}`;
+      }
+      dbaStrip.hidden = false;
+    }
+  }
   const art = $("track-art");
   if (art) {
     if (stream.artwork_url) {
@@ -2579,6 +2620,10 @@ function updateDBAUIFromStatus(data) {
   }
   if ($("dba-delay-val")) $("dba-delay-val").textContent = Number(dba.rear_delay_ms ?? 14.49).toFixed(2);
   if ($("dba-trim-val")) $("dba-trim-val").textContent = Number(dba.absorption_trim_db ?? -3.0).toFixed(1);
+  if ($("dba-analysis-result") && (dba.rew_left_filename || dba.rew_right_filename)) {
+    const files = [dba.rew_left_filename, dba.rew_right_filename, dba.rew_rear_filename].filter(Boolean).join(", ");
+    $("dba-analysis-result").textContent = `Active REW Sweeps: ${files} — Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms, Trim: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB, LPF: ${dba.lowpass_hz ?? 80} Hz`;
+  }
   if ($("dba-paired-summary")) {
     if (role === "master" && dba.paired_slave_ip) {
       $("dba-paired-summary").innerHTML = `Paired Rear DBA Slave: <strong>${dba.paired_slave_hostname || "hydrasound-dba.local"}</strong> — IP: <a href="http://${dba.paired_slave_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_slave_ip}:8000</code></a>`;
@@ -2812,6 +2857,9 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
     left_txt: await lf.text(),
     right_txt: await rf.text(),
     rear_txt: rearf ? await rearf.text() : null,
+    left_filename: lf.name,
+    right_filename: rf.name,
+    rear_filename: rearf ? rearf.name : "",
     room_length_m: L,
     room_width_m: W,
     room_height_m: H,
@@ -2821,14 +2869,64 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
   if (res.analysis) {
     const r = res.analysis.recommended;
     const inferredFt = (res.analysis.inferred_room_length_m / FEET_TO_METERS).toFixed(2);
+    const loadedFiles = [lf.name, rf.name, rearf?.name].filter(Boolean).join(", ");
     $("dba-delay-ms").value = r.rear_delay_ms;
     $("dba-delay-val").textContent = r.rear_delay_ms;
     $("dba-trim-db").value = r.absorption_trim_db;
     $("dba-trim-val").textContent = r.absorption_trim_db;
     $("dba-lpf-hz").value = r.lowpass_hz;
-    $("dba-analysis-result").textContent = `Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${inferredFt} ft) → Recommended Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
+    $("dba-analysis-result").textContent = `Loaded REW Sweeps (${loadedFiles}) → Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${inferredFt} ft) → Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
     showToast("REW DBA analysis complete");
   }
 });
 
+$("btn-dba-clear")?.addEventListener("click", async () => {
+  const res = await api("/api/dba/clear", "POST");
+  if (res && res.ok) {
+    if ($("dba-rew-left")) $("dba-rew-left").value = "";
+    if ($("dba-rew-right")) $("dba-rew-right").value = "";
+    if ($("dba-rew-rear")) $("dba-rew-rear").value = "";
+    if ($("dba-analysis-result")) {
+      $("dba-analysis-result").textContent = "DBA DSP filters cleared (returned to normal non-DBA listening).";
+    }
+    showToast("DBA DSP filters cleared");
+    await refreshDBAStatus();
+  } else {
+    showToast(res?.detail || "Failed to clear DBA filters");
+  }
+});
+
 document.querySelector('.tab[data-tab="dba"]')?.addEventListener("click", refreshDBAStatus);
+
+async function inspectCamillaDSP() {
+  const out = $("cdsp-inspect-output");
+  if (!out) return;
+  try {
+    const res = await api("/api/audio/camilladsp/inspect");
+    if (!res || !res.ok) {
+      out.textContent = res?.detail || "Could not inspect CamillaDSP.";
+      return;
+    }
+    const mode = res.dsp_active || res.dba_enabled ? "DSP ACTIVE" : "BIT-PERFECT BYPASS (No Filters Active)";
+    const runStr = res.running ? "Running" : "Stopped";
+    const volStr = res.volume_mode === "software"
+      ? `Software (${res.volume_percent}%${res.volume_muted ? ", MUTED" : ""})`
+      : `${(res.volume_mode || "disabled").toUpperCase()}`;
+    const resStr = res.resample_enabled
+      ? `${res.resample_rate} Hz / ${res.resample_bit_depth}-bit (${res.resample_algorithm})`
+      : "OFF";
+    const header = `<div><strong>Mode:</strong> ${mode} | <strong>CamillaDSP:</strong> ${runStr} (${res.source}) | <strong>Room EQ:</strong> ${res.eq_active ? "ON" : "OFF"} | <strong>DBA:</strong> ${res.dba_enabled ? "ON" : "OFF"} | <strong>Volume:</strong> ${volStr} | <strong>Resample:</strong> ${resStr}</div>`;
+    const dev = res.devices || {};
+    const devLine = dev.samplerate ? `<div style="margin-top:4px;"><strong>Pipeline:</strong> ${dev.samplerate} Hz, ${dev.playback_format || "--"} → ${dev.playback_device || "--"} (rate_adjust=${Boolean(dev.enable_rate_adjust)})</div>` : "";
+    const filters = res.filters || [];
+    const filterList = filters.length
+      ? `<ul style="margin:6px 0 0 18px;">${filters.map((f) => `<li><code>${f.name}</code> [<strong>${f.type}</strong>]: ${f.detail}</li>`).join("")}</ul>`
+      : `<div style="margin-top:6px;"><em>No filters loaded (clean pass-through).</em></div>`;
+    out.innerHTML = header + devLine + filterList;
+  } catch (err) {
+    out.textContent = `Inspect failed: ${err?.message || err}`;
+  }
+}
+
+$("btn-inspect-cdsp")?.addEventListener("click", inspectCamillaDSP);
+document.querySelector('.tab[data-tab="audio"]')?.addEventListener("click", inspectCamillaDSP);

@@ -1771,6 +1771,9 @@ class DBAAnalyzeRequest(BaseModel):
     left_txt: str
     right_txt: str
     rear_txt: str | None = None
+    left_filename: str = "Left_with_Subs.txt"
+    right_filename: str = "Right_with_Subs.txt"
+    rear_filename: str = ""
     room_length_m: float = Field(default=6.0, ge=1.0, le=30.0)
     room_width_m: float = Field(default=4.5, ge=1.0, le=30.0)
     room_height_m: float = Field(default=2.4, ge=1.5, le=10.0)
@@ -1991,8 +1994,12 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cfg.dba.rew_left_filename = payload.left_filename
+    cfg.dba.rew_right_filename = payload.right_filename
+    cfg.dba.rew_rear_filename = payload.rear_filename if payload.rear_txt else ""
+    state.config_store.save(cfg)
     state.dba_last_analysis = analysis
-    return {"ok": True, "analysis": analysis}
+    return {"ok": True, "analysis": analysis, "dba": cfg.dba.model_dump()}
 
 
 @router.get("/dba/package")
@@ -2062,6 +2069,163 @@ async def apply_dba_master_and_slave(request: Request) -> dict:
             slave_result = {"ok": False, "error": str(exc)}
 
     return {"ok": True, "aes67_tx_started": tx_started, "slave": slave_result}
+
+
+@router.post("/dba/clear")
+async def clear_dba_filters(request: Request) -> dict:
+    """Disable DBA mode and clear DBA DSP filters for normal non-DBA listening."""
+    from app.network.dba_discovery import push_slave_command
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cfg.dba.enabled = False
+    cfg.dba.peq_bands = []
+    cfg.dba.rew_left_filename = ""
+    cfg.dba.rew_right_filename = ""
+    cfg.dba.rew_rear_filename = ""
+    state.dba_last_analysis = None
+    state.config_store.save(cfg)
+
+    if cfg.system.node_role == "master":
+        await asyncio.to_thread(state.aes67_tx.stop)
+
+    slave_result = None
+    if cfg.system.node_role == "master" and cfg.dba.paired_slave_ip:
+        try:
+            slave_result = await push_slave_command(
+                cfg.dba.paired_slave_ip,
+                8000,
+                "PUT",
+                "/api/dba/profile",
+                cfg.dba.model_dump(),
+            )
+        except Exception as exc:
+            slave_result = {"ok": False, "error": str(exc)}
+
+    logger.info("DBA DSP filters cleared and DBA mode disabled (role=%s).", cfg.system.node_role)
+    return {"ok": True, "dba": cfg.dba.model_dump(), "slave": slave_result}
+
+
+def _summarize_camilla_filter(name: str, spec: dict) -> dict:
+    ftype = spec.get("type", "Unknown")
+    params = spec.get("parameters", {})
+    if ftype == "Delay":
+        detail = f"{params.get('delay')} {params.get('unit', 'ms')} (subsample={params.get('subsample', False)})"
+    elif ftype == "Gain":
+        detail = f"{params.get('gain')} dB (inverted={params.get('inverted', False)}, mute={params.get('mute', False)})"
+    elif ftype == "Biquad":
+        btype = params.get("type", "")
+        freq = params.get("freq", "")
+        gain = params.get("gain")
+        q = params.get("q")
+        parts = [btype, f"{freq} Hz" if freq != "" else ""]
+        if gain is not None:
+            parts.append(f"{gain} dB")
+        if q is not None:
+            parts.append(f"Q={q}")
+        detail = ", ".join(p for p in parts if p)
+    elif ftype == "Conv":
+        detail = f"FIR {params.get('type', '')} ({params.get('filename', '')})"
+    elif ftype == "Volume":
+        detail = f"fader={params.get('fader', 'Main')}, limit={params.get('limit', 0)} dB"
+    elif ftype == "Dither":
+        detail = f"{params.get('type', '')} {params.get('bits', '')}-bit"
+    else:
+        detail = str(params)
+    return {"name": name, "type": ftype, "detail": detail}
+
+
+@router.get("/audio/camilladsp/inspect")
+async def inspect_camilladsp(request: Request) -> dict:
+    """Inspect active CamillaDSP configuration, filters, and pipeline stages."""
+    import json
+
+    import websockets
+    import yaml
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    dsp_active = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
+    running = state.camilla.is_running()
+
+    cdsp_dict: dict | None = None
+    source = "none"
+    if running:
+        try:
+            async with websockets.connect(
+                f"ws://127.0.0.1:{CAMILLA_WS_PORT}", open_timeout=1.0, close_timeout=0.5
+            ) as ws:
+                await ws.send('"GetConfigJson"')
+                raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                parsed = json.loads(raw)
+                val = parsed.get("GetConfigJson", {}).get("value")
+                if isinstance(val, str):
+                    cdsp_dict = json.loads(val)
+                    source = "live_websocket"
+                elif isinstance(val, dict):
+                    cdsp_dict = val
+                    source = "live_websocket"
+        except Exception:
+            pass
+
+    if cdsp_dict is None and cfg.system.node_role == "slave_dba" and cfg.dba.enabled:
+        cdsp_dict = yaml.safe_load(
+            render_rear_dba_camilladsp_yaml(
+                cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
+            )
+        )
+        source = "dba_profile"
+    elif cdsp_dict is None and state.camilla.config_path.is_file():
+        try:
+            cdsp_dict = yaml.safe_load(state.camilla.config_path.read_text(encoding="utf-8"))
+            source = "config_file"
+        except Exception:
+            cdsp_dict = None
+
+    filters_out: list[dict] = []
+    pipeline_out: list[str] = []
+    devices_summary: dict = {}
+    if isinstance(cdsp_dict, dict):
+        raw_filters = cdsp_dict.get("filters") or {}
+        for fname, fspec in raw_filters.items():
+            if isinstance(fspec, dict):
+                filters_out.append(_summarize_camilla_filter(fname, fspec))
+        for step in cdsp_dict.get("pipeline") or []:
+            if isinstance(step, dict):
+                stype = step.get("type", "")
+                if stype == "Filter":
+                    names = ", ".join(step.get("names") or [])
+                    pipeline_out.append(f"Filter ch{step.get('channels')}: [{names}]")
+                else:
+                    pipeline_out.append(f"{stype}: {step.get('name', '')}")
+        devs = cdsp_dict.get("devices") or {}
+        devices_summary = {
+            "samplerate": devs.get("samplerate"),
+            "chunksize": devs.get("chunksize"),
+            "enable_rate_adjust": devs.get("enable_rate_adjust", False),
+            "playback_device": (devs.get("playback") or {}).get("device"),
+            "playback_format": (devs.get("playback") or {}).get("format"),
+        }
+
+    return {
+        "ok": True,
+        "running": running,
+        "dsp_active": dsp_active,
+        "node_role": cfg.system.node_role,
+        "dba_enabled": cfg.dba.enabled,
+        "eq_active": cfg.eq.has_active_processing(),
+        "volume_mode": cfg.volume.mode,
+        "volume_percent": cfg.volume.current_volume,
+        "volume_muted": cfg.volume.muted,
+        "resample_enabled": cfg.audio.resample_enabled,
+        "resample_rate": cfg.audio.resample_rate,
+        "resample_bit_depth": cfg.audio.resample_bit_depth,
+        "resample_algorithm": cfg.audio.resample_algorithm,
+        "source": source,
+        "devices": devices_summary,
+        "filters": filters_out,
+        "pipeline": pipeline_out,
+    }
 
 
 @router.post("/dba/nudge")
