@@ -1818,47 +1818,53 @@ async def get_dba_status(request: Request) -> dict:
 @router.put("/dba/config")
 async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -> dict:
     state = request.app.state
-    cfg: HydraConfig = state.config_store.get()
-    if payload.node_role is not None:
-        cfg.system.node_role = payload.node_role
-    if payload.ptp is not None:
-        cfg.ptp = payload.ptp
-    if payload.dba is not None:
-        cfg.dba = payload.dba
-    if payload.recompute_delay:
-        cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
-            room_length_m=cfg.dba.room_length_m,
-            front_extra_latency_ms=cfg.dba.front_extra_latency_ms,
-            aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
-            rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
+    try:
+        cfg: HydraConfig = state.config_store.get()
+        if payload.node_role is not None:
+            cfg.system.node_role = payload.node_role
+        if payload.ptp is not None:
+            cfg.ptp = payload.ptp
+        if payload.dba is not None:
+            cfg.dba = payload.dba
+        if payload.recompute_delay:
+            cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
+                room_length_m=cfg.dba.room_length_m,
+                front_extra_latency_ms=cfg.dba.front_extra_latency_ms,
+                aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
+                rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
+            )
+        state.config_store.save(cfg)
+        logger.info(
+            "DBA config updated: node_role=%s, ptp_enabled=%s, interface=%s",
+            cfg.system.node_role,
+            cfg.ptp.enabled,
+            cfg.ptp.interface,
         )
-    state.config_store.save(cfg)
-    logger.info(
-        "DBA config updated: node_role=%s, ptp_enabled=%s, interface=%s",
-        cfg.system.node_role,
-        cfg.ptp.enabled,
-        cfg.ptp.interface,
-    )
 
-    if cfg.ptp.enabled and cfg.system.node_role in ("master", "slave_dba"):
-        await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, cfg.system.node_role)
-    else:
-        await asyncio.to_thread(state.ptp_manager.stop)
+        if cfg.ptp.enabled and cfg.system.node_role in ("master", "slave_dba"):
+            await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, cfg.system.node_role)
+        else:
+            await asyncio.to_thread(state.ptp_manager.stop)
 
-    ptp_dict = state.ptp_manager.get_status_dict()
-    await asyncio.to_thread(
-        state.dba_discovery.start_advertising,
-        cfg,
-        ptp_dict["capabilities"].get("hw_ptp_ready", False),
-        ptp_dict["status"].get("lock_state") == "SLAVE_LOCKED",
-        ptp_dict["status"].get("gm_id", "") or cfg.dba.ptp_gm_id,
-    )
-    if cfg.system.node_role == "master":
-        state.dba_discovery.start_background_scan()
-    else:
-        state.dba_discovery.stop_background_scan()
+        ptp_dict = state.ptp_manager.get_status_dict()
+        await asyncio.to_thread(
+            state.dba_discovery.start_advertising,
+            cfg,
+            ptp_dict["capabilities"].get("hw_ptp_ready", False),
+            ptp_dict["status"].get("lock_state") == "SLAVE_LOCKED",
+            ptp_dict["status"].get("gm_id", "") or cfg.dba.ptp_gm_id,
+        )
+        if cfg.system.node_role == "master":
+            state.dba_discovery.start_background_scan()
+        else:
+            state.dba_discovery.stop_background_scan()
 
-    return {"ok": True, "node_role": cfg.system.node_role, "ptp": ptp_dict, "dba": cfg.dba.model_dump()}
+        return {"ok": True, "node_role": cfg.system.node_role, "ptp": ptp_dict, "dba": cfg.dba.model_dump()}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("PUT /api/dba/config failed")
+        raise HTTPException(status_code=500, detail=f"DBA config error: {exc}") from exc
 
 
 @router.post("/dba/os-tuning")

@@ -15,7 +15,12 @@ async function api(path, method = "GET", body = null) {
   if (body !== null) opts.body = JSON.stringify(body);
   const res = await fetch(path, opts);
   if (res.ok && method !== "GET") clearDirtyForEndpoint(path);
-  return res.json();
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { ok: false, detail: `HTTP ${res.status}: ${text || res.statusText}` };
+  }
 }
 
 // Unsaved-changes tracking. A tab is "dirty" once the user edits one of its settings and
