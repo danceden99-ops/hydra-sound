@@ -83,7 +83,7 @@ class PTPPlayoutScheduler:
         now_rtp = ((ns * sample_rate) // 1_000_000_000) & 0xFFFFFFFF
         # Age of packet in samples since it was stamped at Master
         age_samples = signed_diff(now_rtp, rtp_timestamp, 32)
-        target_samples = int(round(self.link_offset_ms * sample_rate / 1000.0))
+        target_samples = round(self.link_offset_ms * sample_rate / 1000.0)
         pad = target_samples - age_samples
         return max(0, min(pad, sample_rate // 10))
 

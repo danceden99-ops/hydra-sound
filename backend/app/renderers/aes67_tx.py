@@ -154,7 +154,7 @@ class AES67Transmitter:
         channels = 2
         alsa_fmt = "S16_LE" if encoding == "L16" else "S32_LE"
         in_sample_bytes = 2 if encoding == "L16" else 4
-        frames_per_pkt = max(1, int(round(rate * dba_cfg.aes67_ptime_ms / 1000.0)))
+        frames_per_pkt = max(1, round(rate * dba_cfg.aes67_ptime_ms / 1000.0))
         read_bytes = frames_per_pkt * channels * in_sample_bytes
 
         sdp = build_aes67_sdp(

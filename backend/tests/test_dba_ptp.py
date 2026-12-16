@@ -109,7 +109,11 @@ class TestPTPAndDiscovery(unittest.TestCase):
 @unittest.skipUnless(HAS_DEPS, "pydantic/pyyaml not installed in this Python environment")
 class TestAES67TxAndDBAPipeline(unittest.TestCase):
     def test_sdp_and_rtp_and_pcm_encoding(self) -> None:
-        from app.renderers.aes67_tx import build_aes67_sdp, build_rtp_packet, encode_pcm_to_aes67
+        from app.renderers.aes67_tx import (
+            build_aes67_sdp,
+            build_rtp_packet,
+            encode_pcm_to_aes67,
+        )
 
         sdp = build_aes67_sdp(
             stream_name="Hydra DBA",

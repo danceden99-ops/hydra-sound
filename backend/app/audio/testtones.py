@@ -206,7 +206,7 @@ def _pack_stereo_s16_wav(samples: list[float], sample_rate: int = 48000) -> byte
     )
     pcm = bytearray(data_size)
     for i, val in enumerate(samples):
-        iv = max(-32767, min(32767, int(round(val * 32767.0))))
+        iv = max(-32767, min(32767, round(val * 32767.0)))
         struct.pack_into("<hh", pcm, i * 4, iv, iv)
     return header + bytes(pcm)
 
@@ -221,7 +221,7 @@ def generate_sine_wav_bytes(
     freq = max(15.0, min(500.0, float(freq_hz)))
     dur = max(0.2, min(60.0, float(duration_s)))
     amp = 10.0 ** (max(-60.0, min(-3.0, amplitude_db)) / 20.0)
-    n = int(round(dur * sample_rate))
+    n = round(dur * sample_rate)
     fade = min(n // 4, int(0.02 * sample_rate))
     omega = 2.0 * math.pi * freq / sample_rate
     samples: list[float] = []
@@ -279,7 +279,7 @@ def generate_bandlimited_pink_noise_wav_bytes(
     hi = max(lo + 5.0, min(400.0, float(high_hz)))
     dur = max(0.2, min(60.0, float(duration_s)))
     amp = 10.0 ** (max(-60.0, min(-3.0, amplitude_db)) / 20.0)
-    n = int(round(dur * sample_rate))
+    n = round(dur * sample_rate)
     rng = random.Random(seed)
 
     # Paul Kellet economy pinking filter
