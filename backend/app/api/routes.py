@@ -2115,9 +2115,12 @@ class DBAConfidenceTestRequest(BaseModel):
 
 
 @router.get("/dba/confidence-check")
-async def dba_confidence_probe(request: Request) -> dict:
+async def dba_confidence_probe(request: Request, quick: bool = False) -> dict:
     """Lightweight probe endpoint called by Master during PTP confidence testing."""
     import time
+
+    if quick:
+        return {"ok": True, "server_time_ns": time.time_ns()}
 
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
@@ -2159,21 +2162,29 @@ async def run_dba_confidence_test(payload: DBAConfidenceTestRequest, request: Re
         "status": asdict(master_status),
     }
 
-    url = f"http://{target_ip}:{payload.target_port}/api/dba/confidence-check"
+    base_url = f"http://{target_ip}:{payload.target_port}/api/dba/confidence-check"
     rtts: list[float] = []
     failed = 0
     slave_ptp: dict = {}
 
     async with httpx.AsyncClient(timeout=2.5) as client:
+        # Probe 0: fetch full Slave PTP capabilities + pmc lock state (not included in RTT)
+        try:
+            resp0 = await client.get(base_url)
+            resp0.raise_for_status()
+            data0 = resp0.json()
+            if "ptp" in data0:
+                slave_ptp = data0["ptp"]
+        except Exception:
+            failed += 1
+
+        # Remaining probes: ?quick=true measures pure network RTT & jitter without subprocess overhead
         for _ in range(payload.samples):
             t0 = time.perf_counter()
             try:
-                resp = await client.get(url)
+                resp = await client.get(f"{base_url}?quick=true")
                 resp.raise_for_status()
                 rtts.append((time.perf_counter() - t0) * 1000.0)
-                data = resp.json()
-                if "ptp" in data:
-                    slave_ptp = data["ptp"]
             except Exception:
                 failed += 1
 

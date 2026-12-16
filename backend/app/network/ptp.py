@@ -455,13 +455,19 @@ def evaluate_ptp_confidence(
     # 1. Hardware PTP capability on both nodes
     m_hw = bool(m_caps.get("hw_ptp_ready"))
     s_hw = bool(s_caps.get("hw_ptp_ready"))
+    if m_hw and s_hw:
+        hw_status = "PASS"
+    elif m_hw or s_hw:
+        hw_status = "WARN"
+    else:
+        hw_status = "FAIL"
     checks.append(
         {
             "name": "Hardware PTP Timestamping",
-            "status": "PASS" if (m_hw and s_hw) else "FAIL",
+            "status": hw_status,
             "detail": (
                 f"Master={m_caps.get('phc_device') or 'none'}, "
-                f"Slave={s_caps.get('phc_device') or 'none'}"
+                f"Slave={s_caps.get('phc_device') or 'SW PTP (Pi 4)'}"
             ),
         }
     )
@@ -511,20 +517,20 @@ def evaluate_ptp_confidence(
         }
     )
 
-    # 4. Live PTP Lock & Sub-Microsecond Offset (if running)
+    # 4. Live PTP Lock & Offset
     offset_ns = s_stat.get("offset_ns")
     lock_state = s_stat.get("lock_state", "UNLOCKED")
     if lock_state == "SLAVE_LOCKED" and offset_ns is not None:
-        if abs(float(offset_ns)) < 1000.0:
-            lock_check = "PASS"
-        elif abs(float(offset_ns)) < 5000.0:
-            lock_check = "WARN"
+        abs_off = abs(float(offset_ns))
+        if m_hw and s_hw:
+            lock_check = "PASS" if abs_off < 1000.0 else ("WARN" if abs_off < 5000.0 else "FAIL")
         else:
-            lock_check = "FAIL"
+            # Software PTP on Pi 4 Model B: <100 us (0.1 ms) is <3.6 deg phase error at 100 Hz
+            lock_check = "PASS" if abs_off < 100_000.0 else ("WARN" if abs_off < 500_000.0 else "FAIL")
         lock_detail = f"SLAVE_LOCKED (offset={offset_ns} ns, delay={s_stat.get('mean_path_delay_ns')} ns)"
     else:
         lock_check = "WARN"
-        lock_detail = f"State={lock_state} (pair & enable PTP to verify <1000 ns lock)"
+        lock_detail = f"State={lock_state} (pair & enable PTP to verify lock)"
     checks.append(
         {
             "name": "PTP Clock Lock & Offset",
