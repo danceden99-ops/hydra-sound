@@ -2542,6 +2542,7 @@ $("btn-pair-bt")?.addEventListener("click", async () => {
 
 let dbaLastModes = { f1: 28.58, f2: 57.17, f3: 85.75 };
 let dbaDiscoveredNodes = [];
+let dbaLastRecommendedPeq = [];
 
 const FEET_TO_METERS = 0.3048;
 
@@ -2838,6 +2839,7 @@ $("btn-dba-apply-live")?.addEventListener("click", async () => {
       subsonic_hpf_enabled: $("dba-hpf-enabled").checked,
       subsonic_hpf_hz: parseFloat($("dba-hpf-hz").value) || 22,
       follow_master_volume: $("dba-follow-vol").checked,
+      peq_bands: dbaLastRecommendedPeq,
     },
   });
   await api("/api/dba/apply", "POST");
@@ -2868,6 +2870,7 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
   });
   if (res.analysis) {
     const r = res.analysis.recommended;
+    dbaLastRecommendedPeq = Array.isArray(r.peq_bands) ? r.peq_bands : [];
     const inferredFt = (res.analysis.inferred_room_length_m / FEET_TO_METERS).toFixed(2);
     const loadedFiles = [lf.name, rf.name, rearf?.name].filter(Boolean).join(", ");
     $("dba-delay-ms").value = r.rear_delay_ms;
@@ -2875,10 +2878,80 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
     $("dba-trim-db").value = r.absorption_trim_db;
     $("dba-trim-val").textContent = r.absorption_trim_db;
     $("dba-lpf-hz").value = r.lowpass_hz;
-    $("dba-analysis-result").textContent = `Loaded REW Sweeps (${loadedFiles}) → Matched f1=${res.analysis.matched_f1_hz} Hz (Inferred Length: ${inferredFt} ft) → Delay: ${r.rear_delay_ms} ms, Trim: ${r.absorption_trim_db} dB, LPF: ${r.lowpass_hz} Hz`;
-    showToast("REW DBA analysis complete");
+    if ($("dba-hpf-enabled")) $("dba-hpf-enabled").checked = Boolean(r.subsonic_hpf_enabled);
+    if ($("dba-hpf-hz") && r.subsonic_hpf_hz) $("dba-hpf-hz").value = r.subsonic_hpf_hz;
+
+    const peqHtml = dbaLastRecommendedPeq.length
+      ? dbaLastRecommendedPeq.map((b) => `<li><code>PEQ</code>: ${b.type} @ ${b.freq} Hz, ${b.gain} dB, Q=${b.q}</li>`).join("")
+      : "<li><em>No extra residual PEQ cuts needed</em></li>";
+    $("dba-analysis-result").innerHTML =
+      `<div><strong>Loaded REW Sweeps:</strong> ${loadedFiles}</div>` +
+      `<div><strong>Matched f1:</strong> ${res.analysis.matched_f1_hz} Hz (Inferred Length: ${inferredFt} ft)</div>` +
+      `<ul style="margin:6px 0 0 18px;">` +
+      `<li><code>Delay</code>: ${r.rear_delay_ms} ms (subsample=true)</li>` +
+      `<li><code>Gain / Polarity</code>: ${r.absorption_trim_db} dB, ${r.polarity_inverted ? "180° Inverted" : "Normal"}</li>` +
+      `<li><code>Low-Pass</code>: ${r.lowpass_hz} Hz (${r.lowpass_slope || 24} dB/oct Linkwitz-Riley)</li>` +
+      `<li><code>Subsonic HPF</code>: ${r.subsonic_hpf_enabled ? `${r.subsonic_hpf_hz} Hz (24 dB/oct)` : "OFF"}</li>` +
+      peqHtml +
+      `</ul>`;
+    renderDBAAnalysisChart(res.analysis);
+    showToast("REW DBA analysis complete — click Apply to Master & Slave to engage");
   }
 });
+
+function renderDBAAnalysisChart(analysis) {
+  const canvas = $("dba-analysis-chart");
+  if (!canvas || !analysis.freqs_hz || !analysis.freqs_hz.length) return;
+  canvas.hidden = false;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const freqs = analysis.freqs_hz;
+  const front = analysis.front_combined_spl_db || [];
+  const pred = analysis.predicted_dba_spl_db || [];
+  const allVals = front.concat(pred);
+  const minSpl = Math.floor(Math.min(...allVals) - 3);
+  const maxSpl = Math.ceil(Math.max(...allVals) + 3);
+  const span = Math.max(10, maxSpl - minSpl);
+  const pad = { l: 38, r: 14, t: 18, b: 24 };
+  const plotW = w - pad.l - pad.r;
+  const plotH = h - pad.t - pad.b;
+
+  const xOf = (f) => pad.l + ((Math.log10(f) - Math.log10(15)) / (Math.log10(250) - Math.log10(15))) * plotW;
+  const yOf = (s) => pad.t + (1 - (s - minSpl) / span) * plotH;
+
+  ctx.strokeStyle = "#334155";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  [20, 30, 50, 80, 120, 200].forEach((f) => {
+    const x = xOf(f);
+    ctx.moveTo(x, pad.t);
+    ctx.lineTo(x, h - pad.b);
+  });
+  ctx.stroke();
+
+  const drawCurve = (vals, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    vals.forEach((v, i) => {
+      const x = xOf(freqs[i]);
+      const y = yOf(v);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  };
+  drawCurve(front, "#f59e0b");
+  drawCurve(pred, "#38bdf8");
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px sans-serif";
+  ctx.fillText("Front L+R (Amber) vs. Predicted DBA Active (Cyan)", pad.l, 12);
+  [20, 30, 50, 80, 120, 200].forEach((f) => ctx.fillText(`${f}Hz`, xOf(f) - 10, h - 6));
+}
 
 $("btn-dba-clear")?.addEventListener("click", async () => {
   const res = await api("/api/dba/clear", "POST");
