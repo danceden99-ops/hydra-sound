@@ -23,6 +23,18 @@ PTP_CONFIG_DIR = Path(
 )
 
 
+def _find_bin(name: str) -> str | None:
+    """Locate a system binary even when /usr/sbin or /sbin is omitted from PATH."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for prefix in ("/usr/sbin", "/sbin", "/usr/local/sbin"):
+        candidate = Path(prefix) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 @dataclass(frozen=True)
 class PTPCapabilities:
     interface: str
@@ -113,10 +125,20 @@ def parse_pmc_output(output: str) -> dict:
     return result
 
 
-def render_ptp4l_config(cfg: PTPConfig, role: Literal["master", "slave_dba"]) -> str:
+def render_ptp4l_config(
+    cfg: PTPConfig,
+    role: Literal["master", "slave_dba"],
+    hw_timestamping: bool = True,
+) -> str:
     """Render ``ptp4l`` profile matching Hydra Sound DBA specification."""
     slave_only = 1 if role == "slave_dba" else 0
     priority1 = 200 if role == "slave_dba" else cfg.priority1
+    ts_lines = (
+        "time_stamping           hardware\n"
+        "hwts_filter             full\n"
+        if hw_timestamping
+        else "time_stamping           software\n"
+    )
     return (
         "[global]\n"
         f"domainNumber            {cfg.domain}\n"
@@ -124,8 +146,7 @@ def render_ptp4l_config(cfg: PTPConfig, role: Literal["master", "slave_dba"]) ->
         f"priority1               {priority1}\n"
         "delay_mechanism         E2E\n"
         "network_transport       UDPv4\n"
-        "time_stamping           hardware\n"
-        "hwts_filter             full\n"
+        f"{ts_lines}"
         f"dscp_event              {cfg.dscp_event}\n"
         f"dscp_general            {cfg.dscp_general}\n"
         "logAnnounceInterval     1\n"
@@ -149,12 +170,13 @@ class PTPManager:
 
     def probe_hardware_timestamping(self, interface: str = "eth0") -> PTPCapabilities:
         """Run ``ethtool -T`` and ``ethtool --show-eee`` to verify hardware PTP."""
-        ethtool = shutil.which("ethtool")
+        ethtool = _find_bin("ethtool")
         if not ethtool:
             caps = PTPCapabilities(
                 interface=interface,
-                error="ethtool binary not found",
+                error="ethtool binary not found (install via: sudo apt-get install -y ethtool linuxptp)",
             )
+            logger.warning("PTP probe failed: %s", caps.error)
             with self._lock:
                 self._capabilities = caps
             return caps
@@ -206,7 +228,7 @@ class PTPManager:
 
     def disable_eee(self, interface: str = "eth0") -> bool:
         """Disable Energy-Efficient Ethernet (IEEE 802.3az) on ``interface``."""
-        ethtool = shutil.which("ethtool")
+        ethtool = _find_bin("ethtool")
         if not ethtool:
             return False
         try:
@@ -238,8 +260,8 @@ class PTPManager:
         if cfg.disable_eee:
             self.disable_eee(cfg.interface)
 
-        ptp4l_bin = shutil.which("ptp4l")
-        phc2sys_bin = shutil.which("phc2sys")
+        ptp4l_bin = _find_bin("ptp4l")
+        phc2sys_bin = _find_bin("phc2sys")
         if not ptp4l_bin or not phc2sys_bin:
             msg = "linuxptp (ptp4l/phc2sys) not installed; using Jitter Buffer Fallback."
             logger.warning(msg)
@@ -249,20 +271,19 @@ class PTPManager:
                 self._status.error = msg
             return False
 
-        if not caps.hw_ptp_ready:
-            msg = f"Hardware PTP unavailable on {cfg.interface}; using Jitter Buffer Fallback."
-            logger.warning(msg)
-            with self._lock:
-                self._status.lock_state = "FALLBACK"
-                self._status.timing_mode = "Jitter Buffer Fallback"
-                self._status.error = caps.error or msg
-            return False
+        use_hw = caps.hw_ptp_ready
+        if not use_hw:
+            logger.warning(
+                "Hardware PTP unavailable on %s (%s); starting ptp4l in software timestamping mode.",
+                cfg.interface,
+                caps.error or "no PHC",
+            )
 
         conf_dir = PTP_CONFIG_DIR if PTP_CONFIG_DIR.exists() and os.access(PTP_CONFIG_DIR, os.W_OK) else Path("/tmp/hydrasound-ptp")
         conf_dir.mkdir(parents=True, exist_ok=True)
         conf_name = "ptp4l-master.conf" if role == "master" else "ptp4l-slave.conf"
         conf_path = conf_dir / conf_name
-        conf_path.write_text(render_ptp4l_config(cfg, role), encoding="utf-8")
+        conf_path.write_text(render_ptp4l_config(cfg, role, hw_timestamping=use_hw), encoding="utf-8")
 
         try:
             self._ptp4l_proc = subprocess.Popen(
@@ -270,21 +291,28 @@ class PTPManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if role == "master":
-                phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", cfg.interface, "-O", "0", "-w", "-m"]
-            else:
-                phc_cmd = [phc2sys_bin, "-s", cfg.interface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
-            self._phc2sys_proc = subprocess.Popen(
-                phc_cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            if use_hw:
+                if role == "master":
+                    phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", cfg.interface, "-O", "0", "-w", "-m"]
+                else:
+                    phc_cmd = [phc2sys_bin, "-s", cfg.interface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
+                self._phc2sys_proc = subprocess.Popen(
+                    phc_cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
             with self._lock:
                 self._status.running = True
                 self._status.lock_state = "MASTER_GM" if role == "master" else "ACQUIRING"
-                self._status.timing_mode = "PTP Deterministic"
+                self._status.timing_mode = "PTP Deterministic" if use_hw else "PTP Software (~20 us)"
                 self._status.error = ""
-            logger.info("Started linuxptp (%s) on %s (domain %d).", role, cfg.interface, cfg.domain)
+            logger.info(
+                "Started linuxptp (%s, %s) on %s (domain %d).",
+                role,
+                "hardware" if use_hw else "software",
+                cfg.interface,
+                cfg.domain,
+            )
             return True
         except Exception as exc:
             logger.warning("Failed to start linuxptp: %s", exc)
@@ -326,7 +354,7 @@ class PTPManager:
                 self._status.last_updated = time.time()
                 return PTPStatus(**asdict(self._status))
 
-        pmc_bin = shutil.which("pmc")
+        pmc_bin = _find_bin("pmc")
         parsed: dict = {}
         if pmc_bin:
             try:

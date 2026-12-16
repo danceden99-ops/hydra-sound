@@ -2552,7 +2552,7 @@ function updateDBAUIFromStatus(data) {
       badge.textContent = "EEE ON — Jitter Risk";
       badge.className = "badge badge-warn";
     } else {
-      badge.textContent = "SW TIMESTAMPING ONLY";
+      badge.textContent = caps.error ? `SW TIMESTAMPING ONLY (${caps.error})` : "SW TIMESTAMPING ONLY";
       badge.className = "badge badge-danger";
     }
   }
@@ -2617,24 +2617,48 @@ async function refreshDBAStatus() {
 }
 
 $("btn-dba-save-role")?.addEventListener("click", async () => {
-  const res = await api("/api/dba/config", "PUT", {
-    node_role: $("dba-node-role").value,
-    ptp: {
-      enabled: $("dba-ptp-enabled").checked,
-      interface: $("dba-ptp-iface").value || "eth0",
-      os_ptp_tuning_enabled: $("dba-os-tuning-enabled").checked,
-    },
-  });
-  if (res.ok) {
-    showToast("DBA role & PTP settings saved");
-    await refreshDBAStatus();
+  const btn = $("btn-dba-save-role");
+  const statusEl = $("dba-role-save-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Saving…";
+  try {
+    const ptpOn = $("dba-ptp-enabled").checked;
+    const res = await api("/api/dba/config", "PUT", {
+      node_role: $("dba-node-role").value,
+      ptp: {
+        enabled: ptpOn,
+        interface: $("dba-ptp-iface").value || "eth0",
+        os_ptp_tuning_enabled: $("dba-os-tuning-enabled").checked,
+      },
+    });
+    if (res && res.ok) {
+      const msg = `Saved (${new Date().toLocaleTimeString()}): Role=${res.node_role}, PTP=${ptpOn ? "ON" : "OFF"}`;
+      if (statusEl) statusEl.textContent = msg;
+      showToast(msg);
+      await refreshDBAStatus();
+    } else {
+      const errMsg = res?.detail || "Failed to save DBA role & PTP settings";
+      if (statusEl) statusEl.textContent = errMsg;
+      showToast(errMsg);
+    }
+  } catch (err) {
+    const errMsg = `Save failed: ${err?.message || err}`;
+    if (statusEl) statusEl.textContent = errMsg;
+    showToast(errMsg);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 
 $("btn-dba-probe-ptp")?.addEventListener("click", async () => {
-  await api("/api/dba/ptp/probe", "POST");
-  showToast("Hardware PTP capabilities probed");
-  await refreshDBAStatus();
+  try {
+    const res = await api("/api/dba/ptp/probe", "POST");
+    const caps = res?.capabilities || {};
+    showToast(caps.hw_ptp_ready ? `HW PTP Ready (${caps.phc_device})` : (caps.error || "HW PTP unavailable"));
+    await refreshDBAStatus();
+  } catch (err) {
+    showToast(`Probe failed: ${err?.message || err}`);
+  }
 });
 
 $("btn-dba-apply-os-tuning")?.addEventListener("click", async () => {
