@@ -325,15 +325,34 @@ function updateLiveUI(data) {
             slaveStr = `Slave: ${dba.paired_slave_ip} (OFFLINE — unreachable!)`;
           } else if (sh.online) {
             const ptpPart = sh.ptp_lock_state || "OK";
-            const aesPart = sh.aes67_status === "connected" ? " · AES67 RX" : "";
+            const aesPart =
+              sh.aes67_status === "connected"
+                ? " · AES67 RX"
+                : ` · AES67: ${sh.aes67_status || "not receiving"}`;
             slaveStr = `Slave: ${dba.paired_slave_ip} (ONLINE · ${ptpPart}${aesPart})`;
           } else {
             slaveStr = `Slave: ${dba.paired_slave_ip} (Checking…)`;
           }
         }
+        const slaveOk = Boolean(
+          dba.paired_slave_ip &&
+            sh.online &&
+            sh.status !== "offline" &&
+            sh.ptp_lock_state === "SLAVE_LOCKED" &&
+            sh.aes67_status === "connected"
+        );
         const txStr = tx.running ? `AES67 TX: ON (${tx.packets_sent || 0} pkts)` : "AES67 TX: OFF";
-        dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | ${slaveStr} | ${txStr}`;
-        dbaStrip.style.color = sh.status === "offline" ? "var(--danger)" : "";
+        const slaveSpan = document.createElement("span");
+        slaveSpan.textContent = slaveStr;
+        slaveSpan.style.cssText = slaveOk
+          ? "padding:2px 8px; border-radius:999px; font-weight:600; background:rgba(34,197,94,0.18); color:#22c55e; border:1px solid rgba(34,197,94,0.45);"
+          : "padding:2px 8px; border-radius:999px; font-weight:600; background:rgba(239,68,68,0.18); color:var(--danger,#ef4444); border:1px solid rgba(239,68,68,0.45);";
+        dbaStrip.replaceChildren(
+          document.createTextNode(`DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | `),
+          slaveSpan,
+          document.createTextNode(` | ${txStr}`)
+        );
+        dbaStrip.style.color = "";
       } else {
         const offStr = ptpSt.offset_ns != null ? `${ptpSt.offset_ns} ns` : "--";
         dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (Offset: ${offStr}) | Master: ${dba.paired_master_ip || "--"}`;
