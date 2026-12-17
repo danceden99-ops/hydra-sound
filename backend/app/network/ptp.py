@@ -163,6 +163,12 @@ def render_ptp4l_config(
         if hw_timestamping
         else "time_stamping           software\n"
     )
+    step_lines = (
+        "first_step_threshold    0.00002\n"
+        "step_threshold          0.001\n"
+        if role == "slave_dba"
+        else ""
+    )
     return (
         "[global]\n"
         f"domainNumber            {cfg.domain}\n"
@@ -171,6 +177,7 @@ def render_ptp4l_config(
         "delay_mechanism         E2E\n"
         "network_transport       UDPv4\n"
         f"{ts_lines}"
+        f"{step_lines}"
         f"dscp_event              {cfg.dscp_event}\n"
         f"dscp_general            {cfg.dscp_general}\n"
         "logAnnounceInterval     1\n"
