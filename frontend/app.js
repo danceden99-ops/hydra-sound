@@ -2703,7 +2703,21 @@ function updateDBAUIFromStatus(data) {
   }
   if ($("dba-delay-val")) $("dba-delay-val").textContent = Number(dba.rear_delay_ms ?? 14.49).toFixed(2);
   if ($("dba-trim-val")) $("dba-trim-val").textContent = Number(dba.absorption_trim_db ?? -3.0).toFixed(1);
-  if ($("dba-analysis-result") && (dba.rew_left_filename || dba.rew_right_filename)) {
+  const loadedSweepsEl = $("dba-loaded-sweeps");
+  if (loadedSweepsEl) {
+    if (dba.rew_left_filename || dba.rew_right_filename || dba.rew_rear_filename) {
+      const parts = [];
+      if (dba.rew_left_filename) parts.push(`Left: ${dba.rew_left_filename}`);
+      if (dba.rew_right_filename) parts.push(`Right: ${dba.rew_right_filename}`);
+      if (dba.rew_rear_filename) parts.push(`Rear: ${dba.rew_rear_filename}`);
+      loadedSweepsEl.innerHTML = `<strong>Currently Loaded Sweeps:</strong> ${parts.join(" | ")}`;
+    } else if (dba.enabled) {
+      loadedSweepsEl.textContent = "Currently Loaded Sweeps: None saved (re-run Analyze REW Sweeps to save sweep filenames).";
+    } else {
+      loadedSweepsEl.textContent = "Currently Loaded Sweeps: None";
+    }
+  }
+  if ($("dba-analysis-result") && (dba.rew_left_filename || dba.rew_right_filename) && !$("dba-analysis-result").querySelector("ul")) {
     const files = [dba.rew_left_filename, dba.rew_right_filename, dba.rew_rear_filename].filter(Boolean).join(", ");
     $("dba-analysis-result").textContent = `Active REW Sweeps: ${files} — Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms, Trim: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB, LPF: ${dba.lowpass_hz ?? 80} Hz`;
   }
@@ -2725,7 +2739,9 @@ function updateDBAUIFromStatus(data) {
       ];
       if (peqList.length) {
         peqList.forEach((b, idx) => {
-          lines.push(`  • PEQ ${idx + 1}: Peaking ${Number(b.freq_hz).toFixed(1)} Hz, ${Number(b.gain_db).toFixed(1)} dB, Q=${Number(b.q).toFixed(2)}`);
+          const fHz = b.freq ?? b.freq_hz;
+          const gDb = b.gain ?? b.gain_db;
+          lines.push(`  • PEQ ${idx + 1}: ${b.type || "Peaking"} ${Number(fHz).toFixed(1)} Hz, ${Number(gDb).toFixed(1)} dB, Q=${Number(b.q).toFixed(2)}`);
         });
       } else {
         lines.push("  • PEQ Bands: None");
