@@ -120,7 +120,8 @@ export PKG_CONFIG_PATH="/usr/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/pkgconfig:
 if ! pkg-config --exists openaptx; then
   PC_FILE="$(find /usr -name 'openaptx.pc' 2>/dev/null | head -n1 || true)"
   if [[ -n "${PC_FILE}" ]]; then
-    export PKG_CONFIG_PATH="$(dirname "${PC_FILE}"):${PKG_CONFIG_PATH}"
+    PC_DIR="$(dirname "${PC_FILE}")"
+    export PKG_CONFIG_PATH="${PC_DIR}:${PKG_CONFIG_PATH}"
   fi
 fi
 

@@ -191,6 +191,42 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
             self.assertIn("hydrasound_dba_master_tap.yml", names)
             self.assertIn("dba_recommendation_summary.txt", names)
 
+    def test_ptp_manager_get_capabilities_and_heartbeat_probe(self) -> None:
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.api.routes import dba_confidence_probe
+        from app.config import HydraConfig
+        from app.network.ptp import PTPCapabilities, PTPManager, PTPStatus
+
+        mgr = PTPManager()
+        cached = PTPCapabilities(interface="end0", eee_disabled=True)
+        mgr._capabilities = cached
+        self.assertEqual(mgr.get_capabilities(), cached)
+
+        mgr.probe_hardware_timestamping = MagicMock(return_value=cached)
+        mgr.poll_status = MagicMock(return_value=PTPStatus(role="slave_dba", lock_state="SLAVE_LOCKED"))
+
+        fake_req = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    config_store=SimpleNamespace(get=lambda: HydraConfig()),
+                    ptp_manager=mgr,
+                    orchestrator=SimpleNamespace(renderers={}),
+                )
+            )
+        )
+
+        hb_res = asyncio.run(dba_confidence_probe(fake_req, heartbeat=True))
+        self.assertTrue(hb_res["ok"])
+        self.assertEqual(hb_res["ptp"]["capabilities"]["interface"], "end0")
+        mgr.probe_hardware_timestamping.assert_not_called()
+
+        full_res = asyncio.run(dba_confidence_probe(fake_req, heartbeat=False))
+        self.assertTrue(full_res["ok"])
+        mgr.probe_hardware_timestamping.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

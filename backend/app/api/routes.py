@@ -1960,8 +1960,6 @@ async def update_os_optimizations(payload: OSOptimizationsRequest, request: Requ
 @router.post("/dba/switch-full-mode")
 async def switch_slave_to_full_mode(request: Request) -> dict:
     """Exit Minimal Slave Runtime Mode, switch to standalone, and restart the service."""
-    import subprocess
-
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     cfg.system.node_role = "standalone"
@@ -1973,9 +1971,11 @@ async def switch_slave_to_full_mode(request: Request) -> dict:
     logger.info("Switching from Slave mode to Full Mode (standalone) and restarting hydrasound service.")
 
     async def _delayed_restart() -> None:
+        import os
+
         await asyncio.sleep(0.6)
         try:
-            subprocess.Popen(["systemctl", "restart", "hydrasound"])
+            await asyncio.create_subprocess_exec("systemctl", "restart", "hydrasound")
         except Exception:
             os._exit(0)
 

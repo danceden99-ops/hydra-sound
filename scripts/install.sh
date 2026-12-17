@@ -45,9 +45,9 @@ systemctl enable avahi-daemon
 systemctl restart avahi-daemon
 
 # Copy application files (including .git for Web GUI release updates)
-cp -r backend frontend scripts systemd "$APP_DIR/"
+cp -R backend frontend scripts systemd "$APP_DIR/"
 if [[ -d .git ]]; then
-  cp -r .git "$APP_DIR/"
+  cp -R .git "$APP_DIR/"
 fi
 chmod +x "$APP_DIR"/scripts/*.sh "$APP_DIR"/scripts/modules/*.sh "$APP_DIR"/scripts/hooks/*.sh
 

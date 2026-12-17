@@ -463,6 +463,11 @@ class PTPManager:
                     self._status.lock_state = "ACQUIRING" if role == "slave_dba" else "MASTER_GM"
             return PTPStatus(**asdict(self._status))
 
+    def get_capabilities(self) -> PTPCapabilities:
+        """Return the last probed NIC hardware PTP/EEE capabilities."""
+        with self._lock:
+            return self._capabilities
+
     def get_status_dict(self) -> dict:
         with self._lock:
             return {
