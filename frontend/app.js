@@ -408,6 +408,22 @@ function connectWebSocket() {
 
 let latestNetStatus = null;
 
+function populateNetworkInterfaces(interfaces, selected) {
+  const sel = $("net-iface");
+  if (!sel) return;
+  const list = Array.isArray(interfaces) && interfaces.length ? [...interfaces] : ["eth0", "wlan0"];
+  if (selected && !list.includes(selected)) list.unshift(selected);
+  sel.innerHTML = "";
+  list.forEach((iface) => {
+    const opt = document.createElement("option");
+    opt.value = iface;
+    const isWifi = iface.startsWith("wl");
+    opt.textContent = `${iface} (${isWifi ? "Wi-Fi" : "Ethernet"})`;
+    sel.appendChild(opt);
+  });
+  if (selected) sel.value = selected;
+}
+
 function updateStaticIpFieldsState() {
   const isStatic = $("net-mode").value === "static";
   ["net-ip", "net-mask", "net-gw", "net-dns"].forEach((id) => {
@@ -569,7 +585,8 @@ async function loadInitialConfig() {
   renderNetworkSummary(latestNetStatus, cfg.network.hostname);
 
   $("net-hostname").value = cfg.network.hostname;
-  $("net-iface").value = latestNetStatus.interface || cfg.network.interface;
+  const targetIface = latestNetStatus.interface || cfg.network.interface;
+  populateNetworkInterfaces(latestNetStatus.interfaces, targetIface);
   $("net-mode").value = latestNetStatus.mode || cfg.network.mode;
   $("net-ip").value = cfg.network.static_ip || (latestNetStatus.mode === "static" ? latestNetStatus.ip_address : "");
   $("net-mask").value = cfg.network.subnet_mask || latestNetStatus.cidr || "24";

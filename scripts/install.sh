@@ -57,7 +57,7 @@ python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
 
 # Install FLIRC utility (optional USB IR)
-curl -sSL https://apt.flirc.tv/install.sh | bash || true
+curl -4 --connect-timeout 15 -sSL https://apt.flirc.tv/install.sh | bash || true
 
 # Install Spotify Connect (librespot), Qobuz Connect (pibuz), Slimproto (squeezelite) & CamillaDSP + alsa_cdsp
 bash "$APP_DIR/scripts/modules/update_librespot.sh" || true

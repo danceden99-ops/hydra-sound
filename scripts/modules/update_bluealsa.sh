@@ -50,8 +50,8 @@ EOF
 if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! command -v bluealsa >/dev/null 2>&1; then
   echo "==> Checking for prebuilt bluez-alsa ARM64 bundle..."
   TMP_DIR=$(mktemp -d)
-  if curl -fsSL "$ASSET_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz" \
-    && curl -fsSL "$SHA_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz.sha256" \
+  if curl -4 --connect-timeout 15 -fsSL "$ASSET_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz" \
+    && curl -4 --connect-timeout 15 -fsSL "$SHA_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz.sha256" \
     && (cd "$TMP_DIR" && sha256sum -c bluealsa-arm64.tar.gz.sha256); then
     echo "==> Installing runtime dependencies (bluez, libsbc1)..."
     apt-get update && apt-get install -y --no-install-recommends bluez libsbc1

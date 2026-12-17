@@ -40,6 +40,8 @@ class NetworkManager:
 
         wifi_ssid, wifi_signal, wifi_signal_dbm = self._get_wifi_status(active_iface)
 
+        ifaces = self._list_interfaces(active_iface)
+
         return {
             "hostname": cfg.hostname,
             "mdns_url": f"http://{cfg.hostname}.local",
@@ -49,10 +51,24 @@ class NetworkManager:
             "dns": dns,
             "mode": live_mode,
             "interface": active_iface,
+            "interfaces": ifaces,
             "wifi_ssid": wifi_ssid,
             "wifi_signal": wifi_signal,
             "wifi_signal_dbm": wifi_signal_dbm,
         }
+
+    @staticmethod
+    def _list_interfaces(active_iface: str = "") -> list[str]:
+        net_dir = Path("/sys/class/net")
+        found: list[str] = []
+        try:
+            if net_dir.is_dir():
+                found = sorted(p.name for p in net_dir.iterdir() if p.name != "lo")
+        except OSError:
+            found = []
+        if active_iface and active_iface not in found:
+            found.insert(0, active_iface)
+        return found or ["eth0", "wlan0"]
 
     @staticmethod
     def _get_wifi_status(

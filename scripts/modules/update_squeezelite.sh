@@ -34,7 +34,7 @@ build_number() {
 # Version of upstream master, read from squeezelite.h (no tags/releases exist).
 upstream_version() {
   local header major minor micro
-  header=$(curl -fsSL "$HEADER_URL" 2>/dev/null) || return 0
+  header=$(curl -4 --connect-timeout 15 -fsSL "$HEADER_URL" 2>/dev/null) || return 0
   major=$(printf '%s\n' "$header" | sed -n 's/^#define MAJOR_VERSION "\(.*\)"/\1/p' | head -n 1)
   minor=$(printf '%s\n' "$header" | sed -n 's/^#define MINOR_VERSION "\(.*\)"/\1/p' | head -n 1)
   micro=$(printf '%s\n' "$header" | sed -n 's/^#define MICRO_VERSION "\(.*\)"/\1/p' | head -n 1)
@@ -129,8 +129,8 @@ install_runtime_libs
 if [[ "${PREFER_SOURCE:-0}" != "1" && -z "${SQUEEZELITE_REF:-}" ]] && [[ "$(uname -m)" == "aarch64" ]]; then
   TMP_DIR=$(mktemp -d)
   CLEANUP_DIRS+=("$TMP_DIR")
-  if curl -fsSL "$ASSET_URL" -o "$TMP_DIR/bundle.tar.gz" \
-    && curl -fsSL "$SHA_URL" -o "$TMP_DIR/bundle.tar.gz.sha256" \
+  if curl -4 --connect-timeout 15 -fsSL "$ASSET_URL" -o "$TMP_DIR/bundle.tar.gz" \
+    && curl -4 --connect-timeout 15 -fsSL "$SHA_URL" -o "$TMP_DIR/bundle.tar.gz.sha256" \
     && (cd "$TMP_DIR" && sed 's|hydra-sound-arm64-binaries.tar.gz|bundle.tar.gz|' bundle.tar.gz.sha256 | sha256sum -c -) >/dev/null 2>&1; then
     mkdir -p "$TMP_DIR/x"
     tar -xzf "$TMP_DIR/bundle.tar.gz" -C "$TMP_DIR/x" squeezelite 2>/dev/null || true

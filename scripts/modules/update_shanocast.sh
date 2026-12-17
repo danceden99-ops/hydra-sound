@@ -16,8 +16,8 @@ SHA_URL="${ASSET_URL}.sha256"
 if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! command -v shanocast >/dev/null 2>&1; then
   echo "==> Checking for prebuilt shanocast ARM64 bundle..."
   TMP_DIR=$(mktemp -d)
-  if curl -fsSL "$ASSET_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz" \
-    && curl -fsSL "$SHA_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz.sha256" \
+  if curl -4 --connect-timeout 15 -fsSL "$ASSET_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz" \
+    && curl -4 --connect-timeout 15 -fsSL "$SHA_URL" -o "$TMP_DIR/shanocast-arm64.tar.gz.sha256" \
     && (cd "$TMP_DIR" && sha256sum -c shanocast-arm64.tar.gz.sha256); then
     echo "==> Installing runtime dependencies (SDL2, FFmpeg libs)..."
     apt-get update && apt-get install -y --no-install-recommends \
