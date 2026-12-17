@@ -1,8 +1,8 @@
 # Hydra Sound
 
-**Headless, Bit-Perfect Audiophile Network Audio Renderer for Raspberry Pi 4 & 5**
+**Headless, Bit-Perfect Audiophile Network Audio Renderer for Raspberry Pi 4/5 & ARM64 SBCs**
 
-Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN audio renderer with a modern Web GUI, **Dynamic Bypass** bit-perfect ALSA output, optional 64-bit float DSP (32-bit+ software volume & Sinc/SoX resampling), IR remote control (FLIRC USB & GPIO), and modular streaming protocol adapters.
+Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (such as Hardkernel ODROID-C2 running Armbian/Debian 13) into a discoverable, high-resolution LAN audio renderer with a modern Web GUI, **Dynamic Bypass** bit-perfect ALSA output, optional 64-bit float DSP (32-bit+ software volume & Sinc/SoX resampling), IR remote control (FLIRC USB & GPIO), PTP-synchronized Double Bass Array (DBA) support, and modular streaming protocol adapters.
 
 > **Primary Goal:** Highest possible sound quality via bit-perfect ALSA hardware pass-through (`hw:X,Y`) by default.
 
@@ -16,7 +16,7 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
   - **Safe by default:** test playback volume is capped at **50 %**. Tick **Allow test volume above 50 %** to use your current volume instead; it is still clamped to the max safety volume. In *Volume: Disabled* mode (no volume control) a confirmation warns that the signal plays at its own level, so set REW's output level conservatively.
 - **Dynamic Bypass Audio Pipeline:**
   - **Bit-Perfect Mode (Default):** When Resampling is off and Volume is set to *Disabled* or *Hardware*, audio streams bypass all mixing and DSP directly to ALSA `hw:X,Y` (automatically resolving ALSA card IDs and `plughw`/`hdmi` IEC958 framing for Raspberry Pi `vc4-hdmi` outputs), matching the source bit depth, sample rate, and channel count bit-for-bit.
-  - **DSP Mode (Optional):** When *Software Volume*, *Resampling*, or *Room EQ* is enabled, streams route through `alsa_cdsp` (or `snd-aloop` fallback) → **CamillaDSP 4.x** (64-bit floating-point internal processing) with selectable target sample rate (44.1 kHz – 384 kHz), bit depth (16/24/32-bit, `S24_3_LE` / `S24_4_RJ_LE` for 24-bit), `Synchronous` resampling in `alsa_cdsp` mode (`AsyncSinc` in Loopback mode), and dynamic per-rate chunking.
+  - **DSP Mode (Optional):** When *Software Volume*, *Resampling*, or *Room EQ* is enabled, streams route through `alsa_cdsp` (or `snd-aloop` fallback) → **CamillaDSP 4.x** (64-bit floating-point internal processing) with selectable target sample rate (44.1 kHz – 384 kHz), bit depth (16/24/32-bit, `S24_3_LE` / `S24_4_RJ_LE` for 24-bit), `Synchronous` FFT resampling in `alsa_cdsp` mode (the GUI **Resampling Algorithm** profile applies to `AsyncSinc` in Loopback fallback and USB Bridge modes), and dynamic per-rate chunking.
     - **Seamless Room EQ changes:** switching Room EQ on/off or loading a different EQ/FIR profile while a stream plays no longer drops the stream (no need to re-cast from Qobuz etc.). Hydra fades the master volume to silence, swaps only the EQ/FIR filters inside the running CamillaDSP (output device, sample rate and format are untouched), waits until CamillaDSP is running again and fades back up to your volume, still limited by the max-volume setting. It needs *Software Volume* with `alsa_cdsp`; with hardware volume or if the swap fails, Hydra falls back to the previous behaviour (restart the renderers), which also restores the volume.
 - **Supported Streaming Protocols:**
   - **Spotify Connect** (`go-librespot` primary with `librespot` fallback) — Zeroconf or username/password auth, Now Playing album art, and bidirectional Spotify app volume sync.
@@ -78,7 +78,7 @@ Hydra Sound turns a Raspberry Pi 4 or 5 into a discoverable, high-resolution LAN
 - **Live Telemetry, Networking & Web GUI:**
   - Real-time WebSocket status for **Now Playing** metadata, live renderer connection badges (`Connected`, `Ready`, `Error`, `Stopped`), incoming vs. outgoing bit depth/sample rate/format, CPU load, and Raspberry Pi temperature.
   - **Color-coded audio health status bar** (green / yellow / red) with CamillaDSP processing load, an XRUN (dropout) counter, and Raspberry Pi power/throttling flags — see [Status Bar & Audio Health Monitoring](#status-bar--audio-health-monitoring).
-  - Zero-config mDNS access at `http://hydrasound.local:8000` with live interface/IP summary, **DHCP / Static IP**, and **Wi-Fi** scan/country/connect (`nmcli`).
+  - Zero-config mDNS access at `http://hydrasound.local:8000` with live interface/IP summary, dynamic wired interface selection (`eth0`, `end0`, etc.), **DHCP / Static IP**, and **Wi-Fi** scan/country/connect (`nmcli`).
 - **System Updater, Power Control & SD-Safe Logging:**
   - **Web GUI Release & Branch Updater:** Check GitHub Releases (or `main`) and install updates + restart `hydrasound.service` directly from the **System** tab without SSH, plus per-module upstream updates in the **Renderers** tab.
   - **SD-Safe File Logging:** Bounded 2,000-entry rolling log (`hydrasound.log`) using batched appends and periodic compaction, with View, Download, and Clear controls — **Off by default** to prevent SD card wear, toggleable live in the **System** tab.
@@ -202,25 +202,33 @@ Most services rely on open-source protocol implementations, so please note these
 
 ---
 
-## Quick Start (Raspberry Pi 4 / 5)
+## Quick Start (Raspberry Pi 4 / 5 & ARM64 SBCs)
 
-1. Flash **Raspberry Pi OS Lite (64-bit)** (Debian Bookworm or newer) and boot your Pi. *(Use the **Lite** image rather than Desktop so PipeWire/PulseAudio does not compete for exclusive bit-perfect ALSA access.)*
+1. Flash **Raspberry Pi OS Lite (64-bit)** (Debian Bookworm or newer) — or **Armbian Minimal (CLI) / Debian 13** on compatible ARM64 SBCs such as ODROID-C2 — and boot your board. *(Use a **Minimal / Lite** image rather than Desktop so PipeWire/PulseAudio does not compete for exclusive bit-perfect ALSA access.)*
 2. *(Optional)* Enable SSH if you are running headless (either in Raspberry Pi Imager or via `sudo raspi-config` → **Interface Options** → **SSH**).
-3. Update Raspberry Pi OS packages to the latest versions and install `git` (plus `linuxptp` and `ethtool` if using PTP-synchronized Double Bass Array / AES67):
+3. *(ODROID-C2 / Armbian)* If your network does not have working IPv6 routing, `curl` / GitHub downloads can stall on IPv6 before falling back. Disable IPv6 before installing (and persist it across reboots):
+   ```bash
+   sudo tee /etc/sysctl.d/99-disable-ipv6.conf >/dev/null <<'EOF'
+   net.ipv6.conf.all.disable_ipv6 = 1
+   net.ipv6.conf.default.disable_ipv6 = 1
+   EOF
+   sudo sysctl --system
+   ```
+4. Update OS packages to the latest versions and install `git` (plus `linuxptp` and `ethtool` if using PTP-synchronized Double Bass Array / AES67):
    ```bash
    sudo apt-get update
    sudo apt-get upgrade -y
    sudo apt-get install -y git
    sudo apt-get install -y linuxptp ethtool avahi-utils
    ```
-4. Clone the repository and run the installer:
+5. Clone the repository and run the installer:
    ```bash
    git clone https://github.com/danceden99-ops/hydra-sound.git
    cd hydra-sound
    sudo bash scripts/install.sh
    ```
    > **Prebuilt ARM64 Binaries:** `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
-5. Open the Web GUI from any device on your LAN:
+6. Open the Web GUI from any device on your LAN:
    ```text
    http://hydrasound.local:8000
    ```
@@ -232,16 +240,20 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## PTP-Synchronized Double Bass Array (DBA) Workflow
 
-1. **First, configure the Rear Slave Pi:**
+> **Hardware vs. Software PTP:** A **Raspberry Pi 5** supports hardware IEEE 1588v2 PTP (`/dev/ptp0`), while boards without a PTP Hardware Clock (such as **Raspberry Pi 4** or **ODROID-C2** on `end0`) automatically run `linuxptp` in software timestamping mode (with `step_threshold` enabled on the Slave to snap large initial clock offsets). Wired Gigabit Ethernet with Energy-Efficient Ethernet (EEE) disabled is required on both nodes.
+
+1. **First, configure the Rear Slave node:**
    - Open the Slave's Web GUI → **DBA Subwoofer** tab.
-   - Set **Node Role** to **Rear DBA Slave Node**, check **Enable IEEE 1588v2 PTP Synchronization** (and **PTP OS & RT Tuning**), and click **Save Role & PTP Settings**.
-   - The Slave confirms **PTP Slave Mode Active — Awaiting PTP sync and pairing from the Master node**. Pairing controls are disabled on the Slave so all pairing and DSP control happen from the Master.
-2. **Do all remaining configuration and control from the Master Pi:**
+   - Set **Node Role** to **Rear DBA Slave Node**, check **Enable IEEE 1588v2 PTP Synchronization** (and **PTP OS & RT Tuning**), and click **Save Role & PTP Settings** (Hydra auto-detects `eth0` / `end0`).
+   - *(Recommended for 1–2 GB RAM Slave SBCs like ODROID-C2 or 1 GB Pi 5)*: Enable **Minimal Slave Runtime Mode** (hides unused UI tabs and strips non-essential UI overhead) and the **OS Memory Optimizations** (disable Wi-Fi/Bluetooth radios, enable `zram` compressed swap, and set `gpu_mem=16` on Raspberry Pi).
+   - In `slave_dba` mode, Hydra automatically stops all non-AES67 renderers and runs only the AES67 receiver elevated to `SCHED_FIFO/60` real-time priority. Pairing controls are disabled on the Slave so all pairing and DSP control happen from the Master.
+2. **Do all remaining configuration and control from the Master node:**
    - Open the Master's Web GUI → **DBA Subwoofer** tab, set **Node Role** to **Front Master Node**, enable **IEEE 1588v2 PTP Synchronization**, and click **Save Role & PTP Settings**.
    - Click **Scan LAN (mDNS)** (or enter the Slave IP manually) and click **Link Rear DBA Node** / **Link by IP**.
-   - Click **Run PTP Confidence Test** to verify hardware/software PTP timestamping, EEE Off, link latency/jitter, and `SLAVE_LOCKED` (typically settles in 5–15 seconds).
-   - Once synced, the Slave Web GUI automatically simplifies: Master-managed tabs (**Audio & DSP**, **Room EQ**, **Volume Settings**, **Services & Updates**, **IR Remote**) are greyed out with a reminder popup, and on **Now Playing** only **AES67** remains active while other streaming service badges are greyed out.
-   - Enter your room dimensions (**in feet**), optionally upload Left/Right/Rear **REW `.txt` sweeps** in **Automated REW .txt Sweep Analyzer**, and click **Apply to Master & Slave**. Active DBA filter parameters (delay, trim, polarity, LPF, HPF, and PEQ bands) are shown in text under **Rear DBA DSP & Live Nulling Controls**, and you can inspect Master DSP filters/volume/resampling anytime in **Audio & DSP → Active CamillaDSP Filters & Pipeline**.
+   - Click **Run PTP Confidence Test** to verify hardware/software PTP timestamping, EEE Off, link latency/jitter, and `SLAVE_LOCKED` (typically settles in 5–15 seconds). Once paired, the Master polls the Slave every 10 seconds to monitor link health, PTP lock state, and offset.
+   - Once synced, the Slave Web GUI automatically simplifies: Master-managed tabs (**Audio & DSP**, **Room EQ**, **Volume Settings**, **Services & Updates**, **IR Remote**) are locked/hidden, and on **Now Playing** only **AES67** remains active while other streaming service badges are greyed out.
+   - Enter your room dimensions (**in feet**), optionally upload Left/Right/Rear **REW `.txt` sweeps** in **Automated REW .txt Sweep Analyzer** (loaded sweep filenames persist in **Currently Loaded Sweeps**), and click **Apply to Master & Slave**. Active DBA filter parameters (delay, trim, polarity, LPF, HPF, and PEQ bands) are shown in text under **Rear DBA DSP & Live Nulling Controls**, and you can inspect Master DSP filters/volume/resampling anytime in **Audio & DSP → Active CamillaDSP Filters & Pipeline**.
+   - **Reboot Persistence:** Both Master and Slave roles, pairing, and active DBA state persist across reboots—the Master automatically restarts `linuxptp` and Master DBA AES67 TX on boot, and the Slave automatically rejoins PTP sync and listens for the AES67 stream.
    - To return to normal non-DBA listening, click **Disable & Clear DBA Filters** on the Master.
 
 ---
