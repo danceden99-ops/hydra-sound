@@ -235,6 +235,9 @@ async def get_config(request: Request) -> dict:
         data["renderers"]["qobuz"]["password"] = "********"
     if data["network"]["wifi_password"]:
         data["network"]["wifi_password"] = "********"
+    from app.system.os_tuning import get_os_optimization_status
+
+    data["os_optimizations"] = get_os_optimization_status(cfg)
     return data
 
 
@@ -1751,6 +1754,12 @@ class DBAOSTuningRequest(BaseModel):
     disable_wifi_bt: bool = False
 
 
+class OSOptimizationsRequest(BaseModel):
+    disable_wifi_bt: bool = False
+    zram_enabled: bool = False
+    headless_gpu_mem: bool = False
+
+
 class DBAPairRequest(BaseModel):
     # Master -> initiate pairing with target_ip
     target_ip: str | None = None
@@ -1883,6 +1892,8 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
 
         if payload.node_role is not None:
             state.orchestrator.start_enabled_renderers(cfg)
+            if cfg.system.node_role == "slave_dba":
+                state.ir_manager.stop_listener()
 
         return {"ok": True, "node_role": cfg.system.node_role, "ptp": ptp_dict, "dba": cfg.dba.model_dump()}
     except HTTPException:
@@ -1908,6 +1919,68 @@ async def configure_dba_os_tuning(payload: DBAOSTuningRequest, request: Request)
     cfg.ptp.disable_wifi_bt_overlays = payload.disable_wifi_bt
     state.config_store.save(cfg)
     return {"ok": True, **result}
+
+
+@router.put("/system/os-optimizations")
+async def update_os_optimizations(payload: OSOptimizationsRequest, request: Request) -> dict:
+    from app.system.os_tuning import (
+        apply_headless_gpu_mem,
+        apply_wifi_bt_policy,
+        apply_zram_policy,
+        get_os_optimization_status,
+    )
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    wifi_res = await asyncio.to_thread(apply_wifi_bt_policy, payload.disable_wifi_bt)
+    zram_res = await asyncio.to_thread(apply_zram_policy, payload.zram_enabled)
+    gpu_res = await asyncio.to_thread(apply_headless_gpu_mem, payload.headless_gpu_mem)
+
+    if wifi_res.get("ok"):
+        cfg.system.disable_wifi_bt = payload.disable_wifi_bt
+    if zram_res.get("ok"):
+        cfg.system.zram_enabled = payload.zram_enabled
+    if gpu_res.get("ok"):
+        cfg.system.headless_gpu_mem = payload.headless_gpu_mem
+    state.config_store.save(cfg)
+
+    changes = (wifi_res.get("changes") or []) + (zram_res.get("changes") or []) + (gpu_res.get("changes") or [])
+    warnings = (wifi_res.get("warnings") or []) + (zram_res.get("warnings") or []) + (gpu_res.get("warnings") or [])
+    reboot_required = bool(gpu_res.get("reboot_required"))
+    logger.info("OS optimizations updated: %s (warnings=%s)", changes, warnings)
+    return {
+        "ok": wifi_res.get("ok", True) and zram_res.get("ok", True) and gpu_res.get("ok", True),
+        "os_optimizations": get_os_optimization_status(cfg),
+        "changes": changes,
+        "warnings": warnings,
+        "reboot_required": reboot_required,
+    }
+
+
+@router.post("/dba/switch-full-mode")
+async def switch_slave_to_full_mode(request: Request) -> dict:
+    """Exit Minimal Slave Runtime Mode, switch to standalone, and restart the service."""
+    import subprocess
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cfg.system.node_role = "standalone"
+    cfg.ptp.enabled = False
+    cfg.dba.enabled = False
+    state.config_store.save(cfg)
+    await asyncio.to_thread(state.ptp_manager.stop)
+    state.dba_discovery.stop_advertising()
+    logger.info("Switching from Slave mode to Full Mode (standalone) and restarting hydrasound service.")
+
+    async def _delayed_restart() -> None:
+        await asyncio.sleep(0.6)
+        try:
+            subprocess.Popen(["systemctl", "restart", "hydrasound"])
+        except Exception:
+            os._exit(0)
+
+    asyncio.create_task(_delayed_restart())
+    return {"ok": True, "node_role": "standalone", "restarting": True}
 
 
 @router.post("/dba/ptp/probe")

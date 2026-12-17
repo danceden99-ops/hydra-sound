@@ -299,6 +299,9 @@ class SystemConfig(BaseModel):
     volatile_journal: bool = True
     node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
     node_uuid: str = ""
+    disable_wifi_bt: bool = False
+    zram_enabled: bool = False
+    headless_gpu_mem: bool = False
 
 
 class PTPConfig(BaseModel):

@@ -248,3 +248,177 @@ def apply_ptp_os_tuning(
         "changes": changes,
         "warnings": warnings,
     }
+
+
+ZRAM_SERVICE_PATH = Path("/etc/systemd/system/hydrasound-zram.service")
+GPU_MEM_BEGIN = "# BEGIN hydrasound-gpu-mem"
+GPU_MEM_END = "# END hydrasound-gpu-mem"
+
+
+def _boot_config_path() -> Path | None:
+    for candidate in (Path("/boot/firmware/config.txt"), Path("/boot/config.txt")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _is_systemd() -> bool:
+    return Path("/run/systemd/system").is_dir()
+
+
+def apply_wifi_bt_policy(disable: bool) -> dict:
+    """Disable or restore Wi-Fi & Bluetooth systemd services and rfkill state."""
+    changes: list[str] = []
+    warnings: list[str] = []
+    if not _is_systemd():
+        return {
+            "ok": True,
+            "applied": False,
+            "simulated": True,
+            "reboot_required": False,
+            "changes": ["Non-systemd host: Wi-Fi/BT service toggle skipped."],
+            "warnings": warnings,
+        }
+    try:
+        if disable:
+            if wlan_holds_default_route():
+                msg = "Skipped Wi-Fi/BT disablement because wlan0 holds the active default route."
+                warnings.append(msg)
+                return {
+                    "ok": False,
+                    "applied": False,
+                    "simulated": False,
+                    "reboot_required": False,
+                    "changes": changes,
+                    "warnings": warnings,
+                }
+            for unit in ("bluetooth.service", "wpa_supplicant.service"):
+                subprocess.run(["systemctl", "disable", "--now", unit], capture_output=True, timeout=10, check=False)
+            subprocess.run(["rfkill", "block", "wifi", "bluetooth"], capture_output=True, timeout=5, check=False)
+            changes.append("Disabled bluetooth & wpa_supplicant services and blocked wireless radios.")
+        else:
+            subprocess.run(["rfkill", "unblock", "wifi", "bluetooth"], capture_output=True, timeout=5, check=False)
+            for unit in ("wpa_supplicant.service", "bluetooth.service"):
+                subprocess.run(["systemctl", "enable", "--now", unit], capture_output=True, timeout=10, check=False)
+            changes.append("Unblocked wireless radios and re-enabled wpa_supplicant & bluetooth services.")
+    except Exception as exc:
+        warnings.append(str(exc))
+        return {"ok": False, "applied": False, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+    return {"ok": True, "applied": True, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+
+
+def apply_zram_policy(enabled: bool) -> dict:
+    """Enable or disable compressed zram swap (/dev/zram0, 50% of RAM)."""
+    changes: list[str] = []
+    warnings: list[str] = []
+    if not _is_systemd():
+        return {
+            "ok": True,
+            "applied": False,
+            "simulated": True,
+            "reboot_required": False,
+            "changes": ["Non-systemd host: zram swap toggle skipped."],
+            "warnings": warnings,
+        }
+    try:
+        if enabled:
+            if Path("/sys/block/zram0").exists() and not ZRAM_SERVICE_PATH.exists():
+                changes.append("zram0 is already managed by the OS (e.g. Armbian zram-config).")
+                return {"ok": True, "applied": True, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+            script = (
+                "modprobe zram && "
+                "SIZE=$(awk '/MemTotal/{printf \"%d\", $2*512}' /proc/meminfo) && "
+                "echo $SIZE > /sys/block/zram0/disksize && "
+                "mkswap /dev/zram0 && swapon -p 100 /dev/zram0"
+            )
+            stop_script = "swapoff /dev/zram0 || true; echo 1 > /sys/block/zram0/reset || true"
+            unit_txt = (
+                "[Unit]\n"
+                "Description=Hydra Sound zram Compressed Swap\n"
+                "After=local-fs.target\n\n"
+                "[Service]\n"
+                "Type=oneshot\n"
+                "RemainAfterExit=yes\n"
+                f"ExecStart=/bin/sh -c '{script}'\n"
+                f"ExecStop=/bin/sh -c '{stop_script}'\n\n"
+                "[Install]\n"
+                "WantedBy=multi-user.target\n"
+            )
+            ZRAM_SERVICE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(ZRAM_SERVICE_PATH, unit_txt)
+            subprocess.run(["systemctl", "daemon-reload"], capture_output=True, timeout=10, check=False)
+            subprocess.run(["systemctl", "enable", "--now", "hydrasound-zram.service"], capture_output=True, timeout=15, check=False)
+            changes.append("Enabled hydrasound-zram.service (50% RAM compressed swap).")
+        else:
+            if ZRAM_SERVICE_PATH.exists():
+                subprocess.run(["systemctl", "disable", "--now", "hydrasound-zram.service"], capture_output=True, timeout=15, check=False)
+                ZRAM_SERVICE_PATH.unlink(missing_ok=True)
+                subprocess.run(["systemctl", "daemon-reload"], capture_output=True, timeout=10, check=False)
+                changes.append("Disabled hydrasound-zram.service and turned off /dev/zram0 swap.")
+            else:
+                changes.append("hydrasound-zram.service was not active.")
+    except Exception as exc:
+        warnings.append(str(exc))
+        return {"ok": False, "applied": False, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+    return {"ok": True, "applied": True, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+
+
+def apply_headless_gpu_mem(enabled: bool) -> dict:
+    """Set or remove gpu_mem=16 in Raspberry Pi config.txt for headless RAM savings."""
+    changes: list[str] = []
+    warnings: list[str] = []
+    cfg_path = _boot_config_path()
+    if cfg_path is None:
+        return {
+            "ok": True,
+            "applied": False,
+            "simulated": not _is_systemd(),
+            "reboot_required": False,
+            "changes": ["No /boot/firmware/config.txt found (Pi-only setting; not needed on Armbian/Pi 5)."],
+            "warnings": warnings,
+        }
+    try:
+        raw = cfg_path.read_text(encoding="utf-8", errors="replace")
+        lines = raw.splitlines()
+        cleaned: list[str] = []
+        in_block = False
+        for line in lines:
+            if line.strip() == GPU_MEM_BEGIN:
+                in_block = True
+                continue
+            if line.strip() == GPU_MEM_END:
+                in_block = False
+                continue
+            if not in_block:
+                cleaned.append(line)
+        if enabled:
+            cleaned.extend([GPU_MEM_BEGIN, "gpu_mem=16", GPU_MEM_END])
+        new_raw = "\n".join(cleaned).rstrip() + "\n"
+        changed = new_raw != raw
+        if changed:
+            _atomic_write(cfg_path, new_raw)
+            changes.append(f"{'Added' if enabled else 'Removed'} gpu_mem=16 in {cfg_path} (reboot required).")
+        else:
+            changes.append(f"gpu_mem=16 already {'enabled' if enabled else 'disabled'} in {cfg_path}.")
+        return {
+            "ok": True,
+            "applied": True,
+            "simulated": False,
+            "reboot_required": changed,
+            "changes": changes,
+            "warnings": warnings,
+        }
+    except Exception as exc:
+        warnings.append(str(exc))
+        return {"ok": False, "applied": False, "simulated": False, "reboot_required": False, "changes": changes, "warnings": warnings}
+
+
+def get_os_optimization_status(cfg) -> dict:
+    """Return current OS optimization config and host capability flags."""
+    return {
+        "disable_wifi_bt": bool(getattr(cfg.system, "disable_wifi_bt", False)),
+        "zram_enabled": bool(getattr(cfg.system, "zram_enabled", False)),
+        "headless_gpu_mem": bool(getattr(cfg.system, "headless_gpu_mem", False)),
+        "zram_active": Path("/sys/block/zram0").exists(),
+        "has_pi_boot_config": _boot_config_path() is not None,
+    }

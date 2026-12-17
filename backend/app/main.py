@@ -180,9 +180,14 @@ async def lifespan(app: FastAPI):
             await volume_controller.toggle_mute(cur_cfg.audio, cur_cfg.volume)
         config_store.save(cur_cfg)
 
-    ir_manager.start_listener(
-        asyncio.get_running_loop(), config_store.get, _handle_ir_action
-    )
+    if cfg.system.node_role == "slave_dba":
+        logger.info(
+            "Minimal Slave Runtime Mode active: non-AES67 renderers and IR listener skipped."
+        )
+    else:
+        ir_manager.start_listener(
+            asyncio.get_running_loop(), config_store.get, _handle_ir_action
+        )
 
     async def _handle_usb_disconnect(cur_cfg) -> None:
         orchestrator.stop_all()

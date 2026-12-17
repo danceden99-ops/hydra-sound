@@ -243,6 +243,9 @@ textarea.sdp-box {
   background: transparent;
   color: var(--muted);
 }
+.tab.tab-slave-hidden {
+  display: none;
+}
 .badge-slave-muted {
   opacity: 0.45;
   color: var(--muted);

@@ -870,6 +870,28 @@
           <div id="sys-speed-result" hidden></div>
         </div>
         <div class="service-item">
+          <strong>OS &amp; Memory Optimizations (Low-RAM / Wired Slave)</strong>
+          <p class="hint">Reversible OS tweaks to reduce RAM footprint and prevent out-of-memory stalls on 1–2 GB boards.</p>
+          <div class="row-actions" style="margin-top: 8px; flex-direction: column; align-items: flex-start; gap: 6px;">
+            <label class="toggle">
+              <input type="checkbox" id="sys-opt-wifi-bt" />
+              <span>Disable Wi-Fi &amp; Bluetooth Services (Wired-Only — saves ~20 MB)</span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" id="sys-opt-zram" />
+              <span>Enable zram Compressed Swap (50% RAM — recommended for 1 GB Pi 5)</span>
+            </label>
+            <label class="toggle">
+              <input type="checkbox" id="sys-opt-gpu-mem" />
+              <span>Headless Minimal GPU Memory (<code>gpu_mem=16</code> in Pi config.txt, reboot required)</span>
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-primary" id="btn-sys-apply-os-opt">Apply OS Optimizations</button>
+          </div>
+          <div id="sys-os-opt-status" class="hint" style="margin-top: 6px;"></div>
+        </div>
+        <div class="service-item">
           <strong>Power Control</strong>
           <p class="hint">Safely reboot or shut down the Raspberry Pi.</p>
           <div class="row-actions" style="margin-top: 10px;">
@@ -931,6 +953,7 @@
           <button class="btn btn-primary" id="btn-dba-save-role">Save Role &amp; PTP Settings</button>
           <button class="btn btn-outline" id="btn-dba-probe-ptp">Probe Hardware PTP (ethtool -T)</button>
           <button class="btn btn-outline" id="btn-dba-apply-os-tuning">Apply OS Tuning</button>
+          <button class="btn btn-danger" id="btn-dba-exit-slave" hidden>Switch to Full Mode &amp; Restart</button>
           <span id="dba-role-save-status" class="hint" style="margin-left: 8px;"></span>
         </div>
         <div id="dba-ptp-telemetry" class="hint" style="margin-top: 10px;">

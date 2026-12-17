@@ -83,21 +83,25 @@ let dbaSlaveMasterIp = "";
 function syncSlaveModeTabs(data) {
   const ptpSt = (data && data.ptp && data.ptp.status) || {};
   const dba = (data && data.dba) || {};
+  const isSlaveRole = Boolean(data) && data.node_role === "slave_dba";
   const isSlaveSynced =
-    Boolean(data) &&
-    data.node_role === "slave_dba" &&
+    isSlaveRole &&
     (ptpSt.lock_state === "SLAVE_LOCKED" || Boolean(dba.paired_master_ip));
-  dbaSlaveLockedMode = isSlaveSynced;
+  dbaSlaveLockedMode = isSlaveRole || isSlaveSynced;
   dbaSlaveMasterIp = dba.paired_master_ip || "";
 
   document.querySelectorAll(".tab").forEach((btn) => {
-    const locked = isSlaveSynced && SLAVE_LOCKED_TABS.has(btn.dataset.tab);
-    btn.classList.toggle("tab-slave-disabled", locked);
-    btn.setAttribute("aria-disabled", locked ? "true" : "false");
-    btn.title = locked ? "Disabled in synced DBA Slave mode — adjust on the Master node" : "";
+    const isMasterTab = SLAVE_LOCKED_TABS.has(btn.dataset.tab);
+    btn.classList.toggle("tab-slave-hidden", isSlaveRole && isMasterTab);
+    btn.classList.toggle("tab-slave-disabled", false);
+    btn.setAttribute("aria-disabled", isSlaveRole && isMasterTab ? "true" : "false");
   });
 
-  if (isSlaveSynced) {
+  if ($("btn-dba-exit-slave")) {
+    $("btn-dba-exit-slave").hidden = !isSlaveRole;
+  }
+
+  if (isSlaveRole) {
     const activeTab = document.querySelector(".tab.active");
     if (activeTab && SLAVE_LOCKED_TABS.has(activeTab.dataset.tab)) {
       document.querySelectorAll(".tab, .tab-panel").forEach((el) => el.classList.remove("active"));
@@ -388,25 +392,20 @@ function updateLiveUI(data) {
     strip.innerHTML = "";
     Object.entries(data.renderers).forEach(([id, r]) => {
       if (!r.enabled) return;
+      if (isSlaveRole && id !== "aes67") return;
       const b = document.createElement("span");
-      if (isSlaveRole && id !== "aes67") {
-        b.className = "badge badge-slave-muted";
-        b.title = "Inactive in DBA Slave mode (AES67 only)";
-        b.textContent = `${r.display_name}: Inactive (Slave)`;
-      } else {
-        const cls =
-          r.status === "connected" ? "badge badge-success" :
-          r.status === "error" ? "badge badge-danger" :
-          r.status === "advertising" ? "badge badge-accent" : "badge";
-        b.className = cls;
-        b.title = r.detail || "";
-        const label =
-          r.status === "connected" ? "Connected" :
-          r.status === "advertising" ? "Ready" :
-          r.status === "error" ? "Error" :
-          r.status === "not_installed" ? "Not Installed" : "Stopped";
-        b.textContent = `${r.display_name}: ${label}`;
-      }
+      const cls =
+        r.status === "connected" ? "badge badge-success" :
+        r.status === "error" ? "badge badge-danger" :
+        r.status === "advertising" ? "badge badge-accent" : "badge";
+      b.className = cls;
+      b.title = r.detail || "";
+      const label =
+        r.status === "connected" ? "Connected" :
+        r.status === "advertising" ? "Ready" :
+        r.status === "error" ? "Error" :
+        r.status === "not_installed" ? "Not Installed" : "Stopped";
+      b.textContent = `${r.display_name}: ${label}`;
       strip.appendChild(b);
     });
   }
@@ -614,6 +613,13 @@ async function loadInitialConfig() {
   updateStaticIpFieldsState();
 
   $("sys-github-repo").value = cfg.system?.github_repo || verInfo.github_repo || "";
+  const osOpt = cfg.os_optimizations || {};
+  if ($("sys-opt-wifi-bt")) $("sys-opt-wifi-bt").checked = Boolean(osOpt.disable_wifi_bt);
+  if ($("sys-opt-zram")) $("sys-opt-zram").checked = Boolean(osOpt.zram_enabled || osOpt.zram_active);
+  if ($("sys-opt-gpu-mem")) {
+    $("sys-opt-gpu-mem").checked = Boolean(osOpt.headless_gpu_mem);
+    $("sys-opt-gpu-mem").disabled = osOpt.has_pi_boot_config === false;
+  }
   const loggingEnabled = Boolean(cfg.system?.logging_enabled);
   $("sys-logging-enabled").checked = loggingEnabled;
   $("sys-logs-meta").textContent = loggingEnabled
@@ -2888,6 +2894,45 @@ $("btn-dba-apply-os-tuning")?.addEventListener("click", async () => {
     interface: $("dba-ptp-iface").value || "eth0",
   });
   showToast(res.simulated ? "OS tuning simulated (non-systemd host)" : "PTP OS tuning applied");
+});
+
+$("btn-dba-exit-slave")?.addEventListener("click", async () => {
+  if (!window.confirm("Switch this node back to Full Standalone Mode and restart Hydra Sound (~3s)?")) return;
+  const btn = $("btn-dba-exit-slave");
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/dba/switch-full-mode", "POST");
+    showToast("Switching to Full Mode — restarting service (~3s)…");
+    setTimeout(() => location.reload(), 3500);
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    showToast(`Switch failed: ${err?.message || err}`);
+  }
+});
+
+$("btn-sys-apply-os-opt")?.addEventListener("click", async () => {
+  const btn = $("btn-sys-apply-os-opt");
+  const statusEl = $("sys-os-opt-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Applying OS optimizations…";
+  try {
+    const res = await api("/api/system/os-optimizations", "PUT", {
+      disable_wifi_bt: Boolean($("sys-opt-wifi-bt")?.checked),
+      zram_enabled: Boolean($("sys-opt-zram")?.checked),
+      headless_gpu_mem: Boolean($("sys-opt-gpu-mem")?.checked),
+    });
+    const parts = [...(res.changes || []), ...(res.warnings || [])];
+    if (res.reboot_required) parts.push("Reboot required for GPU memory change.");
+    const msg = parts.join(" | ") || "OS optimizations updated.";
+    if (statusEl) statusEl.textContent = msg;
+    showToast(res.ok ? "OS optimizations applied" : "Completed with warnings");
+  } catch (err) {
+    const errMsg = `Failed: ${err?.message || err}`;
+    if (statusEl) statusEl.textContent = errMsg;
+    showToast(errMsg);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 
 $("btn-dba-scan")?.addEventListener("click", async () => {
