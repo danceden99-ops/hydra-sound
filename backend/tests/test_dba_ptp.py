@@ -165,7 +165,7 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
 
         dba_cfg = DBAConfig(rear_delay_ms=delay, absorption_trim_db=-3.0, polarity_inverted=True)
         cdsp = build_rear_dba_camilladsp_config(dba_cfg, AudioOutputConfig(), VolumeConfig(mode="software"))
-        self.assertTrue(cdsp["devices"]["enable_rate_adjust"])
+        self.assertFalse(cdsp["devices"]["enable_rate_adjust"])
         self.assertTrue(cdsp["filters"]["dba_delay"]["parameters"]["subsample"])
         self.assertTrue(cdsp["filters"]["dba_trim_polarity"]["parameters"]["inverted"])
 

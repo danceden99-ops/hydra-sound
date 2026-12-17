@@ -226,8 +226,9 @@ def build_rear_dba_camilladsp_config(
         filters["output_dither"] = {
             "type": "Dither",
             "parameters": {
-                "type": "Triangular",
+                "type": "Flat",
                 "bits": dither_bits,
+                "amplitude": 2.0,
             },
         }
         filter_names_common.append("output_dither")
@@ -241,9 +242,7 @@ def build_rear_dba_camilladsp_config(
         "devices": {
             "samplerate": sample_rate,
             "chunksize": 1024,
-            "enable_rate_adjust": True,
-            "target_level": 1024,
-            "adjust_period": 3,
+            "enable_rate_adjust": False,
             "capture": {
                 "type": "Alsa",
                 "channels": 2,
