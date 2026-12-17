@@ -117,6 +117,13 @@ async def lifespan(app: FastAPI):
     app.state.slave_health = slave_health
     app.state.aes67_tx = aes67_tx
     app.state.dba_last_analysis = None
+    app.state.last_audio_health = None
+
+    from app.network.home_assistant import HomeAssistantPusher
+
+    ha_pusher = HomeAssistantPusher(app.state)
+    app.state.ha_pusher = ha_pusher
+    ha_pusher.start()
 
     # Probe hardware PTP capabilities & start PTP/mDNS discovery if configured
     caps = await asyncio.to_thread(ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
@@ -346,6 +353,7 @@ async def lifespan(app: FastAPI):
             try:
                 cur_cfg = config_store.get()
                 health = await get_audio_health(app.state, cur_cfg)
+                app.state.last_audio_health = health
                 context = {
                     "stream": asdict(orchestrator.stream),
                     "pipeline": {
@@ -381,6 +389,7 @@ async def lifespan(app: FastAPI):
 
     idle_watchdog_task.cancel()
     health_task.cancel()
+    await ha_pusher.stop()
     hotplug_monitor.stop()
     ir_manager.stop_listener()
     aes67_tx.stop()

@@ -2574,3 +2574,80 @@ async def run_dba_confidence_test(payload: DBAConfidenceTestRequest, request: Re
         "target_port": payload.target_port,
         **report,
     }
+
+
+class HomeAssistantUpdateRequest(BaseModel):
+    enabled: bool = False
+    url: str = ""
+    token: str = ""
+    entity_prefix: str = "hydrasound"
+    push_interval_s: int = Field(default=10, ge=2, le=300)
+    verify_ssl: bool = True
+
+
+@router.get("/system/home-assistant")
+async def get_home_assistant_config(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    pusher = getattr(state, "ha_pusher", None)
+    return {
+        "enabled": ha.enabled,
+        "url": ha.url,
+        "token_set": bool(ha.token),
+        "entity_prefix": ha.entity_prefix,
+        "push_interval_s": ha.push_interval_s,
+        "verify_ssl": ha.verify_ssl,
+        "status": pusher.get_status() if pusher else {},
+    }
+
+
+@router.put("/system/home-assistant")
+async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    ha.enabled = payload.enabled
+    ha.url = payload.url.strip().rstrip("/")
+    if payload.token.strip():
+        ha.token = payload.token.strip()
+    ha.entity_prefix = payload.entity_prefix.strip() or "hydrasound"
+    ha.push_interval_s = payload.push_interval_s
+    ha.verify_ssl = payload.verify_ssl
+    state.config_store.save(cfg)
+
+    pusher = getattr(state, "ha_pusher", None)
+    if pusher:
+        pusher.trigger_now()
+    logger.info(
+        "Home Assistant config updated (enabled=%s, url=%s, prefix=%s).",
+        ha.enabled,
+        ha.url or "unset",
+        ha.entity_prefix,
+    )
+    return {
+        "ok": True,
+        "enabled": ha.enabled,
+        "url": ha.url,
+        "token_set": bool(ha.token),
+        "entity_prefix": ha.entity_prefix,
+        "push_interval_s": ha.push_interval_s,
+        "verify_ssl": ha.verify_ssl,
+    }
+
+
+@router.post("/system/home-assistant/test")
+async def test_home_assistant_push(request: Request) -> dict:
+    from app.network.home_assistant import test_home_assistant_connection
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    conn = await test_home_assistant_connection(ha.url, ha.token, ha.verify_ssl)
+    if not conn.get("ok"):
+        return conn
+    pusher = getattr(state, "ha_pusher", None)
+    if pusher and ha.enabled:
+        push_res = await pusher.push_once(force=True)
+        return {**conn, "push": push_res}
+    return conn

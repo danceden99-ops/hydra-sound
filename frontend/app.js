@@ -3262,3 +3262,66 @@ async function inspectCamillaDSP() {
 
 $("btn-inspect-cdsp")?.addEventListener("click", inspectCamillaDSP);
 document.querySelector('.tab[data-tab="audio"]')?.addEventListener("click", inspectCamillaDSP);
+
+async function loadHomeAssistantConfig() {
+  if (!$("sys-ha-enabled")) return;
+  try {
+    const res = await api("/api/system/home-assistant");
+    $("sys-ha-enabled").checked = Boolean(res.enabled);
+    if ($("sys-ha-url")) $("sys-ha-url").value = res.url || "";
+    if ($("sys-ha-token")) {
+      $("sys-ha-token").value = "";
+      $("sys-ha-token").placeholder = res.token_set ? "Token saved (leave blank to keep)" : "Paste HA Long-Lived Access Token";
+    }
+    if ($("sys-ha-prefix")) $("sys-ha-prefix").value = res.entity_prefix || "hydrasound";
+    if ($("sys-ha-interval")) $("sys-ha-interval").value = res.push_interval_s || 10;
+    if ($("sys-ha-verify-ssl")) $("sys-ha-verify-ssl").checked = res.verify_ssl !== false;
+    const st = res.status || {};
+    const statusEl = $("sys-ha-status");
+    if (statusEl) {
+      if (!res.enabled) {
+        statusEl.textContent = "Disabled.";
+      } else if (st.last_error) {
+        statusEl.textContent = `Error: ${st.last_error}`;
+      } else if (st.last_push_ts) {
+        const dt = new Date(st.last_push_ts * 1000).toLocaleTimeString();
+        statusEl.textContent = `Connected — last push at ${dt} (${st.pushed_count || 0} updates sent).`;
+      } else {
+        statusEl.textContent = "Enabled — awaiting first push…";
+      }
+    }
+  } catch {}
+}
+
+$("btn-sys-ha-save")?.addEventListener("click", async () => {
+  const payload = {
+    enabled: Boolean($("sys-ha-enabled")?.checked),
+    url: ($("sys-ha-url")?.value || "").trim(),
+    token: ($("sys-ha-token")?.value || "").trim(),
+    entity_prefix: ($("sys-ha-prefix")?.value || "hydrasound").trim() || "hydrasound",
+    push_interval_s: parseInt($("sys-ha-interval")?.value || "10", 10) || 10,
+    verify_ssl: Boolean($("sys-ha-verify-ssl")?.checked),
+  };
+  const res = await api("/api/system/home-assistant", "PUT", payload);
+  if (res && res.ok) {
+    showToast("Home Assistant settings saved");
+    await loadHomeAssistantConfig();
+  }
+});
+
+$("btn-sys-ha-test")?.addEventListener("click", async () => {
+  const statusEl = $("sys-ha-status");
+  if (statusEl) statusEl.textContent = "Testing Home Assistant connection…";
+  const res = await api("/api/system/home-assistant/test", "POST");
+  if (res && res.ok) {
+    const pushed = res.push && res.push.ok ? ` (pushed ${res.push.pushed} entities)` : "";
+    if (statusEl) statusEl.textContent = `OK: ${res.message || "API running"}${pushed}`;
+    showToast("Home Assistant connection OK");
+  } else {
+    if (statusEl) statusEl.textContent = `Failed: ${res?.error || res?.detail || "Connection error"}`;
+    showToast("Home Assistant test failed");
+  }
+});
+
+document.querySelector('.tab[data-tab="system"]')?.addEventListener("click", loadHomeAssistantConfig);
+loadHomeAssistantConfig();

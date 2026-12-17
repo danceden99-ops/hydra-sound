@@ -423,6 +423,17 @@ class RoomEQConfig(BaseModel):
         return has_bands or has_delay or has_fir
 
 
+class HomeAssistantConfig(BaseModel):
+    """Home Assistant REST API push integration."""
+
+    enabled: bool = False
+    url: str = ""
+    token: str = ""
+    entity_prefix: str = "hydrasound"
+    push_interval_s: int = Field(default=10, ge=2, le=300)
+    verify_ssl: bool = True
+
+
 class HydraConfig(BaseModel):
     audio: AudioOutputConfig = Field(default_factory=AudioOutputConfig)
     volume: VolumeConfig = Field(default_factory=VolumeConfig)
@@ -433,6 +444,7 @@ class HydraConfig(BaseModel):
     system: SystemConfig = Field(default_factory=SystemConfig)
     ptp: PTPConfig = Field(default_factory=PTPConfig)
     dba: DBAConfig = Field(default_factory=DBAConfig)
+    home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
 
 
 class ConfigStore:

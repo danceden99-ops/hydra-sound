@@ -892,6 +892,41 @@
           <div id="sys-os-opt-status" class="hint" style="margin-top: 6px;"></div>
         </div>
         <div class="service-item">
+          <strong>Home Assistant Integration (REST API Push)</strong>
+          <p class="hint">Push Now Playing, Volume, Audio Health, and DBA/PTP status to Home Assistant using a Long-Lived Access Token (no MQTT required).</p>
+          <label class="toggle" style="margin: 8px 0;">
+            <input type="checkbox" id="sys-ha-enabled" />
+            <span>Enable Home Assistant REST Push</span>
+          </label>
+          <div class="form-grid compact" style="margin-top: 8px;">
+            <label>
+              Home Assistant URL
+              <input type="text" id="sys-ha-url" placeholder="http://homeassistant.local:8123" />
+            </label>
+            <label>
+              Long-Lived Access Token
+              <input type="password" id="sys-ha-token" placeholder="Paste HA Long-Lived Access Token" />
+            </label>
+            <label>
+              Entity Prefix
+              <input type="text" id="sys-ha-prefix" placeholder="hydrasound" />
+            </label>
+            <label>
+              Push Interval (seconds)
+              <input type="number" id="sys-ha-interval" min="2" max="300" value="10" />
+            </label>
+          </div>
+          <label class="toggle" style="margin-top: 8px;">
+            <input type="checkbox" id="sys-ha-verify-ssl" checked />
+            <span>Verify HTTPS SSL Certificate</span>
+          </label>
+          <div class="row-actions" style="margin-top: 10px;">
+            <button class="btn btn-primary" id="btn-sys-ha-save">Save Home Assistant</button>
+            <button class="btn btn-outline" id="btn-sys-ha-test">Test &amp; Push Now</button>
+          </div>
+          <div id="sys-ha-status" class="hint" style="margin-top: 6px;">Disabled.</div>
+        </div>
+        <div class="service-item">
           <strong>Power Control</strong>
           <p class="hint">Safely reboot or shut down the Raspberry Pi.</p>
           <div class="row-actions" style="margin-top: 10px;">
@@ -1086,6 +1121,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=11"></script>
+  <script src="/app.js?v=12"></script>
 </body>
 </html>
