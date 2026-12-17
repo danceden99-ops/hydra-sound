@@ -1826,6 +1826,7 @@ async def get_dba_status(request: Request) -> dict:
         "slave_health": state.slave_health.get_status(),
         "discovered_nodes": state.dba_discovery.get_discovered_nodes(),
         "acoustics": acoustics,
+        "has_valid_filters": _has_valid_dba_filters(cfg.dba),
     }
 
 
@@ -2046,10 +2047,22 @@ async def pair_dba_node(payload: DBAPairRequest, request: Request) -> dict:
             cfg.dba.paired_slave_hostname,
             cfg.dba.paired_slave_uuid,
         )
+        auto_applied = False
+        apply_res = None
         if cfg.system.node_role == "master":
             state.slave_health.start()
             await asyncio.to_thread(state.slave_health.poll_once)
-        return {"ok": True, "role": "master", "paired_slave": slave_resp}
+            if _has_valid_dba_filters(cfg.dba):
+                apply_res = await _apply_dba_master_and_slave(state, cfg)
+                auto_applied = True
+        return {
+            "ok": True,
+            "role": "master",
+            "paired_slave": slave_resp,
+            "auto_applied": auto_applied,
+            "needs_filter_setup": not auto_applied,
+            "apply": apply_res,
+        }
 
     # Slave receiving pairing from Master
     if cfg.system.node_role == "master":
@@ -2179,12 +2192,19 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     return {"ok": True, "dba": cfg.dba.model_dump(), "camilladsp_yaml": yaml_text}
 
 
-@router.post("/dba/apply")
-async def apply_dba_master_and_slave(request: Request) -> dict:
+def _has_valid_dba_filters(dba: DBAConfig) -> bool:
+    """Return True when DBA has saved REW sweeps, PEQ bands, or was already enabled."""
+    return bool(
+        dba.enabled
+        or dba.peq_bands
+        or (dba.rew_left_filename and dba.rew_right_filename)
+    )
+
+
+async def _apply_dba_master_and_slave(state, cfg: HydraConfig) -> dict:
+    """Enable DBA, start Master AES67 TX, and push the DBA profile to the paired Slave."""
     from app.network.dba_discovery import push_slave_command
 
-    state = request.app.state
-    cfg: HydraConfig = state.config_store.get()
     cfg.dba.enabled = True
     state.config_store.save(cfg)
 
@@ -2228,6 +2248,13 @@ async def apply_dba_master_and_slave(request: Request) -> dict:
         slave_result.get("ok") if isinstance(slave_result, dict) else None,
     )
     return {"ok": True, "aes67_tx_started": tx_started, "slave": slave_result}
+
+
+@router.post("/dba/apply")
+async def apply_dba_master_and_slave(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    return await _apply_dba_master_and_slave(state, cfg)
 
 
 @router.post("/dba/clear")

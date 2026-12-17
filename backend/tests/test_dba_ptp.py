@@ -227,6 +227,67 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
         self.assertTrue(full_res["ok"])
         mgr.probe_hardware_timestamping.assert_called_once()
 
+    def test_has_valid_dba_filters_and_auto_apply_on_pair(self) -> None:
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from app.api.routes import DBAPairRequest, _has_valid_dba_filters, pair_dba_node
+        from app.config import DBAConfig, HydraConfig
+
+        self.assertFalse(_has_valid_dba_filters(DBAConfig()))
+        self.assertTrue(_has_valid_dba_filters(DBAConfig(rew_left_filename="L.txt", rew_right_filename="R.txt")))
+        self.assertTrue(_has_valid_dba_filters(DBAConfig(enabled=True)))
+
+        def _make_req(cfg: HydraConfig):
+            aes67_tx = MagicMock()
+            aes67_tx.start = MagicMock(return_value=True)
+            ptp_mgr = MagicMock()
+            ptp_mgr.get_status_dict = MagicMock(return_value={"status": {"gm_id": "gm-1"}})
+            net_mgr = MagicMock()
+            net_mgr.get_status = MagicMock(return_value={"ip_address": "192.168.1.10"})
+            return SimpleNamespace(
+                app=SimpleNamespace(
+                    state=SimpleNamespace(
+                        config_store=SimpleNamespace(get=lambda: cfg, save=MagicMock()),
+                        ptp_manager=ptp_mgr,
+                        network_manager=net_mgr,
+                        slave_health=MagicMock(),
+                        aes67_tx=aes67_tx,
+                    )
+                )
+            )
+
+        # Case 1: no valid sweeps/filters -> needs_filter_setup=True, no auto-apply
+        cfg_empty = HydraConfig()
+        cfg_empty.system.node_role = "master"
+        req_empty = _make_req(cfg_empty)
+        with (
+            patch("app.network.dba_discovery.pair_with_slave_node", AsyncMock(return_value={"slave_uuid": "s1", "hostname": "slave.local"})),
+            patch("app.network.dba_discovery.push_slave_command", AsyncMock(return_value={"ok": True})) as push_mock,
+        ):
+            res_empty = asyncio.run(pair_dba_node(DBAPairRequest(target_ip="192.168.1.50", target_port=8000), req_empty))
+        self.assertFalse(res_empty["auto_applied"])
+        self.assertTrue(res_empty["needs_filter_setup"])
+        req_empty.app.state.aes67_tx.start.assert_not_called()
+        push_mock.assert_not_called()
+
+        # Case 2: valid REW sweeps present -> auto_applied=True
+        cfg_ready = HydraConfig()
+        cfg_ready.system.node_role = "master"
+        cfg_ready.dba.rew_left_filename = "L.txt"
+        cfg_ready.dba.rew_right_filename = "R.txt"
+        req_ready = _make_req(cfg_ready)
+        with (
+            patch("app.network.dba_discovery.pair_with_slave_node", AsyncMock(return_value={"slave_uuid": "s1", "hostname": "slave.local"})),
+            patch("app.network.dba_discovery.push_slave_command", AsyncMock(return_value={"ok": True})) as push_mock,
+        ):
+            res_ready = asyncio.run(pair_dba_node(DBAPairRequest(target_ip="192.168.1.50", target_port=8000), req_ready))
+        self.assertTrue(res_ready["auto_applied"])
+        self.assertFalse(res_ready["needs_filter_setup"])
+        req_ready.app.state.aes67_tx.start.assert_called_once()
+        push_mock.assert_awaited_once()
+
 
 if __name__ == "__main__":
     unittest.main()

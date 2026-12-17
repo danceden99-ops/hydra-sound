@@ -2801,6 +2801,23 @@ function updateDBAUIFromStatus(data) {
       $("dba-paired-summary").textContent = "No Rear DBA Slave paired yet.";
     }
   }
+  const reminderEl = $("dba-apply-reminder");
+  if (reminderEl) {
+    const txRunning = Boolean(data.aes67_tx && data.aes67_tx.running);
+    if (role === "master" && dba.paired_slave_ip && (!dba.enabled || !txRunning)) {
+      reminderEl.hidden = false;
+      if (data.has_valid_filters) {
+        reminderEl.innerHTML = '<strong>Action needed:</strong> Slave is paired, but DBA filters / AES67 TX are not active yet. <button class="btn btn-sm btn-primary" id="btn-dba-reminder-apply" style="margin-left:8px;">Apply Now</button>';
+        $("btn-dba-reminder-apply")?.addEventListener("click", () => $("btn-dba-apply-live")?.click());
+      } else {
+        reminderEl.innerHTML = '<strong>Action needed:</strong> Slave is paired, but no REW sweeps or DBA filters are configured yet. Upload Left/Right REW sweeps and click <strong>Analyze REW Sweeps</strong>, or adjust filters and click <strong>Apply to Master &amp; Slave</strong>. <button class="btn btn-sm btn-outline" id="btn-dba-reminder-jump" style="margin-left:8px;">Go to REW Analyzer</button>';
+        $("btn-dba-reminder-jump")?.addEventListener("click", () => $("dba-rew-left")?.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }
+    } else {
+      reminderEl.hidden = true;
+      reminderEl.replaceChildren();
+    }
+  }
   if (data.acoustics) {
     dbaLastModes = data.acoustics.longitudinal_modes_hz || dbaLastModes;
     if ($("dba-planar-badge")) $("dba-planar-badge").textContent = `f_max: ${data.acoustics.planar_cutoff_hz} Hz`;
@@ -2808,6 +2825,19 @@ function updateDBAUIFromStatus(data) {
       $("dba-acoustics-info").textContent = `Longitudinal Modes: f1 = ${dbaLastModes.f1} Hz, 2*f1 = ${dbaLastModes.f2} Hz, 3*f1 = ${dbaLastModes.f3} Hz | Transit: ${data.acoustics.t_transit_ms} ms | Rec. LPF: ${data.acoustics.recommended_lowpass_hz} Hz`;
     }
     renderDBAWallSvg(data.acoustics);
+  }
+}
+
+async function pairWithSlave(ip, port, label) {
+  const res = await api("/api/dba/pair", "POST", { target_ip: ip, target_port: port });
+  if (res && res.auto_applied) {
+    showToast(`Paired with ${label} — DBA filters & AES67 TX automatically applied`);
+  } else {
+    showToast(`Paired with ${label} — upload REW sweeps & analyze (or adjust filters) and click Apply to Master & Slave`);
+  }
+  await refreshDBAStatus();
+  if (res && res.needs_filter_setup) {
+    $("dba-apply-reminder")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 }
 
@@ -2830,11 +2860,7 @@ async function refreshDBAStatus() {
           btns[0].title = "Initiate pairing from the Master node UI only";
           btns[1].disabled = true;
         } else {
-          btns[0].addEventListener("click", async () => {
-            await api("/api/dba/pair", "POST", { target_ip: n.ip, target_port: n.port });
-            showToast(`Paired with ${n.hostname}`);
-            await refreshDBAStatus();
-          });
+          btns[0].addEventListener("click", () => pairWithSlave(n.ip, n.port, n.hostname));
           btns[1].addEventListener("click", () => runDBAConfidenceTest(n.ip, n.port));
         }
         list.appendChild(row);
@@ -2974,9 +3000,7 @@ $("btn-dba-link-manual")?.addEventListener("click", async () => {
     showToast("Enter the Rear DBA Slave IP address first");
     return;
   }
-  await api("/api/dba/pair", "POST", { target_ip: ip, target_port: 8000 });
-  showToast(`Paired with ${ip}`);
-  await refreshDBAStatus();
+  await pairWithSlave(ip, 8000, ip);
 });
 
 $("btn-dba-test-manual")?.addEventListener("click", () => {
