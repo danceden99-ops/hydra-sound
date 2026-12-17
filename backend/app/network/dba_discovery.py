@@ -427,7 +427,7 @@ class SlaveHealthMonitor:
                 self._was_offline = False
                 return dict(self._state)
 
-        url = f"http://{slave_ip}:8000/api/dba/confidence-check"
+        url = f"http://{slave_ip}:8000/api/dba/confidence-check?heartbeat=true"
         t0 = time.monotonic()
         try:
             with httpx.Client(timeout=2.5) as client:

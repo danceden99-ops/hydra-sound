@@ -2449,7 +2449,9 @@ class DBAConfidenceTestRequest(BaseModel):
 
 
 @router.get("/dba/confidence-check")
-async def dba_confidence_probe(request: Request, quick: bool = False) -> dict:
+async def dba_confidence_probe(
+    request: Request, quick: bool = False, heartbeat: bool = False
+) -> dict:
     """Lightweight probe endpoint called by Master during PTP confidence testing."""
     import time
 
@@ -2458,14 +2460,18 @@ async def dba_confidence_probe(request: Request, quick: bool = False) -> dict:
 
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
-    caps = await asyncio.to_thread(state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
+    caps = (
+        state.ptp_manager.get_capabilities()
+        if heartbeat and hasattr(state.ptp_manager, "get_capabilities")
+        else await asyncio.to_thread(state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
+    )
     ptp_status = await asyncio.to_thread(state.ptp_manager.poll_status)
     aes67_renderer = state.orchestrator.renderers.get("aes67")
     return {
         "ok": True,
         "server_time_ns": time.time_ns(),
         "ptp": {
-            "capabilities": caps.to_dict(),
+            "capabilities": caps.to_dict() if hasattr(caps, "to_dict") else caps,
             "status": asdict(ptp_status),
         },
         "aes67": {

@@ -134,6 +134,39 @@ async def lifespan(app: FastAPI):
         if cfg.system.node_role == "master":
             dba_discovery.start_background_scan()
             slave_health.start()
+            if cfg.dba.enabled:
+                net_st = await asyncio.to_thread(network_manager.get_status, cfg.network)
+                origin_ip = str(net_st.get("ip_address") or "127.0.0.1")
+                gm_id = ptp_state.get("gm_id", "") or cfg.dba.ptp_gm_id
+                tx_ok = await asyncio.to_thread(
+                    aes67_tx.start,
+                    cfg.dba,
+                    cfg.ptp,
+                    "hw:Loopback,1,1",
+                    origin_ip,
+                    gm_id,
+                )
+                logger.info(
+                    "Auto-started Master DBA AES67 TX on boot (started=%s, slave=%s).",
+                    tx_ok,
+                    cfg.dba.paired_slave_ip or "none",
+                )
+                if cfg.dba.paired_slave_ip:
+                    from app.network.dba_discovery import push_slave_command
+
+                    async def _sync_slave_on_boot() -> None:
+                        try:
+                            await push_slave_command(
+                                cfg.dba.paired_slave_ip,
+                                8000,
+                                "PUT",
+                                "/api/dba/profile",
+                                cfg.dba.model_dump(),
+                            )
+                        except Exception as exc:
+                            logger.debug("Boot DBA profile sync to Slave %s deferred: %s", cfg.dba.paired_slave_ip, exc)
+
+                    asyncio.create_task(_sync_slave_on_boot())
 
     async def _apply_wifi_settings() -> None:
         if not cfg.network.wifi_enabled:
