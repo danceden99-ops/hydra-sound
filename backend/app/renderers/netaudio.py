@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import socket
 import subprocess
@@ -88,6 +89,13 @@ class PlayerSession:
             stderr=subprocess.PIPE,
             bufsize=0,
         )
+        # Elevate aplay above uvicorn (FIFO/50 when PTP RT tuning is active) so HTTP/GC
+        # bursts cannot preempt the ALSA writer and cause ring-buffer underruns.
+        try:
+            if hasattr(os, "sched_setscheduler") and hasattr(os, "SCHED_FIFO"):
+                os.sched_setscheduler(self._proc.pid, os.SCHED_FIFO, os.sched_param(60))
+        except (OSError, PermissionError, AttributeError):
+            pass
         try:
             import fcntl
 

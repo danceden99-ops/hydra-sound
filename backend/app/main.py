@@ -24,7 +24,7 @@ from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
 from app.audio.pipeline import AudioPipelineManager
 from app.config import ConfigStore
 from app.ir.controller import IRManager
-from app.network.dba_discovery import DBADiscoveryManager
+from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
 from app.network.manager import NetworkManager
 from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
@@ -96,6 +96,7 @@ async def lifespan(app: FastAPI):
     hotplug_monitor = USBHotplugMonitor()
     ptp_manager = PTPManager()
     dba_discovery = DBADiscoveryManager()
+    slave_health = SlaveHealthMonitor(config_store)
     aes67_tx = AES67Transmitter()
 
     reconcile_audio_device_identity(cfg)
@@ -113,6 +114,7 @@ async def lifespan(app: FastAPI):
     app.state.hotplug_monitor = hotplug_monitor
     app.state.ptp_manager = ptp_manager
     app.state.dba_discovery = dba_discovery
+    app.state.slave_health = slave_health
     app.state.aes67_tx = aes67_tx
     app.state.dba_last_analysis = None
 
@@ -131,6 +133,7 @@ async def lifespan(app: FastAPI):
         )
         if cfg.system.node_role == "master":
             dba_discovery.start_background_scan()
+            slave_health.start()
 
     async def _apply_wifi_settings() -> None:
         if not cfg.network.wifi_enabled:
@@ -343,6 +346,7 @@ async def lifespan(app: FastAPI):
     hotplug_monitor.stop()
     ir_manager.stop_listener()
     aes67_tx.stop()
+    slave_health.stop()
     dba_discovery.stop_background_scan()
     dba_discovery.stop_advertising()
     ptp_manager.stop()
@@ -401,6 +405,7 @@ async def ws_status(websocket: WebSocket) -> None:
                     "ptp": state.ptp_manager.get_status_dict(),
                     "dba": cfg.dba.model_dump(),
                     "aes67_tx": state.aes67_tx.get_status(),
+                    "slave_health": state.slave_health.get_status(),
                 }
             )
             await asyncio.sleep(1.0)

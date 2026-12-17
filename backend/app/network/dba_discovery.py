@@ -358,3 +358,142 @@ async def push_slave_command(
         resp = await client.request(method, url, json=payload)
         resp.raise_for_status()
         return resp.json()
+
+
+class SlaveHealthMonitor:
+    """Periodic Master -> Slave health heartbeat over HTTP (/api/dba/confidence-check)."""
+
+    def __init__(self, config_store, interval_s: float = 10.0) -> None:
+        self._config_store = config_store
+        self._interval_s = interval_s
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._state: dict = {
+            "status": "unpaired",
+            "online": False,
+            "slave_ip": "",
+            "rtt_ms": None,
+            "ptp_lock_state": "",
+            "ptp_offset_ns": None,
+            "ptp_delay_ns": None,
+            "aes67_status": "",
+            "aes67_detail": "",
+            "last_seen": 0.0,
+            "consecutive_failures": 0,
+            "error": "",
+        }
+        self._was_offline = False
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                self.poll_once()
+                self._stop_event.wait(self._interval_s)
+
+        self._thread = threading.Thread(target=_loop, name="dba-slave-health", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2)
+        self._thread = None
+
+    def poll_once(self) -> dict:
+        cfg = self._config_store.get()
+        slave_ip = (cfg.dba.paired_slave_ip or "").strip() if cfg.system.node_role == "master" else ""
+        if not slave_ip:
+            with self._lock:
+                self._state.update(
+                    {
+                        "status": "unpaired",
+                        "online": False,
+                        "slave_ip": "",
+                        "rtt_ms": None,
+                        "ptp_lock_state": "",
+                        "ptp_offset_ns": None,
+                        "ptp_delay_ns": None,
+                        "aes67_status": "",
+                        "aes67_detail": "",
+                        "consecutive_failures": 0,
+                        "error": "",
+                    }
+                )
+                self._was_offline = False
+                return dict(self._state)
+
+        url = f"http://{slave_ip}:8000/api/dba/confidence-check"
+        t0 = time.monotonic()
+        try:
+            with httpx.Client(timeout=2.5) as client:
+                resp = client.get(url)
+                resp.raise_for_status()
+                data = resp.json()
+            rtt_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            ptp_st = (data.get("ptp") or {}).get("status") or {}
+            aes = data.get("aes67") or {}
+            lock_state = str(ptp_st.get("lock_state") or "UNKNOWN")
+            health_status = "online" if lock_state == "SLAVE_LOCKED" else "degraded"
+            with self._lock:
+                was_offline = self._was_offline
+                self._was_offline = False
+                self._state.update(
+                    {
+                        "status": health_status,
+                        "online": True,
+                        "slave_ip": slave_ip,
+                        "rtt_ms": rtt_ms,
+                        "ptp_lock_state": lock_state,
+                        "ptp_offset_ns": ptp_st.get("offset_ns"),
+                        "ptp_delay_ns": ptp_st.get("mean_path_delay_ns"),
+                        "aes67_status": aes.get("status", ""),
+                        "aes67_detail": aes.get("detail", ""),
+                        "last_seen": time.time(),
+                        "consecutive_failures": 0,
+                        "error": "",
+                    }
+                )
+            if was_offline:
+                logger.info(
+                    "DBA Slave %s recovered and is reachable (ptp=%s, offset=%s ns, rtt=%.2f ms).",
+                    slave_ip,
+                    lock_state,
+                    ptp_st.get("offset_ns"),
+                    rtt_ms,
+                )
+        except Exception as exc:
+            with self._lock:
+                failures = int(self._state.get("consecutive_failures", 0)) + 1
+                offline = failures >= 2
+                should_log = offline and not self._was_offline
+                if offline:
+                    self._was_offline = True
+                self._state.update(
+                    {
+                        "status": "offline" if offline else self._state.get("status", "unknown"),
+                        "online": False if offline else self._state.get("online", False),
+                        "slave_ip": slave_ip,
+                        "consecutive_failures": failures,
+                        "error": str(exc),
+                    }
+                )
+            if should_log:
+                logger.warning(
+                    "DBA Slave %s unreachable after %d checks (%s) — check Slave power/network.",
+                    slave_ip,
+                    failures,
+                    exc,
+                )
+        return self.get_status()
+
+    def get_status(self) -> dict:
+        with self._lock:
+            out = dict(self._state)
+        last_seen = out.get("last_seen") or 0.0
+        out["last_seen_age_s"] = round(max(0.0, time.time() - last_seen), 1) if last_seen else None
+        return out

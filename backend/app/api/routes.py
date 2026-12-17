@@ -1814,6 +1814,7 @@ async def get_dba_status(request: Request) -> dict:
         "ptp": ptp_dict,
         "dba": cfg.dba.model_dump(),
         "aes67_tx": state.aes67_tx.get_status(),
+        "slave_health": state.slave_health.get_status(),
         "discovered_nodes": state.dba_discovery.get_discovered_nodes(),
         "acoustics": acoustics,
     }
@@ -1875,8 +1876,10 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
         )
         if cfg.system.node_role == "master":
             state.dba_discovery.start_background_scan()
+            state.slave_health.start()
         else:
             state.dba_discovery.stop_background_scan()
+            state.slave_health.stop()
 
         if payload.node_role is not None:
             state.orchestrator.start_enabled_renderers(cfg)
@@ -1970,6 +1973,9 @@ async def pair_dba_node(payload: DBAPairRequest, request: Request) -> dict:
             cfg.dba.paired_slave_hostname,
             cfg.dba.paired_slave_uuid,
         )
+        if cfg.system.node_role == "master":
+            state.slave_health.start()
+            await asyncio.to_thread(state.slave_health.poll_once)
         return {"ok": True, "role": "master", "paired_slave": slave_resp}
 
     # Slave receiving pairing from Master
@@ -2381,12 +2387,17 @@ async def dba_confidence_probe(request: Request, quick: bool = False) -> dict:
     cfg: HydraConfig = state.config_store.get()
     caps = await asyncio.to_thread(state.ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
     ptp_status = await asyncio.to_thread(state.ptp_manager.poll_status)
+    aes67_renderer = state.orchestrator.renderers.get("aes67")
     return {
         "ok": True,
         "server_time_ns": time.time_ns(),
         "ptp": {
             "capabilities": caps.to_dict(),
             "status": asdict(ptp_status),
+        },
+        "aes67": {
+            "status": aes67_renderer.connection_status if aes67_renderer else "stopped",
+            "detail": aes67_renderer.connection_detail if aes67_renderer else "",
         },
     }
 

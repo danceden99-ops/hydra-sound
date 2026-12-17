@@ -314,12 +314,26 @@ function updateLiveUI(data) {
       const dbaLabel = dba.enabled ? "ACTIVE" : "STANDBY";
       const ptpLabel = ptpSt.lock_state || (ptpSt.running ? "RUNNING" : "OFF");
       if (role === "master") {
-        const slaveStr = dba.paired_slave_ip ? `Slave: ${dba.paired_slave_ip}` : "Slave: Unpaired";
+        const sh = data.slave_health || {};
+        let slaveStr = "Slave: Unpaired";
+        if (dba.paired_slave_ip) {
+          if (sh.status === "offline") {
+            slaveStr = `Slave: ${dba.paired_slave_ip} (OFFLINE — unreachable!)`;
+          } else if (sh.online) {
+            const ptpPart = sh.ptp_lock_state || "OK";
+            const aesPart = sh.aes67_status === "connected" ? " · AES67 RX" : "";
+            slaveStr = `Slave: ${dba.paired_slave_ip} (ONLINE · ${ptpPart}${aesPart})`;
+          } else {
+            slaveStr = `Slave: ${dba.paired_slave_ip} (Checking…)`;
+          }
+        }
         const txStr = tx.running ? `AES67 TX: ON (${tx.packets_sent || 0} pkts)` : "AES67 TX: OFF";
         dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | ${slaveStr} | ${txStr}`;
+        dbaStrip.style.color = sh.status === "offline" ? "var(--danger)" : "";
       } else {
         const offStr = ptpSt.offset_ns != null ? `${ptpSt.offset_ns} ns` : "--";
         dbaStrip.textContent = `DBA: ${dbaLabel} | PTP: ${ptpLabel} (Offset: ${offStr}) | Master: ${dba.paired_master_ip || "--"}`;
+        dbaStrip.style.color = "";
       }
       dbaStrip.hidden = false;
     }
@@ -2745,7 +2759,18 @@ function updateDBAUIFromStatus(data) {
 
   if ($("dba-paired-summary")) {
     if (role === "master" && dba.paired_slave_ip) {
-      $("dba-paired-summary").innerHTML = `Paired Rear DBA Slave: <strong>${dba.paired_slave_hostname || "hydrasound-dba.local"}</strong> — IP: <a href="http://${dba.paired_slave_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_slave_ip}:8000</code></a>`;
+      const sh = data.slave_health || {};
+      let healthHtml = "";
+      if (sh.status === "offline") {
+        healthHtml = ` <span class="badge badge-danger">OFFLINE</span> (${sh.error || "unreachable"})`;
+      } else if (sh.online) {
+        const badgeCls = sh.status === "online" ? "badge-success" : "badge-warn";
+        const offTxt = sh.ptp_offset_ns != null ? `, Offset: ${sh.ptp_offset_ns} ns` : "";
+        const aesTxt = sh.aes67_status ? `, AES67: ${sh.aes67_status}` : "";
+        const rttTxt = sh.rtt_ms != null ? `, RTT: ${sh.rtt_ms} ms` : "";
+        healthHtml = ` <span class="badge ${badgeCls}">${(sh.status || "ONLINE").toUpperCase()}</span> (PTP: ${sh.ptp_lock_state || "--"}${offTxt}${aesTxt}${rttTxt})`;
+      }
+      $("dba-paired-summary").innerHTML = `Paired Rear DBA Slave: <strong>${dba.paired_slave_hostname || "hydrasound-dba.local"}</strong> — IP: <a href="http://${dba.paired_slave_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_slave_ip}:8000</code></a>${healthHtml}`;
     } else if (isSlave && dba.paired_master_ip) {
       $("dba-paired-summary").innerHTML = `Paired Master Node: <a href="http://${dba.paired_master_ip}:8000" target="_blank" rel="noopener"><code>${dba.paired_master_ip}:8000</code></a> (GM: ${dba.ptp_gm_id || "--"})`;
     } else if (isSlave) {
