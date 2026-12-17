@@ -2652,6 +2652,9 @@ function updateDBAUIFromStatus(data) {
   const ptp = data.ptp || {};
   const caps = ptp.capabilities || {};
   const st = ptp.status || {};
+  if ($("dba-ptp-iface") && document.activeElement !== $("dba-ptp-iface") && caps.interface) {
+    $("dba-ptp-iface").value = caps.interface;
+  }
   const badge = $("dba-ptp-badge");
   if (badge) {
     if (role === "standalone") {

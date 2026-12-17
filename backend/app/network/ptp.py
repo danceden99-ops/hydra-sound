@@ -23,6 +23,26 @@ PTP_CONFIG_DIR = Path(
 )
 
 
+def resolve_ptp_interface(preferred: str = "eth0") -> str:
+    """Return ``preferred`` if present, else the first wired interface (e.g. ``end0``)."""
+    net_dir = Path("/sys/class/net")
+    try:
+        if not net_dir.is_dir():
+            return preferred
+        if (net_dir / preferred).exists():
+            return preferred
+        wired = sorted(
+            p.name
+            for p in net_dir.iterdir()
+            if p.name != "lo" and not p.name.startswith("wl")
+        )
+        if wired:
+            return wired[0]
+    except OSError:
+        pass
+    return preferred
+
+
 def _find_bin(name: str) -> str | None:
     """Locate a system binary even when /usr/sbin or /sbin is omitted from PATH."""
     found = shutil.which(name)
@@ -174,6 +194,7 @@ class PTPManager:
 
     def probe_hardware_timestamping(self, interface: str = "eth0") -> PTPCapabilities:
         """Run ``ethtool -T`` and ``ethtool --show-eee`` to verify hardware PTP."""
+        interface = resolve_ptp_interface(interface)
         ethtool = _find_bin("ethtool")
         if not ethtool:
             caps = PTPCapabilities(
@@ -243,6 +264,8 @@ class PTPManager:
 
     def disable_eee(self, interface: str = "eth0") -> bool:
         """Disable Energy-Efficient Ethernet (IEEE 802.3az) on ``interface``."""
+        interface = resolve_ptp_interface(interface)
+        interface = resolve_ptp_interface(interface)
         ethtool = _find_bin("ethtool")
         if not ethtool:
             return False
@@ -262,18 +285,19 @@ class PTPManager:
     def start(self, cfg: PTPConfig, role: Literal["standalone", "master", "slave_dba"]) -> bool:
         """Start ``ptp4l`` and ``phc2sys`` if enabled and role is master/slave_dba."""
         self.stop()
+        iface = resolve_ptp_interface(cfg.interface)
         with self._lock:
             self._role = role
-            self._interface = cfg.interface
+            self._interface = iface
             self._domain = cfg.domain
             self._status = PTPStatus(role=role)
 
         if not cfg.enabled or role == "standalone":
             return False
 
-        caps = self.probe_hardware_timestamping(cfg.interface)
+        caps = self.probe_hardware_timestamping(iface)
         if cfg.disable_eee:
-            self.disable_eee(cfg.interface)
+            self.disable_eee(iface)
 
         ptp4l_bin = _find_bin("ptp4l")
         phc2sys_bin = _find_bin("phc2sys")
@@ -290,7 +314,7 @@ class PTPManager:
         if not use_hw:
             logger.warning(
                 "Hardware PTP unavailable on %s (%s); starting ptp4l in software timestamping mode.",
-                cfg.interface,
+                iface,
                 caps.error or "no PHC",
             )
 
@@ -302,7 +326,7 @@ class PTPManager:
 
         try:
             self._ptp4l_proc = subprocess.Popen(
-                [ptp4l_bin, "-i", cfg.interface, "-f", str(conf_path), "-m"],
+                [ptp4l_bin, "-i", iface, "-f", str(conf_path), "-m"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
