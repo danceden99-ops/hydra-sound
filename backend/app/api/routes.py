@@ -1878,6 +1878,9 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
         else:
             state.dba_discovery.stop_background_scan()
 
+        if payload.node_role is not None:
+            state.orchestrator.start_enabled_renderers(cfg)
+
         return {"ok": True, "node_role": cfg.system.node_role, "ptp": ptp_dict, "dba": cfg.dba.model_dump()}
     except HTTPException:
         raise

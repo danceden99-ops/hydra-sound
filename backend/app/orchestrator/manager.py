@@ -102,8 +102,12 @@ class StreamOrchestrator:
             self._active_capture_rate = cfg.audio.resample_rate
         else:
             self._active_capture_rate = 44100
+        is_slave_dba = cfg.system.node_role == "slave_dba"
+        if is_slave_dba:
+            logger.info("Slave DBA mode active: running AES67 receiver only (non-AES67 renderers stopped).")
         for rid, renderer in self.renderers.items():
-            if renderer.is_enabled(cfg):
+            should_run = (rid == "aes67" and renderer.is_enabled(cfg)) if is_slave_dba else renderer.is_enabled(cfg)
+            if should_run:
                 if (
                     previous_renderers is not None
                     and old_device == self._current_alsa_device
