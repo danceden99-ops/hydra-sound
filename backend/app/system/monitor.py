@@ -597,81 +597,77 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
 
         # Also update prebuilt ARM64 streaming binaries if attached to this release tag
         if clean_tag != "main" and platform.machine() == "aarch64":
+            curl = "curl -4 --connect-timeout 15 -fsSL"
+
+            def _run_bundle_script(script: str, label: str, timeout: int = 180) -> None:
+                try:
+                    res = subprocess.run(
+                        ["bash", "-c", script],
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        logger.warning(
+                            "%s bundle update exited %s: %s",
+                            label,
+                            res.returncode,
+                            (res.stderr or res.stdout).strip()[-300:],
+                        )
+                except subprocess.TimeoutExpired:
+                    logger.warning("%s bundle update timed out after %ss; continuing.", label, timeout)
+
             asset_url = (
                 f"https://github.com/{repo.strip()}/releases/download/"
                 f"{clean_tag}/hydra-sound-arm64-binaries.tar.gz"
             )
             sha_url = f"{asset_url}.sha256"
-            subprocess.run(
-                [
-                    "bash",
-                    "-c",
-                    (
-                        f'TMP=$(mktemp -d) && curl -fsSL "{asset_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz" '
-                        f'&& curl -fsSL "{sha_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz.sha256" '
-                        '&& (cd "$TMP" && sha256sum -c hydra-sound-arm64-binaries.tar.gz.sha256) '
-                        '&& tar -xzf "$TMP/hydra-sound-arm64-binaries.tar.gz" -C /usr/local/bin '
-                        '&& chmod +x /usr/local/bin/librespot /usr/local/bin/pibuz /usr/local/bin/go-librespot 2>/dev/null || true '
-                        '&& ([ ! -f /usr/local/bin/libasound_module_pcm_cdsp.so ] || '
-                        '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
-                        'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
-                        '&& ([ -s /usr/local/bin/go-librespot.version ] || '
-                        '(curl -fsSL https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
-                        '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true)); '
-                        'rm -rf "$TMP"'
-                    ),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
+            _run_bundle_script(
+                f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '
+                f'{curl} "{asset_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz" '
+                f'&& {curl} "{sha_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz.sha256" '
+                '&& (cd "$TMP" && sha256sum -c hydra-sound-arm64-binaries.tar.gz.sha256) '
+                '&& tar -xzf "$TMP/hydra-sound-arm64-binaries.tar.gz" -C /usr/local/bin '
+                '&& chmod +x /usr/local/bin/librespot /usr/local/bin/pibuz /usr/local/bin/go-librespot 2>/dev/null || true '
+                '&& ([ ! -f /usr/local/bin/libasound_module_pcm_cdsp.so ] || '
+                '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
+                'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
+                '&& ([ -s /usr/local/bin/go-librespot.version ] || '
+                f'({curl} https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
+                '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true))',
+                "arm64-binaries",
             )
             # Also refresh optional prebuilt bundles if already installed on this Pi
             if shutil.which("bluealsa"):
                 bash_script = Path(repo_root) / "scripts" / "modules" / "update_bluealsa.sh"
                 if bash_script.is_file():
                     bt_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/bluealsa-arm64.tar.gz"
-                    subprocess.run(
-                        [
-                            "bash",
-                            "-c",
-                            (
-                                f'TMP=$(mktemp -d) && curl -fsSL "{bt_url}" -o "$TMP/bluealsa-arm64.tar.gz" '
-                                f'&& curl -fsSL "{bt_url}.sha256" -o "$TMP/bluealsa-arm64.tar.gz.sha256" '
-                                '&& (cd "$TMP" && sha256sum -c bluealsa-arm64.tar.gz.sha256) '
-                                '&& mkdir -p "$TMP/ex" /etc/dbus-1/system.d '
-                                '&& tar -xzf "$TMP/bluealsa-arm64.tar.gz" -C "$TMP/ex" '
-                                '&& cp -a "$TMP/ex"/bluealsa* /usr/bin/ '
-                                '&& rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version '
-                                '&& cp -a "$TMP/ex"/lib*.so* /usr/lib/ '
-                                '&& ([ ! -f "$TMP/ex/bluealsa.conf" ] || cp -a "$TMP/ex/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf) '
-                                '&& ldconfig '
-                                '&& (systemctl restart bluealsa.service || true); rm -rf "$TMP"'
-                            ),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=60,
-                        check=False,
+                    _run_bundle_script(
+                        f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '
+                        f'{curl} "{bt_url}" -o "$TMP/bluealsa-arm64.tar.gz" '
+                        f'&& {curl} "{bt_url}.sha256" -o "$TMP/bluealsa-arm64.tar.gz.sha256" '
+                        '&& (cd "$TMP" && sha256sum -c bluealsa-arm64.tar.gz.sha256) '
+                        '&& mkdir -p "$TMP/ex" /etc/dbus-1/system.d '
+                        '&& tar -xzf "$TMP/bluealsa-arm64.tar.gz" -C "$TMP/ex" '
+                        '&& cp -a "$TMP/ex"/bluealsa* /usr/bin/ '
+                        '&& rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version '
+                        '&& cp -a "$TMP/ex"/lib*.so* /usr/lib/ '
+                        '&& ([ ! -f "$TMP/ex/bluealsa.conf" ] || cp -a "$TMP/ex/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf) '
+                        '&& ldconfig '
+                        '&& (systemctl restart bluealsa.service || true)',
+                        "bluealsa",
                     )
             if shutil.which("shanocast"):
                 sc_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/shanocast-arm64.tar.gz"
-                subprocess.run(
-                    [
-                        "bash",
-                        "-c",
-                        (
-                            f'TMP=$(mktemp -d) && curl -fsSL "{sc_url}" -o "$TMP/shanocast-arm64.tar.gz" '
-                            f'&& curl -fsSL "{sc_url}.sha256" -o "$TMP/shanocast-arm64.tar.gz.sha256" '
-                            '&& (cd "$TMP" && sha256sum -c shanocast-arm64.tar.gz.sha256) '
-                            '&& tar -xzf "$TMP/shanocast-arm64.tar.gz" -C /usr/local/bin shanocast shanocast.version '
-                            '&& chmod +x /usr/local/bin/shanocast; rm -rf "$TMP"'
-                        ),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
+                _run_bundle_script(
+                    f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '
+                    f'{curl} "{sc_url}" -o "$TMP/shanocast-arm64.tar.gz" '
+                    f'&& {curl} "{sc_url}.sha256" -o "$TMP/shanocast-arm64.tar.gz.sha256" '
+                    '&& (cd "$TMP" && sha256sum -c shanocast-arm64.tar.gz.sha256) '
+                    '&& tar -xzf "$TMP/shanocast-arm64.tar.gz" -C /usr/local/bin shanocast shanocast.version '
+                    '&& chmod +x /usr/local/bin/shanocast',
+                    "shanocast",
                 )
         return {"ok": True, "tag": clean_tag, "restart_required": True}
     except Exception as exc:
