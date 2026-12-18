@@ -1401,6 +1401,40 @@ def _slugify_preset_id(name: str) -> str:
     return f"{slug or 'preset'}-{uuid.uuid4().hex[:6]}"
 
 
+async def _sync_dba_fir_latency(state, cfg: HydraConfig, push_to_slave: bool = True) -> float:
+    """Keep cfg.dba.front_extra_latency_ms (and rear_delay_ms) synced with active Front FIR."""
+    from app.audio.eq import get_active_eq_fir_latency_ms
+    from app.network.dba_discovery import push_slave_command
+
+    fir_ms, fir_type = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
+    old_fir = float(cfg.dba.front_extra_latency_ms or 0.0)
+    if abs(fir_ms - old_fir) < 0.01:
+        return fir_ms
+
+    cfg.dba.front_extra_latency_ms = fir_ms
+    cfg.dba.rear_delay_ms = round(max(0.0, cfg.dba.rear_delay_ms + (fir_ms - old_fir)), 2)
+    state.config_store.save(cfg)
+    logger.info(
+        "DBA Front FIR latency adjusted: type=%s (%.2fms -> %.2fms); rear_delay_ms=%.2fms.",
+        fir_type,
+        old_fir,
+        fir_ms,
+        cfg.dba.rear_delay_ms,
+    )
+    if push_to_slave and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.paired_slave_ip:
+        try:
+            await push_slave_command(
+                cfg.dba.paired_slave_ip,
+                8000,
+                "PUT",
+                "/api/dba/profile",
+                cfg.dba.model_dump(),
+            )
+        except Exception as exc:
+            logger.warning("DBA FIR latency push to Slave %s failed: %s", cfg.dba.paired_slave_ip, exc)
+    return fir_ms
+
+
 async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> None:
     state.config_store.save(cfg)
     now_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
@@ -1428,6 +1462,7 @@ async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> Non
         )
     if cfg.volume.mode != "hardware":
         await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
+    await _sync_dba_fir_latency(state, cfg, push_to_slave=True)
 
 
 @router.get("/eq")
@@ -1871,12 +1906,21 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
                     setattr(new_dba, field_name, getattr(prev_dba, field_name))
             cfg.dba = new_dba
         if payload.recompute_delay:
+            from app.audio.eq import get_active_eq_fir_latency_ms
+
+            fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
+            cfg.dba.front_extra_latency_ms = fir_ms
             cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
                 room_length_m=cfg.dba.room_length_m,
                 front_extra_latency_ms=cfg.dba.front_extra_latency_ms,
                 aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
                 rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
             )
+        elif payload.dba is not None:
+            from app.audio.eq import get_active_eq_fir_latency_ms
+
+            fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
+            cfg.dba.front_extra_latency_ms = fir_ms
         state.config_store.save(cfg)
         logger.info(
             "DBA config updated: node_role=%s (was=%s), ptp_enabled=%s, interface=%s",
@@ -2152,6 +2196,10 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
         right_name = cfg.dba.rew_right_filename or right_name
         rear_name = cfg.dba.rew_rear_filename if rear_txt else ""
 
+    from app.audio.eq import get_active_eq_fir_latency_ms
+
+    fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
+    cfg.dba.front_extra_latency_ms = fir_ms
     try:
         analysis = await asyncio.to_thread(
             analyze_rew_dba,

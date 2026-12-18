@@ -535,23 +535,34 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
     remote_url = f"https://github.com/{repo.strip()}.git"
     logger.info("Installing release %s from %s", clean_tag, repo.strip())
     try:
-        fetch = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "fetch",
-                "--force",
-                remote_url,
-                clean_tag if clean_tag == "main" else f"refs/tags/{clean_tag}:refs/tags/{clean_tag}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if fetch.returncode != 0:
-            err = fetch.stderr.strip() or "git fetch failed"
+        fetch_cmd = [
+            "git",
+            "-C",
+            str(repo_root),
+            "fetch",
+            "-4",
+            "--force",
+            remote_url,
+            clean_tag if clean_tag == "main" else f"refs/tags/{clean_tag}:refs/tags/{clean_tag}",
+        ]
+        fetch = None
+        for attempt in (1, 2):
+            try:
+                fetch = subprocess.run(
+                    fetch_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                    check=False,
+                )
+                if fetch.returncode == 0:
+                    break
+            except subprocess.TimeoutExpired:
+                if attempt == 2:
+                    raise
+            logger.warning("Release git fetch attempt %d failed/timed out; retrying...", attempt)
+        if fetch is None or fetch.returncode != 0:
+            err = (fetch.stderr.strip() if fetch else "") or "git fetch failed"
             logger.error("Release install fetch failed: %s", err)
             return {"ok": False, "error": err}
 
@@ -565,7 +576,7 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
             checkout_cmd,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=60,
             check=False,
         )
         if checkout.returncode != 0:

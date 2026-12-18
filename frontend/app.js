@@ -2759,7 +2759,7 @@ function updateDBAUIFromStatus(data) {
       const peqList = Array.isArray(dba.peq_bands) ? dba.peq_bands : [];
       const lines = [
         `Active DBA Filters (${role === "slave_dba" ? "Rear Slave DSP" : "Pushed to Rear Slave"}):`,
-        `  • Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms`,
+        `  • Delay: ${Number(dba.rear_delay_ms ?? 0).toFixed(2)} ms${Number(dba.front_extra_latency_ms || 0) > 0 ? ` (includes +${Number(dba.front_extra_latency_ms).toFixed(2)} ms Front FIR comp)` : ""}`,
         `  • Gain / Polarity: ${Number(dba.absorption_trim_db ?? 0).toFixed(1)} dB (${dba.polarity_inverted !== false ? "180° Inverted" : "Normal 0°"})`,
         `  • Low-Pass (LR24): ${Number(dba.lowpass_hz ?? 80).toFixed(1)} Hz`,
         dba.subsonic_hpf_enabled !== false

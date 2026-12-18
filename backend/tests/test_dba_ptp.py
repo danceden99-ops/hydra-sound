@@ -356,6 +356,79 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
             asyncio.run(clear_dba_filters(req))
             self.assertFalse((Path(tmpdir) / "dba_sweeps" / "left.txt").exists())
 
+    def test_auto_dba_fir_latency_detection_and_sync(self) -> None:
+        import asyncio
+        import struct
+        import tempfile
+        import wave
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from app.api.routes import _sync_dba_fir_latency
+        from app.audio.eq import (
+            get_active_eq_fir_latency_ms,
+            measure_fir_impulse_latency,
+        )
+        from app.config import EQPreset, HydraConfig
+
+        def _write_pcm16_impulse(path: Path, n_taps: int, peak_idx: int, sr: int = 48000) -> None:
+            samples = [0] * n_taps
+            samples[peak_idx] = 16000
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(struct.pack(f"<{n_taps}h", *samples))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lin_wav = Path(tmpdir) / "linear.wav"
+            min_wav = Path(tmpdir) / "minimum.wav"
+            # 4800 taps at 48 kHz -> peak at 2400 = 50.0 ms linear-phase
+            _write_pcm16_impulse(lin_wav, 4800, 2400, sr=48000)
+            _write_pcm16_impulse(min_wav, 4800, 2, sr=48000)
+
+            lat_lin, type_lin = measure_fir_impulse_latency(lin_wav)
+            self.assertAlmostEqual(lat_lin, 50.0, places=2)
+            self.assertEqual(type_lin, "linear_phase")
+
+            lat_min, type_min = measure_fir_impulse_latency(min_wav)
+            self.assertAlmostEqual(lat_min, 0.04, places=2)
+            self.assertEqual(type_min, "minimum_phase")
+
+            cfg = HydraConfig()
+            cfg.system.node_role = "master"
+            cfg.dba.enabled = True
+            cfg.dba.paired_slave_ip = "192.168.1.50"
+            cfg.dba.rear_delay_ms = 20.0
+            cfg.eq.enabled = True
+            cfg.eq.active_preset_id = "fir1"
+            cfg.eq.presets.append(
+                EQPreset(
+                    id="fir1",
+                    name="Linear FIR",
+                    source_type="rephase_fir",
+                    left_impulse_path=str(lin_wav),
+                    right_impulse_path=str(lin_wav),
+                    impulse_sample_rate=48000,
+                    impulse_taps=4800,
+                )
+            )
+            req_state = SimpleNamespace(config_store=SimpleNamespace(save=MagicMock()))
+            with patch("app.network.dba_discovery.push_slave_command", AsyncMock(return_value={"ok": True})) as push_mock:
+                fir_ms = asyncio.run(_sync_dba_fir_latency(req_state, cfg, push_to_slave=True))
+                self.assertAlmostEqual(fir_ms, 50.0, places=2)
+                self.assertAlmostEqual(cfg.dba.front_extra_latency_ms, 50.0, places=2)
+                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 70.0, places=2)
+                push_mock.assert_awaited_once()
+
+                # Bypassing Room EQ removes the 50.0 ms FIR latency compensation
+                cfg.eq.enabled = False
+                self.assertEqual(get_active_eq_fir_latency_ms(cfg.eq), (0.0, "none"))
+                fir_off = asyncio.run(_sync_dba_fir_latency(req_state, cfg, push_to_slave=True))
+                self.assertEqual(fir_off, 0.0)
+                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 20.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ import re
 import struct
 from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -877,3 +877,51 @@ def analyze_impulse_import(
         add("info", "headroom", f"Headroom of {peak_db:.1f} dB will be applied",
             "The filter boosts some frequencies; Hydra Sound lowers the level by that amount automatically.")
     return finish()
+
+
+def measure_fir_impulse_latency(wav_path: str | Path) -> tuple[float, str]:
+    """Return (latency_ms, fir_type) from a stored mono FIR WAV impulse."""
+    try:
+        import numpy as np
+    except ImportError:
+        return 0.0, "unknown"
+
+    p = Path(wav_path)
+    if not p.is_file():
+        return 0.0, "none"
+    try:
+        taps, sr = _parse_wav_bytes(p.read_bytes(), channel_idx=0)
+    except (OSError, ValueError):
+        return 0.0, "unknown"
+    if len(taps) == 0 or sr <= 0:
+        return 0.0, "none"
+
+    n = len(taps)
+    peak_idx = int(np.argmax(np.abs(taps)))
+    latency_ms = round((peak_idx / float(sr)) * 1000.0, 2)
+    if peak_idx < max(16, int(0.05 * n)):
+        fir_type = "minimum_phase"
+    elif 0.45 * n <= peak_idx <= 0.55 * n:
+        fir_type = "linear_phase"
+    else:
+        fir_type = "mixed_phase"
+    return latency_ms, fir_type
+
+
+def get_active_eq_fir_latency_ms(eq_cfg: Any) -> tuple[float, str]:
+    """Return (avg_latency_ms, fir_type) for the currently active Room EQ preset."""
+    preset = eq_cfg.get_active_preset() if eq_cfg is not None else None
+    if preset is None:
+        return 0.0, "none"
+
+    latencies: list[float] = []
+    fir_types: list[str] = []
+    for raw_path in (preset.left_impulse_path, preset.right_impulse_path):
+        if raw_path:
+            lat_ms, ftype = measure_fir_impulse_latency(raw_path)
+            if ftype not in ("none", "unknown"):
+                latencies.append(lat_ms)
+                fir_types.append(ftype)
+    if not latencies:
+        return 0.0, "none"
+    return round(sum(latencies) / len(latencies), 2), fir_types[0]
