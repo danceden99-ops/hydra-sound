@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from app.audio.alsa import (
     find_device_by_identity,
@@ -102,6 +103,7 @@ class USBHotplugMonitor:
                     invalidate_usb_cache()
                     # Wait briefly for ALSA /proc/asound and mixer controls to initialize
                     time.sleep(0.5)
+                    disable_usb_audio_autosuspend(card_idx)
                     cfg = get_cfg()
                     pref_dev = _extract_dev_index(cfg.audio.device_id)
                     matched_id = find_device_by_identity(
@@ -168,3 +170,64 @@ def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
             cfg.audio.usb_serial = serial
             changed = True
     return changed
+
+
+def disable_usb_audio_autosuspend(
+    card_idx: int | None = None,
+    *,
+    sys_sound_dir: Path = Path("/sys/class/sound"),
+    usbcore_autosuspend_path: Path = Path("/sys/module/usbcore/parameters/autosuspend"),
+) -> list[str]:
+    """Disable Linux USB autosuspend for USB audio devices and their parent hubs.
+
+    Writes ``on`` to ``power/control`` along the USB sysfs parent chain and sets
+    ``usbcore.autosuspend=-1`` when writable so DACs like the SMSL DO100 do not
+    sleep or re-enumerate while idle.
+    """
+    updated: list[str] = []
+    try:
+        if usbcore_autosuspend_path.is_file():
+            cur = usbcore_autosuspend_path.read_text(encoding="utf-8").strip()
+            if cur != "-1":
+                usbcore_autosuspend_path.write_text("-1\n", encoding="utf-8")
+                updated.append(str(usbcore_autosuspend_path))
+    except OSError:
+        pass
+
+    if not sys_sound_dir.is_dir():
+        return updated
+
+    cards = (
+        [sys_sound_dir / f"card{card_idx}"]
+        if card_idx is not None
+        else sorted(sys_sound_dir.glob("card[0-9]*"))
+    )
+    seen_dirs: set[Path] = set()
+    for card_dir in cards:
+        dev_link = card_dir / "device"
+        if not dev_link.exists():
+            continue
+        try:
+            cur_dir = dev_link.resolve()
+        except OSError:
+            continue
+        # Walk up USB sysfs ancestors (interface -> USB device -> hub -> root)
+        for _ in range(8):
+            if cur_dir in seen_dirs:
+                break
+            seen_dirs.add(cur_dir)
+            if cur_dir.name == "usb" or cur_dir == cur_dir.parent:
+                break
+            power_ctrl = cur_dir / "power" / "control"
+            if power_ctrl.is_file() and "usb" in str(cur_dir):
+                try:
+                    if power_ctrl.read_text(encoding="utf-8").strip() != "on":
+                        power_ctrl.write_text("on\n", encoding="utf-8")
+                        updated.append(str(power_ctrl))
+                except OSError:
+                    pass
+            cur_dir = cur_dir.parent
+
+    if updated:
+        logger.info("Disabled USB autosuspend on %d sysfs path(s): %s", len(updated), ", ".join(updated[:4]))
+    return updated

@@ -20,7 +20,11 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
     reap_orphan_camilladsp,
 )
-from app.audio.hotplug import USBHotplugMonitor, reconcile_audio_device_identity
+from app.audio.hotplug import (
+    USBHotplugMonitor,
+    disable_usb_audio_autosuspend,
+    reconcile_audio_device_identity,
+)
 from app.audio.pipeline import AudioPipelineManager
 from app.config import ConfigStore
 from app.ir.controller import IRManager
@@ -100,6 +104,7 @@ async def lifespan(app: FastAPI):
     aes67_tx = AES67Transmitter()
 
     reconcile_audio_device_identity(cfg)
+    await asyncio.to_thread(disable_usb_audio_autosuspend)
     ensure_runtime_dirs()
     await asyncio.to_thread(apply_journald_policy, cfg.system.volatile_journal)
 

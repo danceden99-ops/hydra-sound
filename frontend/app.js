@@ -348,9 +348,8 @@ function updateLiveUI(data) {
           ? "padding:2px 8px; border-radius:999px; font-weight:600; background:rgba(34,197,94,0.18); color:#22c55e; border:1px solid rgba(34,197,94,0.45);"
           : "padding:2px 8px; border-radius:999px; font-weight:600; background:rgba(239,68,68,0.18); color:var(--danger,#ef4444); border:1px solid rgba(239,68,68,0.45);";
         dbaStrip.replaceChildren(
-          document.createTextNode(`DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | `),
-          slaveSpan,
-          document.createTextNode(` | ${txStr}`)
+          document.createTextNode(`DBA: ${dbaLabel} | PTP: ${ptpLabel} (${ptpCaps.phc_device || "SW"}) | ${txStr} | `),
+          slaveSpan
         );
         dbaStrip.style.color = "";
       } else {

@@ -384,6 +384,7 @@ class SlaveHealthMonitor:
             "error": "",
         }
         self._was_offline = False
+        self._last_resync_ts = 0.0
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -466,6 +467,19 @@ class SlaveHealthMonitor:
                     ptp_st.get("offset_ns"),
                     rtt_ms,
                 )
+            slave_role = data.get("node_role")
+            slave_dba_enabled = data.get("dba_enabled")
+            aes_status = aes.get("status", "")
+            needs_resync = cfg.dba.enabled and (
+                was_offline
+                or (slave_role is not None and slave_role != "slave_dba")
+                or (slave_dba_enabled is False)
+                or (aes_status != "connected")
+            )
+            now_mono = time.monotonic()
+            if needs_resync and (now_mono - self._last_resync_ts) >= 30.0:
+                self._last_resync_ts = now_mono
+                self._resync_slave(slave_ip, cfg, slave_role, aes_status, was_offline)
         except Exception as exc:
             with self._lock:
                 failures = int(self._state.get("consecutive_failures", 0)) + 1
@@ -490,6 +504,44 @@ class SlaveHealthMonitor:
                     exc,
                 )
         return self.get_status()
+
+    def _resync_slave(
+        self,
+        slave_ip: str,
+        cfg,
+        slave_role: str | None,
+        aes_status: str,
+        was_offline: bool,
+    ) -> None:
+        """Re-pair (if Slave left slave_dba) and re-push active DBA profile to Slave."""
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                if slave_role is not None and slave_role != "slave_dba":
+                    pair_body = {
+                        "master_ip": cfg.dba.paired_master_ip or "",
+                        "master_uuid": get_node_uuid(cfg.system.node_uuid),
+                        "ptp_gm_id": cfg.dba.ptp_gm_id,
+                        "ptp_domain": cfg.ptp.domain,
+                        "aes67_multicast_group": cfg.dba.aes67_multicast_group,
+                        "aes67_port": cfg.dba.aes67_port,
+                        "aes67_sample_rate": cfg.dba.aes67_sample_rate,
+                        "aes67_encoding": cfg.dba.aes67_encoding,
+                        "aes67_link_offset_ms": cfg.dba.aes67_link_offset_ms,
+                    }
+                    client.post(f"http://{slave_ip}:8000/api/dba/pair", json=pair_body).raise_for_status()
+                client.put(
+                    f"http://{slave_ip}:8000/api/dba/profile",
+                    json=cfg.dba.model_dump(),
+                ).raise_for_status()
+            logger.info(
+                "Auto-resynced DBA Slave %s (was_offline=%s, slave_role=%s, aes67=%s).",
+                slave_ip,
+                was_offline,
+                slave_role,
+                aes_status or "unknown",
+            )
+        except Exception as exc:
+            logger.warning("Auto-resync to DBA Slave %s failed: %s", slave_ip, exc)
 
     def get_status(self) -> dict:
         with self._lock:

@@ -486,7 +486,10 @@ async def update_audio_config(payload: AudioOutputConfig, request: Request) -> d
         cfg.audio = payload
         if payload.device_id.startswith("hw:"):
             try:
+                from app.audio.hotplug import disable_usb_audio_autosuspend
+
                 card_idx = payload.device_id.split(":", 1)[1].split(",", 1)[0]
+                await asyncio.to_thread(disable_usb_audio_autosuspend, int(card_idx))
                 card_id, serial = get_usb_device_identity(card_idx)
                 if card_id and not cfg.audio.alsa_card_id:
                     cfg.audio.alsa_card_id = card_id
@@ -2598,6 +2601,8 @@ async def dba_confidence_probe(
     return {
         "ok": True,
         "server_time_ns": time.time_ns(),
+        "node_role": cfg.system.node_role,
+        "dba_enabled": cfg.dba.enabled,
         "ptp": {
             "capabilities": caps.to_dict() if hasattr(caps, "to_dict") else caps,
             "status": asdict(ptp_status),

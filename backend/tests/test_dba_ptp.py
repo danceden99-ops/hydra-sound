@@ -429,6 +429,51 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
                 self.assertEqual(fir_off, 0.0)
                 self.assertAlmostEqual(cfg.dba.rear_delay_ms, 20.0, places=2)
 
+    def test_slave_health_monitor_auto_resyncs_on_drift(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from app.config import HydraConfig
+        from app.network.dba_discovery import SlaveHealthMonitor
+
+        cfg = HydraConfig()
+        cfg.system.node_role = "master"
+        cfg.dba.enabled = True
+        cfg.dba.paired_slave_ip = "192.168.121.112"
+
+        mon = SlaveHealthMonitor(SimpleNamespace(get=lambda: cfg))
+
+        # Slave drifted into standalone and lost AES67 RX -> Master should POST /pair + PUT /profile
+        hb_resp = MagicMock()
+        hb_resp.raise_for_status = MagicMock()
+        hb_resp.json = MagicMock(
+            return_value={
+                "ok": True,
+                "node_role": "standalone",
+                "dba_enabled": False,
+                "ptp": {"status": {"lock_state": "UNLOCKED", "offset_ns": None}},
+                "aes67": {"status": "stopped", "detail": ""},
+            }
+        )
+        ok_resp = MagicMock()
+        ok_resp.raise_for_status = MagicMock()
+
+        fake_client = MagicMock()
+        fake_client.get = MagicMock(return_value=hb_resp)
+        fake_client.post = MagicMock(return_value=ok_resp)
+        fake_client.put = MagicMock(return_value=ok_resp)
+        fake_cm = MagicMock()
+        fake_cm.__enter__ = MagicMock(return_value=fake_client)
+        fake_cm.__exit__ = MagicMock(return_value=None)
+
+        with patch("app.network.dba_discovery.httpx.Client", return_value=fake_cm):
+            mon.poll_once()
+
+        fake_client.post.assert_called_once()
+        self.assertIn("/api/dba/pair", fake_client.post.call_args[0][0])
+        fake_client.put.assert_called_once()
+        self.assertIn("/api/dba/profile", fake_client.put.call_args[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()

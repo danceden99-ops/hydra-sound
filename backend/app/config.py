@@ -496,8 +496,10 @@ class ConfigStore:
             )
         self._saved_node_role = new_role
         self._config = config
-        self.path.write_text(
+        tmp_path = self.path.with_name(f".{self.path.name}.tmp")
+        tmp_path.write_text(
             config.model_dump_json(indent=2),
             encoding="utf-8",
         )
+        os.replace(tmp_path, self.path)
         return self._config
