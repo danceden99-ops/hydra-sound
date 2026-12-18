@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import json
+import logging
 import os
 import re
 from dataclasses import replace
@@ -459,15 +461,21 @@ class ConfigStore:
         self.path = path or default_path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._config = self._load()
+        self._saved_node_role = self._config.system.node_role
 
     def _load(self) -> HydraConfig:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
                 return HydraConfig.model_validate(raw)
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.getLogger(__name__).error(
+                    "Failed to parse %s (%s); resetting to default HydraConfig (node_role=standalone).",
+                    self.path,
+                    exc,
+                )
         cfg = HydraConfig()
+        self._saved_node_role = cfg.system.node_role
         self.save(cfg)
         return cfg
 
@@ -475,6 +483,18 @@ class ConfigStore:
         return self._config
 
     def save(self, config: HydraConfig) -> HydraConfig:
+        prev_role = getattr(self, "_saved_node_role", config.system.node_role)
+        new_role = config.system.node_role
+        if new_role != prev_role:
+            frame = inspect.currentframe()
+            caller = frame.f_back.f_code.co_name if frame and frame.f_back else "unknown"
+            logging.getLogger(__name__).warning(
+                "Node role transition: %s -> %s (caller=%s)",
+                prev_role,
+                new_role,
+                caller,
+            )
+        self._saved_node_role = new_role
         self._config = config
         self.path.write_text(
             config.model_dump_json(indent=2),

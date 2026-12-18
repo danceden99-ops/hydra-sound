@@ -288,6 +288,74 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
         req_ready.app.state.aes67_tx.start.assert_called_once()
         push_mock.assert_awaited_once()
 
+    def test_system_config_preserves_node_role_and_saved_rew_sweeps(self) -> None:
+        import asyncio
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.api.routes import (
+            DBAAnalyzeRequest,
+            analyze_dba_rew,
+            clear_dba_filters,
+            update_system_config,
+        )
+        from app.config import HydraConfig, SystemConfig
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "config.json"
+            cfg = HydraConfig()
+            cfg.system.node_role = "master"
+            cfg.system.minimal_slave_mode = False
+            req = SimpleNamespace(
+                app=SimpleNamespace(
+                    state=SimpleNamespace(
+                        config_store=SimpleNamespace(path=cfg_path, get=lambda: cfg, save=MagicMock()),
+                        log_handler=None,
+                        aes67_tx=MagicMock(),
+                        dba_last_analysis=None,
+                    )
+                )
+            )
+
+            # Partial /config/system update (like Check Releases) must NOT wipe node_role
+            partial_sys = SystemConfig.model_validate({"github_repo": "owner/repo", "logging_enabled": True})
+            sys_res = asyncio.run(update_system_config(partial_sys, req))
+            self.assertEqual(sys_res["system"]["node_role"], "master")
+            self.assertEqual(cfg.system.node_role, "master")
+
+            # Analyze REW sweeps saves files so a follow-up analyze without txt works
+            sweep_lines = "\n".join(f"{f}.0 {75.0 + (5.0 if f == 29 else 0.0):.2f} 0.0" for f in range(15, 251))
+            res1 = asyncio.run(
+                analyze_dba_rew(
+                    DBAAnalyzeRequest(
+                        left_txt=sweep_lines,
+                        right_txt=sweep_lines,
+                        left_filename="L_test.txt",
+                        right_filename="R_test.txt",
+                        room_length_m=6.0,
+                        room_width_m=4.5,
+                        room_height_m=2.4,
+                    ),
+                    req,
+                )
+            )
+            self.assertTrue(res1["ok"])
+            self.assertTrue((Path(tmpdir) / "dba_sweeps" / "left.txt").is_file())
+
+            res2 = asyncio.run(
+                analyze_dba_rew(
+                    DBAAnalyzeRequest(use_saved=True, room_length_m=6.5, room_width_m=4.5, room_height_m=2.4),
+                    req,
+                )
+            )
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["dba"]["rew_left_filename"], "L_test.txt")
+
+            asyncio.run(clear_dba_filters(req))
+            self.assertFalse((Path(tmpdir) / "dba_sweeps" / "left.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

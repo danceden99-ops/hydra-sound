@@ -2682,8 +2682,13 @@ function renderDBAWallSvg(acoustics) {
   svg.innerHTML = inner;
 }
 
+let dbaHasSavedSweeps = false;
+
 function updateDBAUIFromStatus(data) {
   if (!data) return;
+  if (typeof data.has_saved_sweeps === "boolean") {
+    dbaHasSavedSweeps = data.has_saved_sweeps;
+  }
   const role = data.node_role || "standalone";
   if ($("dba-node-role") && document.activeElement !== $("dba-node-role")) {
     $("dba-node-role").value = role;
@@ -3108,19 +3113,21 @@ $("btn-dba-apply-live")?.addEventListener("click", async () => {
 $("btn-dba-analyze")?.addEventListener("click", async () => {
   const lf = $("dba-rew-left").files?.[0];
   const rf = $("dba-rew-right").files?.[0];
-  if (!lf || !rf) {
+  if ((!lf || !rf) && !dbaHasSavedSweeps) {
     showToast("Please select both Left and Right REW .txt files");
     return;
   }
   const rearf = $("dba-rew-rear").files?.[0];
   const { L, W, H } = getRoomDimensionsMeters();
+  const useSaved = !lf || !rf;
   const res = await api("/api/dba/analyze", "POST", {
-    left_txt: await lf.text(),
-    right_txt: await rf.text(),
-    rear_txt: rearf ? await rearf.text() : null,
-    left_filename: lf.name,
-    right_filename: rf.name,
+    left_txt: useSaved ? "" : await lf.text(),
+    right_txt: useSaved ? "" : await rf.text(),
+    rear_txt: useSaved ? null : (rearf ? await rearf.text() : null),
+    left_filename: lf ? lf.name : undefined,
+    right_filename: rf ? rf.name : undefined,
     rear_filename: rearf ? rearf.name : "",
+    use_saved: useSaved,
     room_length_m: L,
     room_width_m: W,
     room_height_m: H,
@@ -3128,10 +3135,13 @@ $("btn-dba-analyze")?.addEventListener("click", async () => {
     asymmetric_rear_sub: $("dba-asymmetric-sub").checked,
   });
   if (res.analysis) {
+    dbaHasSavedSweeps = true;
     const r = res.analysis.recommended;
     dbaLastRecommendedPeq = Array.isArray(r.peq_bands) ? r.peq_bands : [];
     const inferredFt = (res.analysis.inferred_room_length_m / FEET_TO_METERS).toFixed(2);
-    const loadedFiles = [lf.name, rf.name, rearf?.name].filter(Boolean).join(", ");
+    const loadedFiles = res.dba
+      ? [res.dba.rew_left_filename, res.dba.rew_right_filename, res.dba.rew_rear_filename].filter(Boolean).join(", ")
+      : [lf?.name, rf?.name, rearf?.name].filter(Boolean).join(", ");
     $("dba-delay-ms").value = r.rear_delay_ms;
     $("dba-delay-val").textContent = r.rear_delay_ms;
     $("dba-trim-db").value = r.absorption_trim_db;

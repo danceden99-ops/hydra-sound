@@ -953,11 +953,13 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
 async def update_system_config(payload: SystemConfig, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
-    cfg.system = payload
+    updates = payload.model_dump(exclude_unset=True)
+    if updates:
+        cfg.system = cfg.system.model_copy(update=updates)
     state.config_store.save(cfg)
     handler = getattr(state, "log_handler", None)
     if handler:
-        handler.set_enabled(payload.logging_enabled)
+        handler.set_enabled(cfg.system.logging_enabled)
     return {"ok": True, "system": cfg.system.model_dump()}
 
 
@@ -1777,17 +1779,27 @@ class DBAPairRequest(BaseModel):
 
 
 class DBAAnalyzeRequest(BaseModel):
-    left_txt: str
-    right_txt: str
+    left_txt: str = ""
+    right_txt: str = ""
     rear_txt: str | None = None
     left_filename: str = "Left_with_Subs.txt"
     right_filename: str = "Right_with_Subs.txt"
     rear_filename: str = ""
+    use_saved: bool = False
     room_length_m: float = Field(default=6.0, ge=1.0, le=30.0)
     room_width_m: float = Field(default=4.5, ge=1.0, le=30.0)
     room_height_m: float = Field(default=2.4, ge=1.5, le=10.0)
     rear_sub_count: Literal[1, 2, 4] = 1
     asymmetric_rear_sub: bool = False
+
+
+def _dba_sweeps_dir(state) -> Path:
+    return state.config_store.path.parent / "dba_sweeps"
+
+
+def _has_saved_dba_sweeps(state) -> bool:
+    sdir = _dba_sweeps_dir(state)
+    return (sdir / "left.txt").is_file() and (sdir / "right.txt").is_file()
 
 
 class DBANudgeRequest(BaseModel):
@@ -1827,6 +1839,7 @@ async def get_dba_status(request: Request) -> dict:
         "discovered_nodes": state.dba_discovery.get_discovered_nodes(),
         "acoustics": acoustics,
         "has_valid_filters": _has_valid_dba_filters(cfg.dba),
+        "has_saved_sweeps": _has_saved_dba_sweeps(state),
     }
 
 
@@ -1835,6 +1848,7 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
     state = request.app.state
     try:
         cfg: HydraConfig = state.config_store.get()
+        prev_role = cfg.system.node_role
         if payload.node_role is not None:
             cfg.system.node_role = payload.node_role
         if payload.ptp is not None:
@@ -1865,8 +1879,9 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
             )
         state.config_store.save(cfg)
         logger.info(
-            "DBA config updated: node_role=%s, ptp_enabled=%s, interface=%s",
+            "DBA config updated: node_role=%s (was=%s), ptp_enabled=%s, interface=%s",
             cfg.system.node_role,
+            prev_role,
             cfg.ptp.enabled,
             cfg.ptp.interface,
         )
@@ -2115,12 +2130,34 @@ async def pair_dba_node(payload: DBAPairRequest, request: Request) -> dict:
 async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
+    sdir = _dba_sweeps_dir(state)
+    left_txt = payload.left_txt
+    right_txt = payload.right_txt
+    rear_txt = payload.rear_txt
+    left_name = payload.left_filename
+    right_name = payload.right_filename
+    rear_name = payload.rear_filename
+
+    if not left_txt or not right_txt:
+        if not _has_saved_dba_sweeps(state):
+            raise HTTPException(
+                status_code=400,
+                detail="Please select both Left and Right REW .txt files (no saved sweeps on server).",
+            )
+        left_txt = (sdir / "left.txt").read_text(encoding="utf-8")
+        right_txt = (sdir / "right.txt").read_text(encoding="utf-8")
+        rear_path = sdir / "rear.txt"
+        rear_txt = rear_path.read_text(encoding="utf-8") if rear_path.is_file() else None
+        left_name = cfg.dba.rew_left_filename or left_name
+        right_name = cfg.dba.rew_right_filename or right_name
+        rear_name = cfg.dba.rew_rear_filename if rear_txt else ""
+
     try:
         analysis = await asyncio.to_thread(
             analyze_rew_dba,
-            payload.left_txt,
-            payload.right_txt,
-            payload.rear_txt,
+            left_txt,
+            right_txt,
+            rear_txt,
             payload.room_length_m,
             payload.room_width_m,
             payload.room_height_m,
@@ -2132,9 +2169,20 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    cfg.dba.rew_left_filename = payload.left_filename
-    cfg.dba.rew_right_filename = payload.right_filename
-    cfg.dba.rew_rear_filename = payload.rear_filename if payload.rear_txt else ""
+
+    if payload.left_txt and payload.right_txt:
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "left.txt").write_text(left_txt, encoding="utf-8")
+        (sdir / "right.txt").write_text(right_txt, encoding="utf-8")
+        rear_path = sdir / "rear.txt"
+        if rear_txt:
+            rear_path.write_text(rear_txt, encoding="utf-8")
+        elif rear_path.exists():
+            rear_path.unlink()
+
+    cfg.dba.rew_left_filename = left_name
+    cfg.dba.rew_right_filename = right_name
+    cfg.dba.rew_rear_filename = rear_name if rear_txt else ""
     state.config_store.save(cfg)
     state.dba_last_analysis = analysis
     logger.info(
@@ -2270,6 +2318,11 @@ async def clear_dba_filters(request: Request) -> dict:
     cfg.dba.rew_right_filename = ""
     cfg.dba.rew_rear_filename = ""
     state.dba_last_analysis = None
+    sdir = _dba_sweeps_dir(state)
+    for fname in ("left.txt", "right.txt", "rear.txt"):
+        p = sdir / fname
+        if p.exists():
+            p.unlink()
     state.config_store.save(cfg)
 
     if cfg.system.node_role == "master":
