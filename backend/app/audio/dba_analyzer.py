@@ -188,8 +188,14 @@ def analyze_rew_dba(
         if len(peq_recommendations) >= 3:
             break
 
-    # Predicted DBA Active response curve (attenuates longitudinal modes below lowpass_hz)
-    mean_spl = sum(combined_spl) / len(combined_spl)
+    # Predicted DBA Active response curve (attenuates longitudinal modes below lowpass_hz
+    # around the bass passband baseline, preserving intentional front-sub shelf level)
+    passband_vals = [s for f, s in zip(grid_freqs, combined_spl) if 20.0 <= f <= lowpass_hz]
+    mean_spl = (
+        (sum(passband_vals) / len(passband_vals)) - 1.5
+        if passband_vals
+        else (sum(combined_spl) / len(combined_spl))
+    )
     predicted_spl: list[float] = []
     for f, s in zip(grid_freqs, combined_spl):
         if f <= lowpass_hz:
@@ -202,9 +208,21 @@ def analyze_rew_dba(
         else:
             predicted_spl.append(s)
 
+    # Modeled Rear DBA Sub output curve (incorporating LPF, Subsonic HPF, and Trim)
+    hpf_enabled = asymmetric_rear_sub or rear_sub_count == 1
+    hpf_hz = 22.0
+    rear_dba_spl: list[float] = []
+    rear_parsed = parse_rew_txt(rear_txt) if rear_txt else None
+    for f in grid_freqs:
+        base_spl = _interp_spl(rear_parsed[0], rear_parsed[1], f) if rear_parsed else mean_spl
+        lpf_db = -10.0 * math.log10((1.0 + (f / lowpass_hz) ** 4) ** 2)
+        hpf_db = -10.0 * math.log10((1.0 + (hpf_hz / f) ** 4) ** 2) if hpf_enabled else 0.0
+        rear_dba_spl.append(round(base_spl + absorption_trim_db + lpf_db + hpf_db, 2))
+
     return {
         "freqs_hz": [round(f, 2) for f in grid_freqs],
         "front_combined_spl_db": combined_spl,
+        "rear_dba_spl_db": rear_dba_spl,
         "predicted_dba_spl_db": predicted_spl,
         "detected_peaks": peaks[:8],
         "nominal_f1_hz": nominal_f1,

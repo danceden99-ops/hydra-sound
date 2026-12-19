@@ -3177,13 +3177,19 @@ function renderDBAAnalysisChart(analysis) {
   ctx.clearRect(0, 0, w, h);
 
   const freqs = analysis.freqs_hz;
-  const front = analysis.front_combined_spl_db || [];
-  const pred = analysis.predicted_dba_spl_db || [];
+  const frontRaw = analysis.front_combined_spl_db || [];
+  const rearRaw = analysis.rear_dba_spl_db || [];
+  const predRaw = analysis.predicted_dba_spl_db || [];
+  const refSpl = frontRaw.length ? frontRaw.reduce((a, b) => a + b, 0) / frontRaw.length : 0;
+  const front = frontRaw.map((v) => v - refSpl);
+  const rear = rearRaw.map((v) => v - refSpl);
+  const pred = predRaw.map((v) => v - refSpl);
+
   const allVals = front.concat(pred);
-  const minSpl = Math.floor(Math.min(...allVals) - 3);
-  const maxSpl = Math.ceil(Math.max(...allVals) + 3);
+  const minSpl = Math.floor(Math.min(...allVals) - 2);
+  const maxSpl = Math.ceil(Math.max(...allVals) + 2);
   const span = Math.max(10, maxSpl - minSpl);
-  const pad = { l: 38, r: 14, t: 18, b: 24 };
+  const pad = { l: 44, r: 14, t: 18, b: 24 };
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
 
@@ -3200,7 +3206,23 @@ function renderDBAAnalysisChart(analysis) {
   });
   ctx.stroke();
 
+  const dbStep = span > 26 ? 10 : 5;
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10px sans-serif";
+  for (let db = Math.ceil(minSpl / dbStep) * dbStep; db <= maxSpl; db += dbStep) {
+    const y = yOf(db);
+    ctx.strokeStyle = db === 0 ? "#475569" : "#1e293b";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(w - pad.r, y);
+    ctx.stroke();
+    const label = db > 0 ? `+${db}` : `${db}`;
+    ctx.fillText(`${label} dB`, 4, y + 3);
+  }
+
   const drawCurve = (vals, color) => {
+    if (!vals.length) return;
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -3212,12 +3234,18 @@ function renderDBAAnalysisChart(analysis) {
     });
     ctx.stroke();
   };
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, pad.t, plotW, plotH);
+  ctx.clip();
   drawCurve(front, "#f59e0b");
+  drawCurve(rear, "#22c55e");
   drawCurve(pred, "#38bdf8");
+  ctx.restore();
 
   ctx.fillStyle = "#94a3b8";
   ctx.font = "11px sans-serif";
-  ctx.fillText("Front L+R (Amber) vs. Predicted DBA Active (Cyan)", pad.l, 12);
+  ctx.fillText("Front L+R (Amber) · DBA Rear (Green) · Predicted Active (Cyan)", pad.l, 12);
   [20, 30, 50, 80, 120, 200].forEach((f) => ctx.fillText(`${f}Hz`, xOf(f) - 10, h - 6));
 }
 
