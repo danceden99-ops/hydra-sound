@@ -354,7 +354,7 @@ class DBAConfig(BaseModel):
     stereo_dba: bool = False
     asymmetric_rear_sub: bool = False
     # Rear DBA DSP parameters
-    rear_delay_ms: float = Field(default=14.49, ge=0.0, le=100.0)
+    rear_delay_ms: float = Field(default=14.49, ge=0.0, le=600.0)
     front_extra_latency_ms: float = Field(default=0.0, ge=0.0, le=500.0)
     rear_dac_latency_ms: float = Field(default=0.5, ge=0.0, le=50.0)
     polarity_inverted: bool = True
@@ -474,6 +474,14 @@ class ConfigStore:
                     self.path,
                     exc,
                 )
+                try:
+                    corrupt_path = self.path.with_name(f"{self.path.name}.invalid")
+                    corrupt_path.write_text(
+                        self.path.read_text(encoding="utf-8"),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
         cfg = HydraConfig()
         self._saved_node_role = cfg.system.node_role
         self.save(cfg)

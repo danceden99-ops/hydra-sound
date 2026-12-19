@@ -1841,7 +1841,7 @@ def _has_saved_dba_sweeps(state) -> bool:
 
 
 class DBANudgeRequest(BaseModel):
-    rear_delay_ms: float | None = Field(default=None, ge=0.0, le=100.0)
+    rear_delay_ms: float | None = Field(default=None, ge=0.0, le=600.0)
     absorption_trim_db: float | None = Field(default=None, ge=-30.0, le=6.0)
     polarity_inverted: bool | None = None
 

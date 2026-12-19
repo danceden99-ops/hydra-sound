@@ -474,6 +474,26 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
         fake_client.put.assert_called_once()
         self.assertIn("/api/dba/profile", fake_client.put.call_args[0][0])
 
+    def test_rear_delay_above_100ms_with_fir_loads_cleanly(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from app.api.routes import DBANudgeRequest
+        from app.config import ConfigStore, HydraConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = HydraConfig()
+            cfg.dba.front_extra_latency_ms = 90.96
+            cfg.dba.rear_delay_ms = 105.45
+            store = ConfigStore(cfg_path)
+            store.save(cfg)
+
+            reloaded = ConfigStore(cfg_path).get()
+            self.assertAlmostEqual(reloaded.dba.rear_delay_ms, 105.45, places=2)
+            req = DBANudgeRequest(rear_delay_ms=105.45)
+            self.assertAlmostEqual(req.rear_delay_ms or 0.0, 105.45, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
