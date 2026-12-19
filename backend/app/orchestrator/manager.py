@@ -89,9 +89,17 @@ class StreamOrchestrator:
         alone, so saving one renderer's options does not interrupt the others' playback.
         """
         old_device = self._current_alsa_device
-        self._current_alsa_device = self.pipeline.apply(
-            cfg.audio, cfg.volume, eq_cfg=cfg.eq
-        )
+        usb_in = self.renderers.get("usb_input")
+        input_owns_pipeline = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
+        if input_owns_pipeline:
+            logger.info(
+                "Active input (%s) owns the pipeline; skipping pipeline.apply() to preserve live routing.",
+                getattr(usb_in, "active_mode", "input"),
+            )
+        else:
+            self._current_alsa_device = self.pipeline.apply(
+                cfg.audio, cfg.volume, eq_cfg=cfg.eq
+            )
         preset = cfg.eq.get_active_preset() if cfg.eq.has_active_processing() else None
         if (
             preset

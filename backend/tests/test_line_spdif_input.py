@@ -153,3 +153,23 @@ def test_spdif_preserves_native_format_and_activates_bypass_mode() -> None:
             mock_relay.assert_called_once()
             assert mock_relay.call_args.kwargs["forward_aes67"] is False
             assert mock_relay.call_args.kwargs["output_device"] == cfg.audio.device_id
+
+
+def test_start_enabled_renderers_preserves_active_input_pipeline() -> None:
+    cfg = HydraConfig()
+    cfg.renderers.usb_input.enabled = True
+    pipeline = MagicMock()
+    pipeline.apply.return_value = "camilladsp"
+    pipeline.requires_dsp.return_value = True
+    orch = StreamOrchestrator(pipeline)
+    for r in orch.renderers.values():
+        r.stop = MagicMock()
+        r.start = MagicMock(return_value=True)
+    usb_in = orch.renderers["usb_input"]
+    assert isinstance(usb_in, USBInputRenderer)
+    usb_in.active_routing = True
+    usb_in.active_mode = "relay_dsp"
+
+    orch.start_enabled_renderers(cfg)
+    pipeline.apply.assert_not_called()
+

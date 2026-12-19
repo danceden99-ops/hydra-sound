@@ -2595,13 +2595,36 @@ function updateInputBlocks(bt, usbIn) {
   }
 }
 
+let captureDevicesCache = [];
+
 function syncUsbInFieldVisibility() {
   const aesOpts = $("usb-in-aes67-opts");
   const fwd = $("usb-in-forward-aes67");
   if (aesOpts && fwd) {
     aesOpts.style.display = fwd.checked ? "" : "none";
   }
+  const devSel = $("usb-in-device");
   const typeSel = $("usb-in-type");
+  if (typeSel) {
+    const spdifOpt = Array.from(typeSel.options).find((o) => o.value === "spdif");
+    const selectedId = devSel ? devSel.value : "";
+    const dev = selectedId
+      ? captureDevicesCache.find((d) => d.alsa_device === selectedId)
+      : (captureDevicesCache.find((d) => d.is_dante_avio)
+          || captureDevicesCache.find((d) => d.input_kind === "spdif")
+          || captureDevicesCache[0]
+          || null);
+    const analogOnly = Boolean(dev && dev.input_kind === "analog");
+    if (spdifOpt) {
+      spdifOpt.disabled = analogOnly;
+      spdifOpt.textContent = analogOnly
+        ? "Digital S/PDIF (not detected on this device)"
+        : "Digital S/PDIF (preserve native rate & bits)";
+    }
+    if (analogOnly && typeSel.value === "spdif") {
+      typeSel.value = "analog";
+    }
+  }
   const isSpdif = typeSel && typeSel.value === "spdif";
   if ($("usb-in-rate")) $("usb-in-rate").disabled = Boolean(isSpdif);
   if ($("usb-in-bits")) $("usb-in-bits").disabled = Boolean(isSpdif);
@@ -2609,6 +2632,7 @@ function syncUsbInFieldVisibility() {
 
 $("usb-in-forward-aes67")?.addEventListener("change", syncUsbInFieldVisibility);
 $("usb-in-type")?.addEventListener("change", syncUsbInFieldVisibility);
+$("usb-in-device")?.addEventListener("change", syncUsbInFieldVisibility);
 
 async function refreshCaptureDevices(selectedId = null) {
   const sel = $("usb-in-device");
@@ -2616,6 +2640,7 @@ async function refreshCaptureDevices(selectedId = null) {
   try {
     const res = await api("/api/audio/capture-devices");
     const devs = (res && res.devices) || [];
+    captureDevicesCache = devs;
     const keep = selectedId ?? sel.value;
     sel.replaceChildren();
     const autoOpt = document.createElement("option");
@@ -2636,6 +2661,7 @@ async function refreshCaptureDevices(selectedId = null) {
     if (keep && devs.some((d) => d.alsa_device === keep)) {
       sel.value = keep;
     }
+    syncUsbInFieldVisibility();
   } catch {}
 }
 
