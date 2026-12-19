@@ -28,11 +28,17 @@ FLIRC_ACTION_TO_KEY = {
     "vol_up": "vol_up",
     "vol_down": "vol_down",
     "mute": "mute",
+    "input_select": "f10",
+    "input_release": "f11",
+    "input_toggle": "f12",
 }
 
 _EV_KEY = 0x01
 _EV_MSC = 0x04
 _MSC_SCAN = 0x04
+_KEY_F10 = 68
+_KEY_F11 = 87
+_KEY_F12 = 88
 _KEY_MUTE = 113
 _KEY_VOLUMEDOWN = 114
 _KEY_VOLUMEUP = 115
@@ -222,6 +228,12 @@ class IRManager:
                             action = "vol_down"
                         elif code == _KEY_MUTE:
                             action = "mute"
+                        elif code == _KEY_F10:
+                            action = "input_select"
+                        elif code == _KEY_F11:
+                            action = "input_release"
+                        elif code == _KEY_F12:
+                            action = "input_toggle"
                     if not action:
                         continue
                     now = time.monotonic()

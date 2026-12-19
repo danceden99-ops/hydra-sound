@@ -563,31 +563,80 @@
           <div class="card-header">
             <label class="checkbox-row" style="margin: 0;">
               <input type="checkbox" id="usb-in-enabled" />
-              <strong>Dante AVIO USB / USB Audio Capture Input</strong>
+              <strong>Analog Line / S/PDIF Digital / USB / Dante AVIO Input</strong>
             </label>
             <span class="badge" id="usb-in-status-badge" hidden></span>
           </div>
-          <p class="hint">Hardware PTP-locked Dante / AES67 input via Audinate Dante AVIO USB (ADP-USBC-AU-2x2 / ADP-USB-AU-2x2) or any UAC capture device. Routes through CamillaDSP AsyncSinc rate-adjust to decouple capture and DAC clocks cleanly.</p>
+          <p class="hint">Route a local analog line-in, digital S/PDIF/Toslink HAT/USB interface, or Dante AVIO USB adapter directly to the DAC (bit-perfect bypass when DSP is off, or Room EQ/FIR/Software Volume when active) and/or forward it over the LAN via AES67. Activating this input preempts streaming renderers until released via Web GUI or IR.</p>
           <div class="form-grid compact">
             <label>
               Capture Device
               <select id="usb-in-device">
-                <option value="">Auto-detect Dante AVIO / USB Capture</option>
+                <option value="">Auto-detect (Dante / S/PDIF / First Capture)</option>
               </select>
             </label>
             <label>
-              Capture Sample Rate
+              Input Type
+              <select id="usb-in-type">
+                <option value="auto">Auto-detect</option>
+                <option value="analog">Analog / Line In (use selected rate &amp; bits)</option>
+                <option value="spdif">Digital S/PDIF (preserve native rate &amp; bits)</option>
+              </select>
+            </label>
+            <label>
+              Sample Rate (Analog)
               <select id="usb-in-rate">
                 <option value="44100">44.1 kHz</option>
                 <option value="48000">48 kHz (Dante AVIO Default)</option>
                 <option value="88200">88.2 kHz</option>
                 <option value="96000">96 kHz</option>
+                <option value="176400">176.4 kHz</option>
+                <option value="192000">192 kHz</option>
               </select>
+            </label>
+            <label>
+              Bit Depth (Analog)
+              <select id="usb-in-bits">
+                <option value="16">16-bit</option>
+                <option value="24">24-bit</option>
+                <option value="32">32-bit</option>
+              </select>
+            </label>
+          </div>
+          <div class="row-actions" style="margin-top: 8px; gap: 16px;">
+            <label class="checkbox-row" style="margin: 0;">
+              <input type="checkbox" id="usb-in-route-output" checked />
+              Route to Local Output (Bypass or Room EQ/FIR)
+            </label>
+            <label class="checkbox-row" style="margin: 0;">
+              <input type="checkbox" id="usb-in-forward-aes67" />
+              Forward via AES67 Multicast
+            </label>
+          </div>
+          <div class="form-grid compact" id="usb-in-aes67-opts" style="margin-top: 8px;">
+            <label>
+              AES67 Multicast Group
+              <input type="text" id="usb-in-aes67-group" value="239.69.20.1" placeholder="239.69.20.1" />
+            </label>
+            <label>
+              AES67 Port
+              <input type="number" id="usb-in-aes67-port" value="5004" min="1024" max="65535" />
+            </label>
+            <label>
+              AES67 Encoding
+              <select id="usb-in-aes67-encoding">
+                <option value="L24">L24 (24-bit)</option>
+                <option value="L16">L16 (16-bit)</option>
+              </select>
+            </label>
+            <label>
+              AES67 Stream Name
+              <input type="text" id="usb-in-aes67-name" value="Hydra Sound Input" placeholder="Hydra Sound Input" />
             </label>
           </div>
           <div class="row-actions" style="margin-top: 10px;">
             <button type="button" class="btn btn-sm btn-outline" id="btn-usb-in-refresh">Refresh Capture Devices</button>
-            <button type="button" class="btn btn-sm btn-primary" id="btn-usb-in-toggle">Route Input</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-usb-in-toggle">Activate Input (Override)</button>
             <span class="hint" id="usb-in-status-text" style="margin: 0;"></span>
           </div>
         </div>
@@ -630,6 +679,9 @@
           <button class="btn btn-outline" data-learn="vol_up">Learn Volume +</button>
           <button class="btn btn-outline" data-learn="vol_down">Learn Volume -</button>
           <button class="btn btn-outline" data-learn="mute">Learn Mute</button>
+          <button class="btn btn-outline" data-learn="input_select">Learn Input Select</button>
+          <button class="btn btn-outline" data-learn="input_release">Learn Input Release</button>
+          <button class="btn btn-outline" data-learn="input_toggle">Learn Input Toggle</button>
           <button class="btn btn-danger" id="flirc-clear">Clear Learned Keys</button>
         </div>
         <p id="flirc-learn-msg" class="hint"></p>

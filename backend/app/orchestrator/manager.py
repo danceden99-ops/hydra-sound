@@ -67,6 +67,7 @@ class StreamOrchestrator:
             "aes67": AES67Renderer(),
         }
         self.stream = StreamInfo()
+        self.input_priority_locked: bool = False
         self._pause_task: asyncio.Task | None = None
         self._current_alsa_device: str = "hw:0,0"
         self._active_capture_rate: int = 44100
@@ -148,10 +149,30 @@ class StreamOrchestrator:
         incoming_format: str = "",
         incoming_rate: int | None = None,
         incoming_bit_depth: int | None = None,
+        priority: bool = False,
     ) -> dict:
         """Process play/pause/stop/metadata events from renderer hook scripts."""
         if source not in self.renderers:
             return {"accepted": False, "reason": "unknown_source"}
+
+        # Exclusive external input override lock (Line / S/PDIF / USB Input).
+        # Once activated by user or IR, block all other streaming renderers until
+        # explicitly released by user Web GUI or IR command.
+        if (
+            self.input_priority_locked
+            and source != "usb_input"
+            and self.stream.active_source == "usb_input"
+        ):
+            if event in ("play", "playing", "start", "metadata"):
+                logger.info(
+                    "Rejected stream request from %s; locked by external input (priority override active).",
+                    source,
+                )
+            return {
+                "accepted": False,
+                "reason": "input_priority_locked",
+                "active_source": "usb_input",
+            }
 
         # Stream lock / preemption check
         if (
@@ -164,7 +185,8 @@ class StreamOrchestrator:
 
             lock_mode = getattr(cfg.renderers, "lock_mode", "preempt_paused")
             can_preempt = (
-                lock_mode == "last_wins"
+                priority
+                or lock_mode == "last_wins"
                 or (lock_mode == "preempt_paused" and self.stream.state == "paused")
             )
             if not can_preempt:
@@ -182,11 +204,12 @@ class StreamOrchestrator:
 
             prev = self.stream.active_source
             logger.info(
-                "Preempting %s (%s) in favor of %s (mode=%s)",
+                "Preempting %s (%s) in favor of %s (mode=%s, priority=%s)",
                 prev,
                 self.stream.state,
                 source,
                 lock_mode,
+                priority,
             )
             self._cancel_pause_timer()
             self._release_lock()
@@ -210,6 +233,8 @@ class StreamOrchestrator:
             elif event != "metadata":
                 self.stream.state = "playing"
             self.stream.active_source = source
+            if priority and source == "usb_input":
+                self.input_priority_locked = True
             if source_changed and cfg.volume.mode != "disabled":
                 self.push_volume_to_active_client(
                     cfg.volume.current_volume, cfg.volume.muted
@@ -269,17 +294,22 @@ class StreamOrchestrator:
         prev = self.stream.active_source
         self._cancel_pause_timer()
         self._release_lock()
-        if prev == "usb_input" and self.pipeline.usb_bridge_active:
-            self.pipeline.stop_usb_bridge(
-                cfg.audio,
-                cfg.volume,
-                capture_rate=self._active_capture_rate,
-                eq_cfg=cfg.eq,
-            )
+        if prev == "usb_input":
+            usb_in = self.renderers.get("usb_input")
+            if usb_in is not None:
+                usb_in.stop()
+            if self.pipeline.usb_bridge_active:
+                self.pipeline.stop_usb_bridge(
+                    cfg.audio,
+                    cfg.volume,
+                    capture_rate=self._active_capture_rate,
+                    eq_cfg=cfg.eq,
+                )
         if prev and prev in self.renderers and self.renderers[prev].is_enabled(cfg):
             self.renderers[prev].start(cfg, self._current_alsa_device)
 
     def _release_lock(self) -> None:
+        self.input_priority_locked = False
         self.stream = StreamInfo()
 
     def _cancel_pause_timer(self) -> None:

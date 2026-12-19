@@ -76,10 +76,15 @@ fi
 systemctl enable avahi-daemon
 systemctl restart avahi-daemon
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 # Copy application files (including .git for Web GUI release updates)
-cp -R backend frontend scripts systemd "$APP_DIR/"
-if [[ -d .git ]]; then
-  cp -R .git "$APP_DIR/"
+if [[ "$SRC_DIR" != "$APP_DIR" ]]; then
+  cp -R "$SRC_DIR/backend" "$SRC_DIR/frontend" "$SRC_DIR/scripts" "$SRC_DIR/systemd" "$APP_DIR/"
+  if [[ -d "$SRC_DIR/.git" ]]; then
+    cp -R "$SRC_DIR/.git" "$APP_DIR/"
+  fi
 fi
 chmod +x "$APP_DIR"/scripts/*.sh "$APP_DIR"/scripts/modules/*.sh "$APP_DIR"/scripts/hooks/*.sh
 

@@ -221,13 +221,21 @@ Most services rely on open-source protocol implementations, so please note these
    sudo apt-get install -y git
    sudo apt-get install -y linuxptp ethtool avahi-utils
    ```
-5. Clone the repository and run the installer:
-   ```bash
-   git clone https://github.com/danceden99-ops/hydra-sound.git
-   cd hydra-sound
-   sudo bash scripts/install.sh
-   ```
-   > **Prebuilt ARM64 Binaries:** `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
+5. Clone the repository and run the installer for your node type:
+   - **Full Package (Standalone or DBA Master — all streaming renderers + DSP):**
+     ```bash
+     git clone https://github.com/danceden99-ops/hydra-sound.git
+     cd hydra-sound
+     sudo bash scripts/install.sh
+     ```
+   - **Slim `dba-slave` Package (Dedicated Rear DBA Slave — AES67 RX, CamillaDSP, & PTP only):**
+     ```bash
+     git clone https://github.com/danceden99-ops/hydra-sound.git
+     cd hydra-sound
+     sudo bash scripts/install.sh --profile dba-slave
+     ```
+     > **What `--profile dba-slave` does:** Skips installing streaming renderers (`shairport-sync`, `gmediarender`, `librespot`, `pibuz`, `squeezelite`, `bluealsa`, `shanocast`), locks the node to `slave_dba` (standalone/master modes disabled), exposes the **Audio Output** tab on the Slave GUI for selecting your rear DAC and resampling/dither settings, and configures future in-app updates to pull only the slim `hydra-sound-arm64-dba-slave.tar.gz` bundle.
+   > **Prebuilt ARM64 Binaries:** For `full` installs, `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
 6. Open the Web GUI from any device on your LAN:
    ```text
    http://hydrasound.local:8000

@@ -214,6 +214,33 @@ async def lifespan(app: FastAPI):
 
     async def _handle_ir_action(action: str) -> None:
         cur_cfg = config_store.get()
+        if action in ("input_select", "input_release", "input_toggle"):
+            usb_in = orchestrator.renderers.get("usb_input")
+            if usb_in is None:
+                logger.warning("IR %s ignored: input adapter unavailable.", action)
+                return
+            want_active = (
+                True
+                if action == "input_select"
+                else (False if action == "input_release" else not usb_in.active_routing)
+            )
+            if want_active:
+                net_st = await asyncio.to_thread(network_manager.get_status, cur_cfg.network)
+                origin_ip = str(net_st.get("ip_address") or "127.0.0.1")
+                ptp_st = ptp_manager.get_status_dict().get("status", {})
+                gm_id = str(ptp_st.get("gm_id") or cur_cfg.dba.ptp_gm_id or "")
+                res = await usb_in.activate_routing(
+                    cur_cfg,
+                    orchestrator,
+                    origin_ip=origin_ip,
+                    ptp_gm_id=gm_id,
+                    priority=True,
+                )
+                logger.info("IR %s -> activate_routing: %s", action, res)
+            else:
+                res = await usb_in.deactivate_routing(cur_cfg, orchestrator)
+                logger.info("IR %s -> deactivate_routing: %s", action, res)
+            return
         if cur_cfg.volume.mode == "disabled":
             logger.info("Ignoring IR %s because Volume Mode is Disabled.", action)
             return
@@ -452,6 +479,7 @@ async def ws_status(websocket: WebSocket) -> None:
                     "renderers": state.orchestrator.get_renderers_status(cfg),
                     "bluetooth": state.orchestrator.renderers["bluetooth"].get_status(),
                     "usb_input": state.orchestrator.renderers["usb_input"].get_status(cfg),
+                    "input_priority_locked": state.orchestrator.input_priority_locked,
                     "audio_health": await get_audio_health(state, cfg),
                     "node_role": cfg.system.node_role,
                     "ptp": state.ptp_manager.get_status_dict(),

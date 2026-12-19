@@ -497,18 +497,140 @@ def _extract_stream0_capture_section(stream0_text: str) -> str:
     return "\n".join(lines)
 
 
-def _parse_capture_stream_info(capture_text: str) -> dict:
-    """Parse supported CamillaDSP formats and sample rates from a stream0 Capture section."""
-    formats = list(parse_camilla_formats(capture_text))
+def _classify_capture_kind(text: str) -> str:
+    """Heuristically classify a capture device as 'dante', 'spdif', or 'analog'."""
+    low = (text or "").lower()
+    if any(k in low for k in ("avio", "dante", "audinate")):
+        return "dante"
+    if any(
+        k in low
+        for k in (
+            "spdif",
+            "s/pdif",
+            "iec958",
+            "toslink",
+            "optical",
+            "coax",
+            "wm8804",
+            "digi",
+            "aes/ebu",
+        )
+    ):
+        return "spdif"
+    return "analog"
+
+
+def _probe_capture_hw_dump(device_id: str) -> str:
+    """Probe capture hw_params for non-USB HAT/I2S devices lacking /proc/asound/cardX/stream0."""
+    try:
+        res = subprocess.run(
+            ["arecord", "-D", device_id, "--dump-hw-params", "-d", "1", "/dev/null"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        raw = (res.stderr or "") + "\n" + (res.stdout or "")
+        lines = [
+            ln
+            for ln in raw.splitlines()
+            if any(k in ln for k in ("ACCESS:", "FORMAT:", "CHANNELS:", "RATE:", "Rates:"))
+        ]
+        return "\n".join(lines).strip()
+    except Exception:
+        return ""
+
+
+def _parse_capture_rates_from_text(text: str) -> list[int]:
     rates_set: set[int] = set()
-    for line in capture_text.splitlines():
+    for line in (text or "").splitlines():
         s = line.strip()
         if s.startswith("Rates:"):
             for tok in re.findall(r"\d+", s):
                 val = int(tok)
                 if 8000 <= val <= 768000:
                     rates_set.add(val)
-    rates = sorted(rates_set)
+        elif s.startswith("RATE:"):
+            bracket = re.search(r"\[(\d+)\s+(\d+)\]", s)
+            if bracket:
+                lo, hi = int(bracket.group(1)), int(bracket.group(2))
+                for r in _STANDARD_RATES:
+                    if lo <= r <= hi:
+                        rates_set.add(r)
+            else:
+                for tok in re.findall(r"\d+", s):
+                    val = int(tok)
+                    if 8000 <= val <= 768000:
+                        rates_set.add(val)
+    return sorted(rates_set)
+
+
+def probe_capture_hw_params(card_or_device: str) -> ActiveAlsaFormat:
+    """Read `/proc/asound/cardX/pcmYc/sub0/hw_params` for an active capture stream."""
+    m = re.match(r"^(?:hw|plughw):(?:CARD=([^,]+),DEV=(\d+)|(\d+),(\d+))$", card_or_device.strip())
+    if not m:
+        return ActiveAlsaFormat()
+    if m.group(1) is not None:
+        card_ref, dev = m.group(1), m.group(2)
+        card = card_ref
+        if not card_ref.isdigit():
+            for p in Path("/proc/asound").glob("card*/id"):
+                try:
+                    if p.read_text(encoding="utf-8").strip() == card_ref:
+                        card = p.parent.name.replace("card", "")
+                        break
+                except Exception:
+                    continue
+    else:
+        card, dev = m.group(3), m.group(4)
+    hw_params = Path(f"/proc/asound/card{card}/pcm{dev}c/sub0/hw_params")
+    if not hw_params.exists():
+        return ActiveAlsaFormat()
+    try:
+        content = hw_params.read_text(encoding="utf-8")
+        if "closed" in content:
+            return ActiveAlsaFormat()
+        fmt = None
+        rate = None
+        channels = None
+        for line in content.splitlines():
+            if line.startswith("format:"):
+                fmt = line.split(":", 1)[1].strip()
+            elif line.startswith("rate:"):
+                rate_str = line.split(":", 1)[1].strip().split()[0]
+                rate = int(rate_str)
+            elif line.startswith("channels:"):
+                channels = int(line.split(":", 1)[1].strip())
+        return ActiveAlsaFormat(
+            format=fmt, rate=rate, channels=channels, bit_depth=_format_to_bits(fmt)
+        )
+    except Exception:
+        return ActiveAlsaFormat()
+
+
+def select_capture_format_for_depth(supported_formats: list[str], target_bit_depth: int) -> str:
+    """Pick the best hardware-supported CamillaDSP/ALSA format matching `target_bit_depth`."""
+    if not supported_formats:
+        return {16: "S16_LE", 24: "S24_3_LE", 32: "S32_LE"}.get(target_bit_depth, "S32_LE")
+    if target_bit_depth == 16:
+        for cand in ("S16_LE", "S24_3_LE", "S24_4_RJ_LE", "S32_LE"):
+            if cand in supported_formats:
+                return cand
+    elif target_bit_depth == 24:
+        for cand in ("S24_3_LE", "S24_4_RJ_LE", "S32_LE", "S16_LE"):
+            if cand in supported_formats:
+                return cand
+    else:
+        for cand in ("S32_LE", "S24_3_LE", "S24_4_RJ_LE", "S16_LE"):
+            if cand in supported_formats:
+                return cand
+    return supported_formats[0]
+
+
+def _parse_capture_stream_info(capture_text: str) -> dict:
+    """Parse supported CamillaDSP formats and sample rates from a stream0/hw_params Capture section."""
+    formats = list(parse_camilla_formats(capture_text))
+    rates = _parse_capture_rates_from_text(capture_text)
     return {
         "formats": formats,
         "rates": rates,
@@ -540,7 +662,7 @@ def _get_usb_sysfs_metadata(card: str | int) -> dict[str, str]:
 
 
 def list_capture_devices() -> list[dict]:
-    """Enumerate ALSA USB audio capture endpoints (including Dante AVIO USB adapters)."""
+    """Enumerate all non-Loopback ALSA capture endpoints (USB, Line-In, S/PDIF HAT, Dante AVIO)."""
     try:
         res = subprocess.run(
             ["arecord", "-l"],
@@ -567,8 +689,9 @@ def list_capture_devices() -> list[dict]:
 
         if "loopback" in card_id_raw.lower() or "loopback" in card_name.lower():
             continue
-        if not _is_sysfs_usb_card(card):
-            continue
+
+        is_usb = _is_sysfs_usb_card(card)
+        alsa_hw_id = f"hw:CARD={card_id_raw},DEV={dev}"
 
         stream0 = Path(f"/proc/asound/card{card}/stream0")
         capture_text = ""
@@ -579,12 +702,17 @@ def list_capture_devices() -> list[dict]:
                 )
             except Exception:
                 capture_text = ""
+        if not capture_text:
+            capture_text = _probe_capture_hw_dump(alsa_hw_id)
 
         parsed = _parse_capture_stream_info(capture_text)
-        usb_meta = _get_usb_sysfs_metadata(card)
-        combined = f"{card_id_raw} {card_name} {usb_meta['model_name']} {usb_meta['vendor_name']}".lower()
-        is_dante = "avio" in combined or "dante" in combined or "audinate" in combined
-        alsa_hw_id = f"hw:CARD={card_id_raw},DEV={dev}"
+        usb_meta = _get_usb_sysfs_metadata(card) if is_usb else {"serial": "", "vendor_name": "", "model_name": ""}
+        combined = f"{card_id_raw} {card_name} {dev_name} {usb_meta['model_name']} {usb_meta['vendor_name']}"
+        input_kind = _classify_capture_kind(combined)
+        is_dante = input_kind == "dante"
+        bit_depths = sorted(
+            {b for b in (_format_to_bits(f) for f in parsed["formats"]) if b is not None}
+        )
 
         devices.append(
             {
@@ -596,11 +724,14 @@ def list_capture_devices() -> list[dict]:
                 "name": card_name,
                 "subdevice_name": dev_name,
                 "description": f"{usb_meta['model_name'] or card_name} — {dev_name} ({alsa_hw_id})",
+                "is_usb": is_usb,
                 "is_dante_avio": is_dante,
+                "input_kind": input_kind,
                 "usb_serial": usb_meta["serial"],
                 "vendor_name": usb_meta["vendor_name"],
                 "model_name": usb_meta["model_name"] or card_name,
                 "formats": parsed["formats"],
+                "bit_depths": bit_depths,
                 "sample_rates": parsed["rates"],
                 "preferred_format": parsed["preferred_format"],
                 "preferred_rate": parsed["preferred_rate"],

@@ -56,6 +56,9 @@ class IRConfig(BaseModel):
     flirc_key_vol_up: str = "KEY_VOLUMEUP"
     flirc_key_vol_down: str = "KEY_VOLUMEDOWN"
     flirc_key_mute: str = "KEY_MUTE"
+    flirc_key_input_select: str = "KEY_F10"
+    flirc_key_input_release: str = "KEY_F11"
+    flirc_key_input_toggle: str = "KEY_F12"
     gpio_keymap: dict[str, int] = Field(default_factory=dict)
 
 
@@ -150,17 +153,35 @@ class BluetoothConfig(BaseModel):
 
 
 class USBInputConfig(BaseModel):
-    """Configuration model for Audinate Dante AVIO and UAC Capture interfaces."""
+    """Configuration model for Analog Line, S/PDIF Digital, Dante AVIO, and UAC capture inputs."""
 
     enabled: bool = False
+    input_type: Literal["auto", "analog", "spdif"] = "auto"
     device_id: str = ""
-    device_name: str = "Dante AVIO USB"
+    device_name: str = "Line / S/PDIF / USB Input"
     alsa_card_id: str = ""
     usb_serial: str = ""
     sample_rate: int = Field(default=48000, ge=8000, le=384000)
+    bit_depth: Literal[16, 24, 32] = 24
     channels: int = Field(default=2, ge=1, le=2)
+    route_to_output: bool = True
+    forward_aes67: bool = False
+    aes67_multicast_group: str = "239.69.20.1"
+    aes67_port: int = Field(default=5004, ge=1024, le=65535)
+    aes67_encoding: Literal["L16", "L24"] = "L24"
+    aes67_ptime_ms: float = Field(default=1.0, ge=0.25, le=4.0)
+    aes67_stream_name: str = "Hydra Sound Input"
     auto_detect_signal: bool = False
     signal_threshold_db: float = Field(default=-60.0, ge=-100.0, le=-10.0)
+
+    @field_validator("aes67_multicast_group")
+    @classmethod
+    def _check_input_aes67_group(cls, v: str) -> str:
+        v = v.strip() or "239.69.20.1"
+        try:
+            return str(ipaddress.IPv4Address(v))
+        except ValueError as exc:
+            raise ValueError("AES67 multicast group must be a valid IPv4 address") from exc
 
 
 class VBANConfig(BaseModel):

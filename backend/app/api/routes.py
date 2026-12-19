@@ -1286,19 +1286,33 @@ async def get_usb_input_status(request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     usb_in = state.orchestrator.renderers.get("usb_input")
-    return usb_in.get_status(cfg) if usb_in is not None else {"enabled": False, "routing": False}
+    if usb_in is None:
+        return {"enabled": False, "routing": False, "priority_locked": False}
+    st = usb_in.get_status(cfg)
+    st["priority_locked"] = bool(state.orchestrator.input_priority_locked)
+    return st
 
 
 @router.post("/inputs/usb/toggle")
 async def toggle_usb_input_routing(payload: USBInputToggleRequest, request: Request) -> dict:
-    """Start or stop the CamillaDSP capture-to-playback bridge for Dante AVIO / USB Audio In."""
+    """Activate (with priority lock) or release the Line / S/PDIF / USB / Dante AVIO input."""
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     usb_in = state.orchestrator.renderers.get("usb_input")
     if usb_in is None:
-        raise HTTPException(status_code=404, detail="USB input adapter unavailable")
+        raise HTTPException(status_code=404, detail="Input adapter unavailable")
     if payload.active:
-        res = await usb_in.activate_routing(cfg, state.orchestrator)
+        net_st = await asyncio.to_thread(state.network_manager.get_status, cfg.network)
+        origin_ip = str(net_st.get("ip_address") or "127.0.0.1")
+        ptp_st = state.ptp_manager.get_status_dict().get("status", {})
+        gm_id = str(ptp_st.get("gm_id") or cfg.dba.ptp_gm_id or "")
+        res = await usb_in.activate_routing(
+            cfg,
+            state.orchestrator,
+            origin_ip=origin_ip,
+            ptp_gm_id=gm_id,
+            priority=True,
+        )
         if not res.get("ok"):
             raise HTTPException(status_code=409, detail=str(res.get("error") or "Routing failed"))
         return {"status": "ok", **res}

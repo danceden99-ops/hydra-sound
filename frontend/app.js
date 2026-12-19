@@ -580,7 +580,16 @@ async function loadInitialConfig() {
   $("bt-auto-trust").checked = bt.auto_trust !== false;
   const ui = cfg.renderers.usb_input || {};
   $("usb-in-enabled").checked = Boolean(ui.enabled);
+  if ($("usb-in-type")) $("usb-in-type").value = ui.input_type || "auto";
   $("usb-in-rate").value = String(ui.sample_rate ?? 48000);
+  if ($("usb-in-bits")) $("usb-in-bits").value = String(ui.bit_depth ?? 24);
+  if ($("usb-in-route-output")) $("usb-in-route-output").checked = ui.route_to_output !== false;
+  if ($("usb-in-forward-aes67")) $("usb-in-forward-aes67").checked = Boolean(ui.forward_aes67);
+  if ($("usb-in-aes67-group")) $("usb-in-aes67-group").value = ui.aes67_multicast_group || "239.69.20.1";
+  if ($("usb-in-aes67-port")) $("usb-in-aes67-port").value = String(ui.aes67_port ?? 5004);
+  if ($("usb-in-aes67-encoding")) $("usb-in-aes67-encoding").value = ui.aes67_encoding || "L24";
+  if ($("usb-in-aes67-name")) $("usb-in-aes67-name").value = ui.aes67_stream_name || "Hydra Sound Input";
+  syncUsbInFieldVisibility();
   await refreshCaptureDevices(ui.device_id || "");
   updateInputBlocks(liveStatus.bluetooth, liveStatus.usb_input);
   const sl = cfg.renderers.slimproto || {};
@@ -970,9 +979,17 @@ $("save-services").addEventListener("click", async () => {
     },
     usb_input: {
       enabled: $("usb-in-enabled").checked,
+      input_type: $("usb-in-type")?.value || "auto",
       device_id: $("usb-in-device").value,
-      device_name: $("usb-in-device").options[$("usb-in-device").selectedIndex]?.textContent || "Dante AVIO USB",
+      device_name: $("usb-in-device").options[$("usb-in-device").selectedIndex]?.textContent || "Line / S/PDIF / USB Input",
       sample_rate: Number($("usb-in-rate").value) || 48000,
+      bit_depth: Number($("usb-in-bits")?.value) || 24,
+      route_to_output: $("usb-in-route-output") ? $("usb-in-route-output").checked : true,
+      forward_aes67: $("usb-in-forward-aes67") ? $("usb-in-forward-aes67").checked : false,
+      aes67_multicast_group: $("usb-in-aes67-group")?.value.trim() || "239.69.20.1",
+      aes67_port: Number($("usb-in-aes67-port")?.value) || 5004,
+      aes67_encoding: $("usb-in-aes67-encoding")?.value || "L24",
+      aes67_stream_name: $("usb-in-aes67-name")?.value.trim() || "Hydra Sound Input",
     },
     vban: {
       enabled: $("vban-enabled").checked,
@@ -2550,23 +2567,48 @@ function updateInputBlocks(bt, usbIn) {
       }
     }
     if (btn) {
-      btn.textContent = usbRoutingActive ? "Disconnect" : "Route Input";
+      btn.textContent = usbRoutingActive ? "Release to Streaming" : "Activate Input (Override)";
       btn.className = usbRoutingActive ? "btn btn-sm btn-danger" : "btn btn-sm btn-primary";
       btn.disabled = !usbIn.enabled || (!usbRoutingActive && !hwPresent);
     }
     if (txt) {
       if (usbRoutingActive) {
-        txt.textContent = `Active: ${usbIn.capture_device || "USB Capture"} @ ${(usbIn.sample_rate / 1000).toFixed(1)} kHz`;
+        const modeMap = {
+          bypass: "Bit-Perfect Bypass",
+          dsp_bridge: "DSP (Room EQ/FIR)",
+          relay_bypass: "Bypass + AES67 TX",
+          relay_dsp: "DSP + AES67 TX",
+          aes67_only: "AES67 TX Only",
+        };
+        const mLabel = modeMap[usbIn.mode] || usbIn.mode || "Active";
+        const pkts = usbIn.aes67_tx && usbIn.aes67_tx.running ? ` · ${usbIn.aes67_tx.packets_sent} pkts` : "";
+        txt.textContent = `${mLabel}: ${usbIn.capture_device || "Input"} @ ${(usbIn.sample_rate / 1000).toFixed(1)} kHz / ${usbIn.bit_depth || 24}-bit${pkts}`;
       } else if (usbIn.enabled && !hwPresent) {
-        txt.textContent = "No recognized Dante AVIO / USB capture hardware detected.";
+        txt.textContent = "No audio capture hardware detected.";
       } else if (usbIn.enabled && usbIn.detected_device) {
-        txt.textContent = `Detected: ${usbIn.detected_device}`;
+        const kindTag = usbIn.detected_kind === "spdif" ? " [S/PDIF]" : (usbIn.detected_kind === "dante" ? " [Dante]" : "");
+        txt.textContent = `Detected: ${usbIn.detected_device}${kindTag}`;
       } else {
         txt.textContent = "";
       }
     }
   }
 }
+
+function syncUsbInFieldVisibility() {
+  const aesOpts = $("usb-in-aes67-opts");
+  const fwd = $("usb-in-forward-aes67");
+  if (aesOpts && fwd) {
+    aesOpts.style.display = fwd.checked ? "" : "none";
+  }
+  const typeSel = $("usb-in-type");
+  const isSpdif = typeSel && typeSel.value === "spdif";
+  if ($("usb-in-rate")) $("usb-in-rate").disabled = Boolean(isSpdif);
+  if ($("usb-in-bits")) $("usb-in-bits").disabled = Boolean(isSpdif);
+}
+
+$("usb-in-forward-aes67")?.addEventListener("change", syncUsbInFieldVisibility);
+$("usb-in-type")?.addEventListener("change", syncUsbInFieldVisibility);
 
 async function refreshCaptureDevices(selectedId = null) {
   const sel = $("usb-in-device");
@@ -2580,12 +2622,15 @@ async function refreshCaptureDevices(selectedId = null) {
     autoOpt.value = "";
     autoOpt.textContent = devs.some((d) => d.is_dante_avio)
       ? "Auto-detect Dante AVIO USB (detected)"
-      : "Auto-detect Dante AVIO / USB Capture";
+      : devs.some((d) => d.input_kind === "spdif")
+        ? "Auto-detect S/PDIF Capture (detected)"
+        : "Auto-detect (Dante / S/PDIF / First Capture)";
     sel.appendChild(autoOpt);
     devs.forEach((d) => {
       const opt = document.createElement("option");
       opt.value = d.alsa_device;
-      opt.textContent = (d.is_dante_avio ? "[Dante AVIO] " : "") + d.description;
+      const prefix = d.is_dante_avio ? "[Dante AVIO] " : (d.input_kind === "spdif" ? "[S/PDIF] " : "");
+      opt.textContent = prefix + d.description;
       sel.appendChild(opt);
     });
     if (keep && devs.some((d) => d.alsa_device === keep)) {
@@ -2605,11 +2650,11 @@ $("btn-usb-in-toggle")?.addEventListener("click", async () => {
   try {
     const res = await api("/api/inputs/usb/toggle", "POST", { active: !usbRoutingActive });
     if (res.status === "ok" || res.ok) {
-      showToast(res.routing ? "USB / Dante AVIO input routed" : "USB / Dante AVIO input disconnected");
+      showToast(res.routing ? "Input active (streaming preempted until released)" : "Input released back to streaming");
       const st = await api("/api/inputs/usb/status");
       updateInputBlocks(null, st);
     } else {
-      showToast(res.detail || res.error || "Could not toggle USB input");
+      showToast(res.detail || res.error || "Could not toggle input");
     }
   } finally {
     btn.disabled = false;
