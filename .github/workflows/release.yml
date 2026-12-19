@@ -74,6 +74,8 @@ jobs:
           sha256sum hydra-sound-arm64-binaries.tar.gz > hydra-sound-arm64-binaries.tar.gz.sha256
           tar -czvf hydra-sound-arm64-dba-slave.tar.gz -C ./dist/bin libasound_module_pcm_cdsp.so
           sha256sum hydra-sound-arm64-dba-slave.tar.gz > hydra-sound-arm64-dba-slave.tar.gz.sha256
+          tar -czvf hydra-sound-arm64-aes67-bridge.tar.gz -C ./dist/bin libasound_module_pcm_cdsp.so
+          sha256sum hydra-sound-arm64-aes67-bridge.tar.gz > hydra-sound-arm64-aes67-bridge.tar.gz.sha256
 
       - name: Build bluez-alsa bundle (Debian Trixie ABI)
         run: |
@@ -146,6 +148,8 @@ jobs:
             hydra-sound-arm64-binaries.tar.gz.sha256
             hydra-sound-arm64-dba-slave.tar.gz
             hydra-sound-arm64-dba-slave.tar.gz.sha256
+            hydra-sound-arm64-aes67-bridge.tar.gz
+            hydra-sound-arm64-aes67-bridge.tar.gz.sha256
             bluealsa-arm64.tar.gz
             bluealsa-arm64.tar.gz.sha256
             shanocast-arm64.tar.gz

@@ -173,3 +173,29 @@ def test_start_enabled_renderers_preserves_active_input_pipeline() -> None:
     orch.start_enabled_renderers(cfg)
     pipeline.apply.assert_not_called()
 
+
+def test_aes67_bridge_profile_enforces_no_eq_and_only_input_aes67() -> None:
+    cfg = HydraConfig(
+        system={"install_profile": "aes67_bridge", "node_role": "master"},
+        eq={"enabled": True, "active_preset_id": "p1"},
+    )
+    assert cfg.system.install_profile == "aes67_bridge"
+    assert cfg.system.node_role == "standalone"
+    assert cfg.eq.enabled is False
+    assert cfg.eq.active_preset_id is None
+    assert cfg.renderers.spotify.enabled is False
+    assert cfg.renderers.qobuz.enabled is False
+    assert cfg.renderers.airplay.enabled is False
+    assert cfg.renderers.dlna.enabled is False
+    assert cfg.renderers.slimproto.enabled is False
+    assert cfg.renderers.googlecast.enabled is False
+    assert cfg.renderers.bluetooth.enabled is False
+    assert cfg.renderers.vban.enabled is False
+    # Input & AES67 RX remain configurable
+    cfg.renderers.usb_input.enabled = True
+    cfg.renderers.aes67.enabled = True
+    validated = HydraConfig.model_validate(cfg.model_dump())
+    assert validated.renderers.usb_input.enabled is True
+    assert validated.renderers.aes67.enabled is True
+
+

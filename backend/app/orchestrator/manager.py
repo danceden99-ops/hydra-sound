@@ -112,10 +112,18 @@ class StreamOrchestrator:
         else:
             self._active_capture_rate = 44100
         is_slave_dba = cfg.system.node_role == "slave_dba"
+        is_aes67_bridge = cfg.system.install_profile == "aes67_bridge"
         if is_slave_dba:
             logger.info("Slave DBA mode active: running AES67 receiver only (non-AES67 renderers stopped).")
+        elif is_aes67_bridge:
+            logger.info("AES67 Bridge profile active: running Line/S/PDIF/USB input and AES67 only.")
         for rid, renderer in self.renderers.items():
-            should_run = (rid == "aes67" and renderer.is_enabled(cfg)) if is_slave_dba else renderer.is_enabled(cfg)
+            if is_slave_dba:
+                should_run = rid == "aes67" and renderer.is_enabled(cfg)
+            elif is_aes67_bridge:
+                should_run = rid in ("usb_input", "aes67") and renderer.is_enabled(cfg)
+            else:
+                should_run = renderer.is_enabled(cfg)
             if should_run:
                 if (
                     previous_renderers is not None

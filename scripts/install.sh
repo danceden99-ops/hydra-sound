@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Hydra Sound — Raspberry Pi OS Lite (64-bit) / ARM64 Installer
 # Installs core dependencies, ALSA loopback, Avahi (hydrasound.local), CamillaDSP, and systemd service.
-# Usage: sudo bash scripts/install.sh [--profile full|dba-slave]
+# Usage: sudo bash scripts/install.sh [--profile full|dba-slave|aes67-bridge]
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Please run as root: sudo bash scripts/install.sh [--profile full|dba-slave]"
+  echo "Please run as root: sudo bash scripts/install.sh [--profile full|dba-slave|aes67-bridge]"
   exit 1
 fi
 
@@ -28,9 +28,11 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ "$PROFILE" == "dba-slave" ]]; then
   PROFILE="dba_slave"
+elif [[ "$PROFILE" == "aes67-bridge" ]]; then
+  PROFILE="aes67_bridge"
 fi
-if [[ "$PROFILE" != "full" && "$PROFILE" != "dba_slave" ]]; then
-  echo "Invalid profile '$PROFILE' (expected 'full' or 'dba-slave')."
+if [[ "$PROFILE" != "full" && "$PROFILE" != "dba_slave" && "$PROFILE" != "aes67_bridge" ]]; then
+  echo "Invalid profile '$PROFILE' (expected 'full', 'dba-slave', or 'aes67-bridge')."
   exit 1
 fi
 echo "Installing Hydra Sound with profile: $PROFILE"
@@ -109,6 +111,19 @@ if [[ "$PROFILE" == "dba_slave" && ! -f /etc/hydrasound/config.json ]]; then
   "system": {
     "install_profile": "dba_slave",
     "node_role": "slave_dba"
+  }
+}
+EOF
+elif [[ "$PROFILE" == "aes67_bridge" && ! -f /etc/hydrasound/config.json ]]; then
+  cat > /etc/hydrasound/config.json <<'EOF'
+{
+  "system": {
+    "install_profile": "aes67_bridge",
+    "node_role": "standalone"
+  },
+  "eq": {
+    "enabled": false,
+    "active_preset_id": null
   }
 }
 EOF

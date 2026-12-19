@@ -235,6 +235,13 @@ Most services rely on open-source protocol implementations, so please note these
      sudo bash scripts/install.sh --profile dba-slave
      ```
      > **What `--profile dba-slave` does:** Skips installing streaming renderers (`shairport-sync`, `gmediarender`, `librespot`, `pibuz`, `squeezelite`, `bluealsa`, `shanocast`), locks the node to `slave_dba` (standalone/master modes disabled), exposes the **Audio Output** tab on the Slave GUI for selecting your rear DAC and resampling/dither settings, and configures future in-app updates to pull only the slim `hydra-sound-arm64-dba-slave.tar.gz` bundle.
+   - **Slim `aes67-bridge` Package (Dedicated Network Audio Bridge — Line/S/PDIF/USB I/O & AES67 TX/RX only):**
+     ```bash
+     git clone https://github.com/danceden99-ops/hydra-sound.git
+     cd hydra-sound
+     sudo bash scripts/install.sh --profile aes67-bridge
+     ```
+     > **What `--profile aes67-bridge` does:** Skips installing streaming renderers (`shairport-sync`, `gmediarender`, `librespot`, `pibuz`, `squeezelite`, `bluealsa`, `shanocast`), disables Room EQ, FIR, and DBA Master/Slave modes, keeps **Line/S/PDIF/USB input**, **Audio Output**, **AES67 TX/RX**, and **bit-perfect / Hardware / Software volume control**, and configures future in-app updates to pull only the slim `hydra-sound-arm64-aes67-bridge.tar.gz` bundle.
    > **Prebuilt ARM64 Binaries:** For `full` installs, `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
 6. Open the Web GUI from any device on your LAN:
    ```text

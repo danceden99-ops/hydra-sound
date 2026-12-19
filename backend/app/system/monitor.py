@@ -629,10 +629,24 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
                 except subprocess.TimeoutExpired:
                     logger.warning("%s bundle update timed out after %ss; continuing.", label, timeout)
 
+            is_slim_profile = install_profile in ("dba_slave", "aes67_bridge")
             bundle_name = (
                 "hydra-sound-arm64-dba-slave.tar.gz"
                 if install_profile == "dba_slave"
-                else "hydra-sound-arm64-binaries.tar.gz"
+                else (
+                    "hydra-sound-arm64-aes67-bridge.tar.gz"
+                    if install_profile == "aes67_bridge"
+                    else "hydra-sound-arm64-binaries.tar.gz"
+                )
+            )
+            bundle_label = (
+                "arm64-dba-slave"
+                if install_profile == "dba_slave"
+                else (
+                    "arm64-aes67-bridge"
+                    if install_profile == "aes67_bridge"
+                    else "arm64-binaries"
+                )
             )
             asset_url = (
                 f"https://github.com/{repo.strip()}/releases/download/"
@@ -650,12 +664,12 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
                 '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
                 'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
                 '&& ([ -s /usr/local/bin/go-librespot.version ] || '
-                f'([ "{install_profile}" = "dba_slave" ] || ({curl} https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
+                f'([ "{is_slim_profile}" = "True" ] || ({curl} https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
                 '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true)))',
-                "arm64-dba-slave" if install_profile == "dba_slave" else "arm64-binaries",
+                bundle_label,
             )
             # Also refresh optional prebuilt bundles if already installed on this Pi (full profile only)
-            if install_profile != "dba_slave" and shutil.which("bluealsa"):
+            if not is_slim_profile and shutil.which("bluealsa"):
                 bash_script = Path(repo_root) / "scripts" / "modules" / "update_bluealsa.sh"
                 if bash_script.is_file():
                     bt_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/bluealsa-arm64.tar.gz"
@@ -674,7 +688,7 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
                         '&& (systemctl restart bluealsa.service || true)',
                         "bluealsa",
                     )
-            if install_profile != "dba_slave" and shutil.which("shanocast"):
+            if not is_slim_profile and shutil.which("shanocast"):
                 sc_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/shanocast-arm64.tar.gz"
                 _run_bundle_script(
                     f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '

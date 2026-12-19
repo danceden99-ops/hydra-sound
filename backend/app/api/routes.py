@@ -1494,6 +1494,11 @@ async def update_eq_config(payload: RoomEQConfig, request: Request) -> dict:
     state = request.app.state
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
+        if cfg.system.install_profile == "aes67_bridge":
+            raise HTTPException(
+                status_code=400,
+                detail="Room EQ and FIR are disabled in the aes67_bridge profile.",
+            )
         was_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
         cfg.eq = payload
         await _apply_eq_change_locked(state, cfg, was_dsp)
@@ -1908,6 +1913,11 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
                 raise HTTPException(
                     status_code=400,
                     detail="Standalone and Master modes are disabled in the dba_slave profile.",
+                )
+            if cfg.system.install_profile == "aes67_bridge" and payload.node_role != "standalone":
+                raise HTTPException(
+                    status_code=400,
+                    detail="DBA Master and Slave modes are disabled in the aes67_bridge profile.",
                 )
             cfg.system.node_role = payload.node_role
         if payload.ptp is not None:

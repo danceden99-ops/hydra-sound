@@ -77,14 +77,17 @@ window.addEventListener("beforeunload", (ev) => {
 });
 
 const SLAVE_LOCKED_TABS = new Set(["eq", "volume", "services", "ir"]);
+const BRIDGE_LOCKED_TABS = new Set(["eq", "dba"]);
 let dbaSlaveLockedMode = false;
 let dbaSlaveMasterIp = "";
+let aes67BridgeProfileMode = false;
 
 function syncSlaveModeTabs(data) {
   const ptpSt = (data && data.ptp && data.ptp.status) || {};
   const dba = (data && data.dba) || {};
   const isSlaveRole = Boolean(data) && data.node_role === "slave_dba";
   const isDbaSlaveProfile = Boolean(data) && data.install_profile === "dba_slave";
+  aes67BridgeProfileMode = Boolean(data) && data.install_profile === "aes67_bridge";
   const isSlaveSynced =
     isSlaveRole &&
     (ptpSt.lock_state === "SLAVE_LOCKED" || Boolean(dba.paired_master_ip));
@@ -92,14 +95,21 @@ function syncSlaveModeTabs(data) {
   dbaSlaveMasterIp = dba.paired_master_ip || "";
 
   document.querySelectorAll(".tab").forEach((btn) => {
-    const isMasterTab = SLAVE_LOCKED_TABS.has(btn.dataset.tab);
-    btn.classList.toggle("tab-slave-hidden", isSlaveRole && isMasterTab);
+    const tab = btn.dataset.tab;
+    const hideForSlave = isSlaveRole && SLAVE_LOCKED_TABS.has(tab);
+    const hideForBridge = aes67BridgeProfileMode && BRIDGE_LOCKED_TABS.has(tab);
+    btn.classList.toggle("tab-slave-hidden", hideForSlave || hideForBridge);
     btn.classList.toggle("tab-slave-disabled", false);
-    btn.setAttribute("aria-disabled", isSlaveRole && isMasterTab ? "true" : "false");
+    btn.setAttribute("aria-disabled", hideForSlave || hideForBridge ? "true" : "false");
   });
 
   if ($("btn-dba-exit-slave")) {
     $("btn-dba-exit-slave").hidden = !isSlaveRole || isDbaSlaveProfile;
+  }
+
+  const quickEq = $("quick-eq-select");
+  if (quickEq && quickEq.closest(".quick-eq-bar, .row-actions, label")) {
+    quickEq.closest(".quick-eq-bar, .row-actions, label").hidden = aes67BridgeProfileMode;
   }
 
   if (isSlaveRole) {
@@ -109,6 +119,14 @@ function syncSlaveModeTabs(data) {
       const dbaBtn = document.querySelector('.tab[data-tab="dba"]');
       if (dbaBtn) dbaBtn.classList.add("active");
       if ($("tab-dba")) $("tab-dba").classList.add("active");
+    }
+  } else if (aes67BridgeProfileMode) {
+    const activeTab = document.querySelector(".tab.active");
+    if (activeTab && BRIDGE_LOCKED_TABS.has(activeTab.dataset.tab)) {
+      document.querySelectorAll(".tab, .tab-panel").forEach((el) => el.classList.remove("active"));
+      const audioBtn = document.querySelector('.tab[data-tab="audio"]');
+      if (audioBtn) audioBtn.classList.add("active");
+      if ($("tab-audio")) $("tab-audio").classList.add("active");
     }
   }
 }
