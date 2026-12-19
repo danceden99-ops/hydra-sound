@@ -494,6 +494,39 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
             req = DBANudgeRequest(rear_delay_ms=105.45)
             self.assertAlmostEqual(req.rear_delay_ms or 0.0, 105.45, places=2)
 
+    def test_dba_slave_profile_enforces_slave_role_and_blocks_standalone(self) -> None:
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from app.api.routes import (
+            DBAConfigUpdateRequest,
+            switch_slave_to_full_mode,
+            update_dba_config,
+        )
+        from app.config import HydraConfig
+        from fastapi import HTTPException
+
+        cfg = HydraConfig.model_validate({"system": {"install_profile": "dba_slave", "node_role": "standalone"}})
+        self.assertEqual(cfg.system.node_role, "slave_dba")
+
+        req = SimpleNamespace(
+            app=SimpleNamespace(
+                state=SimpleNamespace(
+                    config_store=SimpleNamespace(get=lambda: cfg, save=MagicMock()),
+                    ptp_manager=MagicMock(),
+                    dba_discovery=MagicMock(),
+                )
+            )
+        )
+        with self.assertRaises(HTTPException) as ctx1:
+            asyncio.run(update_dba_config(DBAConfigUpdateRequest(node_role="standalone"), req))
+        self.assertEqual(ctx1.exception.status_code, 400)
+
+        with self.assertRaises(HTTPException) as ctx2:
+            asyncio.run(switch_slave_to_full_mode(req))
+        self.assertEqual(ctx2.exception.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

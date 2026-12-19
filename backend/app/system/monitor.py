@@ -523,7 +523,7 @@ async def list_github_releases(repo: str, limit: int = 15) -> list[dict[str, obj
         return []
 
 
-def install_github_release(repo: str, tag: str) -> dict[str, object]:
+def install_github_release(repo: str, tag: str, install_profile: str = "full") -> dict[str, object]:
     """Checkout a selected GitHub release tag (or `main` branch) and reinstall requirements."""
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo.strip()):
         return {"ok": False, "error": "Invalid GitHub repository format (expected owner/repo)."}
@@ -629,28 +629,33 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
                 except subprocess.TimeoutExpired:
                     logger.warning("%s bundle update timed out after %ss; continuing.", label, timeout)
 
+            bundle_name = (
+                "hydra-sound-arm64-dba-slave.tar.gz"
+                if install_profile == "dba_slave"
+                else "hydra-sound-arm64-binaries.tar.gz"
+            )
             asset_url = (
                 f"https://github.com/{repo.strip()}/releases/download/"
-                f"{clean_tag}/hydra-sound-arm64-binaries.tar.gz"
+                f"{clean_tag}/{bundle_name}"
             )
             sha_url = f"{asset_url}.sha256"
             _run_bundle_script(
                 f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '
-                f'{curl} "{asset_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz" '
-                f'&& {curl} "{sha_url}" -o "$TMP/hydra-sound-arm64-binaries.tar.gz.sha256" '
-                '&& (cd "$TMP" && sha256sum -c hydra-sound-arm64-binaries.tar.gz.sha256) '
-                '&& tar -xzf "$TMP/hydra-sound-arm64-binaries.tar.gz" -C /usr/local/bin '
+                f'{curl} "{asset_url}" -o "$TMP/{bundle_name}" '
+                f'&& {curl} "{sha_url}" -o "$TMP/{bundle_name}.sha256" '
+                f'&& (cd "$TMP" && sha256sum -c {bundle_name}.sha256) '
+                f'&& tar -xzf "$TMP/{bundle_name}" -C /usr/local/bin '
                 '&& chmod +x /usr/local/bin/librespot /usr/local/bin/pibuz /usr/local/bin/go-librespot 2>/dev/null || true '
                 '&& ([ ! -f /usr/local/bin/libasound_module_pcm_cdsp.so ] || '
                 '(mkdir -p /usr/lib/aarch64-linux-gnu/alsa-lib && '
                 'mv -f /usr/local/bin/libasound_module_pcm_cdsp.so /usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_cdsp.so)) '
                 '&& ([ -s /usr/local/bin/go-librespot.version ] || '
-                f'({curl} https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
-                '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true))',
-                "arm64-binaries",
+                f'([ "{install_profile}" = "dba_slave" ] || ({curl} https://api.github.com/repos/devgianlu/go-librespot/releases/latest '
+                '| sed -n \'s/.*"tag_name": *"\\([^"]*\\)".*/\\1/p\' > /usr/local/bin/go-librespot.version || true)))',
+                "arm64-dba-slave" if install_profile == "dba_slave" else "arm64-binaries",
             )
-            # Also refresh optional prebuilt bundles if already installed on this Pi
-            if shutil.which("bluealsa"):
+            # Also refresh optional prebuilt bundles if already installed on this Pi (full profile only)
+            if install_profile != "dba_slave" and shutil.which("bluealsa"):
                 bash_script = Path(repo_root) / "scripts" / "modules" / "update_bluealsa.sh"
                 if bash_script.is_file():
                     bt_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/bluealsa-arm64.tar.gz"
@@ -669,7 +674,7 @@ def install_github_release(repo: str, tag: str) -> dict[str, object]:
                         '&& (systemctl restart bluealsa.service || true)',
                         "bluealsa",
                     )
-            if shutil.which("shanocast"):
+            if install_profile != "dba_slave" and shutil.which("shanocast"):
                 sc_url = f"https://github.com/{repo.strip()}/releases/download/{clean_tag}/shanocast-arm64.tar.gz"
                 _run_bundle_script(
                     f'TMP=$(mktemp -d); trap \'rm -rf "$TMP"\' EXIT; '

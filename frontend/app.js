@@ -76,7 +76,7 @@ window.addEventListener("beforeunload", (ev) => {
   ev.returnValue = "";  // the browser shows its own "Leave site?" prompt
 });
 
-const SLAVE_LOCKED_TABS = new Set(["audio", "eq", "volume", "services", "ir"]);
+const SLAVE_LOCKED_TABS = new Set(["eq", "volume", "services", "ir"]);
 let dbaSlaveLockedMode = false;
 let dbaSlaveMasterIp = "";
 
@@ -84,6 +84,7 @@ function syncSlaveModeTabs(data) {
   const ptpSt = (data && data.ptp && data.ptp.status) || {};
   const dba = (data && data.dba) || {};
   const isSlaveRole = Boolean(data) && data.node_role === "slave_dba";
+  const isDbaSlaveProfile = Boolean(data) && data.install_profile === "dba_slave";
   const isSlaveSynced =
     isSlaveRole &&
     (ptpSt.lock_state === "SLAVE_LOCKED" || Boolean(dba.paired_master_ip));
@@ -98,7 +99,7 @@ function syncSlaveModeTabs(data) {
   });
 
   if ($("btn-dba-exit-slave")) {
-    $("btn-dba-exit-slave").hidden = !isSlaveRole;
+    $("btn-dba-exit-slave").hidden = !isSlaveRole || isDbaSlaveProfile;
   }
 
   if (isSlaveRole) {
@@ -2689,8 +2690,19 @@ function updateDBAUIFromStatus(data) {
     dbaHasSavedSweeps = data.has_saved_sweeps;
   }
   const role = data.node_role || "standalone";
-  if ($("dba-node-role") && document.activeElement !== $("dba-node-role")) {
-    $("dba-node-role").value = role;
+  const isDbaSlaveProfile = data.install_profile === "dba_slave";
+  const roleSel = $("dba-node-role");
+  if (roleSel) {
+    Array.from(roleSel.options).forEach((opt) => {
+      if (opt.value !== "slave_dba") opt.disabled = isDbaSlaveProfile;
+    });
+    roleSel.disabled = isDbaSlaveProfile;
+    roleSel.title = isDbaSlaveProfile
+      ? "This node is running the dba_slave release profile (standalone/master disabled)."
+      : "";
+    if (document.activeElement !== roleSel) {
+      roleSel.value = isDbaSlaveProfile ? "slave_dba" : role;
+    }
   }
   const ptp = data.ptp || {};
   const caps = ptp.capabilities || {};

@@ -300,6 +300,7 @@ class SystemConfig(BaseModel):
     # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
     volatile_journal: bool = True
     node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
+    install_profile: Literal["full", "dba_slave"] = "full"
     node_uuid: str = ""
     disable_wifi_bt: bool = False
     zram_enabled: bool = False
@@ -447,6 +448,12 @@ class HydraConfig(BaseModel):
     ptp: PTPConfig = Field(default_factory=PTPConfig)
     dba: DBAConfig = Field(default_factory=DBAConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
+
+    @model_validator(mode="after")
+    def _enforce_install_profile(self) -> HydraConfig:
+        if self.system.install_profile == "dba_slave":
+            self.system.node_role = "slave_dba"
+        return self
 
 
 class ConfigStore:

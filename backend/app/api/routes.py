@@ -164,6 +164,7 @@ async def get_status(request: Request) -> dict:
         "effective_max_volume": get_effective_max_volume(cfg.volume),
         "hard_max_volume": get_hard_max_volume(),
         "audio": cfg.audio.model_dump(),
+        "install_profile": cfg.system.install_profile,
         "system": get_system_metrics(),
         "network": state.network_manager.get_status(cfg.network),
         "dsp_active": state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq),
@@ -983,7 +984,7 @@ async def install_system_release(payload: InstallReleaseRequest, request: Reques
     repo = cfg.system.github_repo.strip()
     if not repo:
         raise HTTPException(status_code=400, detail="GitHub repository is not configured.")
-    res = install_github_release(repo, payload.tag)
+    res = install_github_release(repo, payload.tag, cfg.system.install_profile)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Install failed"))
 
@@ -1870,6 +1871,7 @@ async def get_dba_status(request: Request) -> dict:
     )
     return {
         "node_role": cfg.system.node_role,
+        "install_profile": cfg.system.install_profile,
         "ptp": ptp_dict,
         "dba": cfg.dba.model_dump(),
         "aes67_tx": state.aes67_tx.get_status(),
@@ -1888,6 +1890,11 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
         cfg: HydraConfig = state.config_store.get()
         prev_role = cfg.system.node_role
         if payload.node_role is not None:
+            if cfg.system.install_profile == "dba_slave" and payload.node_role != "slave_dba":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Standalone and Master modes are disabled in the dba_slave profile.",
+                )
             cfg.system.node_role = payload.node_role
         if payload.ptp is not None:
             cfg.ptp = payload.ptp
@@ -2025,6 +2032,11 @@ async def switch_slave_to_full_mode(request: Request) -> dict:
     """Exit Minimal Slave Runtime Mode, switch to standalone, and restart the service."""
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
+    if cfg.system.install_profile == "dba_slave":
+        raise HTTPException(
+            status_code=400,
+            detail="Standalone mode is disabled in the dba_slave profile.",
+        )
     cfg.system.node_role = "standalone"
     cfg.ptp.enabled = False
     cfg.dba.enabled = False

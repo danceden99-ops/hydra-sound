@@ -1,32 +1,64 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Hydra Sound — Raspberry Pi OS Lite (64-bit) Installer
+# Hydra Sound — Raspberry Pi OS Lite (64-bit) / ARM64 Installer
 # Installs core dependencies, ALSA loopback, Avahi (hydrasound.local), CamillaDSP, and systemd service.
+# Usage: sudo bash scripts/install.sh [--profile full|dba-slave]
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Please run as root: sudo bash scripts/install.sh"
+  echo "Please run as root: sudo bash scripts/install.sh [--profile full|dba-slave]"
   exit 1
 fi
+
+PROFILE="${HYDRA_PROFILE:-full}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile)
+      PROFILE="${2:-full}"
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#*=}"
+      shift
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+if [[ "$PROFILE" == "dba-slave" ]]; then
+  PROFILE="dba_slave"
+fi
+if [[ "$PROFILE" != "full" && "$PROFILE" != "dba_slave" ]]; then
+  echo "Invalid profile '$PROFILE' (expected 'full' or 'dba-slave')."
+  exit 1
+fi
+echo "Installing Hydra Sound with profile: $PROFILE"
 
 APP_DIR="/opt/hydrasound"
 mkdir -p "$APP_DIR" /etc/hydrasound
 
 apt-get update
-apt-get install -y \
-  python3 python3-venv python3-pip \
-  alsa-utils libasound2-dev libasound2-plugins avahi-daemon avahi-utils libnss-mdns network-manager \
-  linuxptp ethtool \
-  shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+APT_PKGS=(
+  python3 python3-venv python3-pip
+  alsa-utils libasound2-dev libasound2-plugins avahi-daemon avahi-utils libnss-mdns network-manager
+  linuxptp ethtool
   curl git build-essential pkg-config iw
+)
+if [[ "$PROFILE" == "full" ]]; then
+  APT_PKGS+=(shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad)
+fi
+apt-get install -y "${APT_PKGS[@]}"
 
 # Use high-quality ALSA rate converter when ALSA plug is engaged (e.g. Loopback)
 if [[ ! -f /etc/asound.conf ]] || ! grep -q "rate_converter" /etc/asound.conf; then
   echo 'defaults.pcm.rate_converter "speexrate_best"' >> /etc/asound.conf
 fi
 
-# Let Hydra Sound orchestrator manage shairport-sync & gmediarender
-systemctl disable --now shairport-sync gmediarender || true
+# Let Hydra Sound orchestrator manage shairport-sync & gmediarender (full profile)
+if [[ "$PROFILE" == "full" ]]; then
+  systemctl disable --now shairport-sync gmediarender || true
+fi
 
 # Enable ALSA Loopback for Dynamic DSP Mode
 if ! grep -q "^snd-aloop" /etc/modules; then
@@ -56,14 +88,26 @@ python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install --upgrade pip
 "$APP_DIR/venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
 
-# Install FLIRC utility (optional USB IR)
-curl -4 --connect-timeout 15 -sSL https://apt.flirc.tv/install.sh | bash || true
+if [[ "$PROFILE" == "full" ]]; then
+  # Install FLIRC utility (optional USB IR)
+  curl -4 --connect-timeout 15 -sSL https://apt.flirc.tv/install.sh | bash || true
 
-# Install Spotify Connect (librespot), Qobuz Connect (pibuz), Slimproto (squeezelite) & CamillaDSP + alsa_cdsp
-bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
-bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
-# Slimproto (squeezelite) for Lyrion / Music Assistant / swyh-rs; off until enabled in the GUI
-bash "$APP_DIR/scripts/modules/update_squeezelite.sh" || true
+  # Install Spotify Connect (librespot), Qobuz Connect (pibuz), Slimproto (squeezelite)
+  bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
+  bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
+  # Slimproto (squeezelite) for Lyrion / Music Assistant / swyh-rs; off until enabled in the GUI
+  bash "$APP_DIR/scripts/modules/update_squeezelite.sh" || true
+fi
+if [[ "$PROFILE" == "dba_slave" && ! -f /etc/hydrasound/config.json ]]; then
+  cat > /etc/hydrasound/config.json <<'EOF'
+{
+  "system": {
+    "install_profile": "dba_slave",
+    "node_role": "slave_dba"
+  }
+}
+EOF
+fi
 if ! bash "$APP_DIR/scripts/modules/update_camilladsp.sh"; then
   echo ""
   echo "*****************************************************************"
