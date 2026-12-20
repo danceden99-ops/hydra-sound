@@ -156,9 +156,10 @@ class AES67Renderer(NetworkAudioRenderer):
 
     def _rate_match_enabled(self, cfg: HydraConfig) -> bool:
         rc = cfg.renderers.aes67
-        # PTP-locked playout shares the sample clock with the sender: nothing to compensate.
-        locked = self._ptp_synced and self._ptp_scheduler.ptp_locked
-        return rc.rate_match and not locked
+        # A PTP-synced node (DBA Slave) keeps its playout alignment to the Master, so it never
+        # follows the stream's clock, and not only once PTP has locked: at boot the lock comes
+        # tens of seconds after the stream starts, and the decision is made when it opens.
+        return rc.rate_match and not rc.ptp_synced and not self._ptp_synced
 
     def _reset_protocol_state(self) -> None:
         self._ssrc: int | None = None

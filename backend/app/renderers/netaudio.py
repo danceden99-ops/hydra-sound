@@ -524,6 +524,9 @@ class NetworkAudioRenderer(RendererAdapter):
         if session is None:
             return
         session.close()
+        matcher = getattr(session, "_matcher", None)
+        if matcher is not None and (matcher.episodes or matcher.disabled):
+            logger.info("[%s] rate matching: %s", self.SOURCE, matcher.stats())
         if session.dropped_frames or session.starved or self.packets_lost:
             logger.info(
                 "[%s] session ended: %d packets lost, %d ms dropped (overrun), %d buffer underruns",

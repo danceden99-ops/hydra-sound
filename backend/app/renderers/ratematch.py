@@ -43,6 +43,12 @@ SNAP_TIMEOUT_S = 3.0  # hand back anyway after waiting this long for a good phas
 
 SUPPORTED_FORMATS = ("S16_LE", "S24_3LE", "S32_LE")
 
+# Give up (back to plain pass-through for the rest of the session) if correcting costs more
+# than this share of real time, averaged over LOAD_TAU_S: a slow CPU must not starve the player.
+MAX_LOAD = 0.40
+LOAD_TAU_S = 2.0
+LOAD_MIN_BLOCKS = 50
+
 
 def _build_table() -> np.ndarray:
     """coef[p, k]: weight of input sample ``i - (HALF-1) + k`` for an output at ``i + p/PHASES``."""
@@ -118,6 +124,7 @@ class RateMatcher:
         *,
         tag: str = "",
         clock: Callable[[], float] = time.monotonic,
+        cost_clock: Callable[[], float] = time.perf_counter,
         rng: np.random.Generator | None = None,
     ) -> None:
         if alsa_fmt not in SUPPORTED_FORMATS:
@@ -129,6 +136,7 @@ class RateMatcher:
         self.frame_bytes = channels * self.sample_bytes
         self.tag = tag
         self._clock = clock
+        self._cost_clock = cost_clock
         self._rng = rng if rng is not None else np.random.default_rng()
         latency_s = latency_ms / 1000.0
         self.enter_s = min(max(0.25 * latency_s, 0.003), 0.05)
@@ -138,6 +146,10 @@ class RateMatcher:
         self.eps = 0.0
         self.episodes = 0
         self.tracking_seconds = 0.0
+        self.disabled = False  # gave up because correcting was too expensive for this CPU
+        self.load = 0.0  # share of real time spent correcting (smoothed), while tracking
+        self.peak_load = 0.0
+        self._blocks = 0
         self.last_snap = 0.0  # phase error (samples) at the last return to pass-through
         self._tail = b""  # last HALF-1 frames passed through
         self._ref: int | None = None
@@ -165,6 +177,8 @@ class RateMatcher:
     def process(self, data: bytes, buffered_frames: int) -> bytes:
         """``data``: the next whole-frame block; ``buffered_frames``: jitter-buffer level just
         before it was taken. Returns the block to play (a different length while correcting)."""
+        if self.disabled:
+            return data
         now = self._clock()
         if self._ref is None:
             self._ref = buffered_frames
@@ -180,7 +194,36 @@ class RateMatcher:
             else:
                 self._remember(data)
                 return data
-        return self._track(data, dt, now)
+        t0 = self._cost_clock()
+        out = self._track(data, dt, now)
+        self._account(self._cost_clock() - t0, len(data) // self.frame_bytes)
+        if self.disabled:  # _account switched correction off: also hand back the frames still held
+            return out + self.flush()
+        return out
+
+    def _account(self, spent: float, frames: int) -> None:
+        if frames <= 0:
+            return
+        block_s = frames / self.rate
+        a = min(1.0, block_s / LOAD_TAU_S)
+        self.load += (spent / block_s - self.load) * a
+        self.peak_load = max(self.peak_load, self.load)
+        self._blocks += 1
+        if self._blocks >= LOAD_MIN_BLOCKS and self.load > MAX_LOAD:
+            self.disabled = True
+            logger.warning(
+                "[%s] rate matching switched off for this stream: it needs %.0f%% of real time "
+                "on this CPU (limit %.0f%%)",
+                self.tag,
+                self.load * 100,
+                MAX_LOAD * 100,
+            )
+
+    def stats(self) -> str:
+        return (
+            f"{self.episodes} correction episode(s), {self.tracking_seconds:.0f} s correcting, "
+            f"peak load {self.peak_load * 100:.0f}%"
+        )
 
     def flush(self) -> bytes:
         """Leave correction mode now; returns the frames still held (whole samples, exact)."""
