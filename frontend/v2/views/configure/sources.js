@@ -26,6 +26,12 @@ const LOCK_MODES = [
 // Shared by the Sources page and the signal-flow side panel.
 export const SOURCE_ORDER = ["spotify", "qobuz", "airplay", "dlna", "slimproto", "googlecast", "bluetooth", "vban", "aes67", "usb_input"];
 
+// Fields a source block draws only in some states; never generate them.
+const CONDITIONAL = {
+  spotify: ["renderers.spotify.username", "renderers.spotify.password"],
+  qobuz: ["renderers.qobuz.email", "renderers.qobuz.password"],
+};
+
 let captureDevices = null;
 let sapStreams = [];
 
@@ -228,7 +234,7 @@ const SOURCES = {
 
 function sourceBlock(id) {
   const def = SOURCES[id].build();
-  return block({ id: `src-${id}`, title: SOURCE_NAMES[id], summary: SOURCES[id].summary(), basic: def.basic.filter(Boolean), advanced: def.advanced.filter(Boolean), notes: def.notes || [] });
+  return block({ id: `src-${id}`, title: SOURCE_NAMES[id], summary: SOURCES[id].summary(), basic: def.basic.filter(Boolean), advanced: def.advanced.filter(Boolean), notes: def.notes || [], sections: [`renderers.${id}`], skip: CONDITIONAL[id] || [] });
 }
 
 function globalBlock() {
@@ -241,6 +247,7 @@ function globalBlock() {
       select("@renderers.lock_mode", "When two sources play", LOCK_MODES, { hint: "Decides who gets the output when a second source starts." }),
     ],
     advanced: [number("@renderers.pause_timeout_seconds", "Paused source keeps the output for", { min: 5, max: 3600, unit: "s", advanced: true, hint: "Only used by the first policy." })],
+    sections: ["renderers"],
   });
 }
 

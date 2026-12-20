@@ -754,6 +754,81 @@ async function newPage(opts = {}) {
   await ctx.close();
 }
 
+// ---------- phase 5: settings search and schema-generated fields
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 900 } });
+  const getCfg = async () => (await page.request.get(`${BASE}/api/v2/config`)).json();
+  await page.goto(`${BASE}/v2/#/listen/flow`);
+  await page.waitForSelector("#flow [data-node]");
+
+  // search: Ctrl-K, a setting inside a closed Advanced section
+  await page.keyboard.press("Control+k");
+  await page.waitForSelector("#search:not([hidden])");
+  await page.keyboard.type("resampler algorithm");
+  await page.waitForSelector("#search-results li.sel");
+  ok("search: best match first", /Resampler algorithm/.test(await page.textContent("#search-results li.sel")), await page.textContent("#search-results li.sel"));
+  await page.keyboard.press("Enter");
+  await page.waitForSelector('.field.flash[data-path="outputs.bus1.device.resample_algorithm"]', { timeout: 8000 });
+  ok("search: opens the page and highlights the field", page.url().endsWith("#/configure/output"), page.url());
+  ok("search: opens the Advanced section it is in", await page.$eval('.field[data-path="outputs.bus1.device.resample_algorithm"]', (f) => f.closest("details").open));
+  ok("search: focuses the control", await page.evaluate(() => document.activeElement?.closest(".field")?.dataset.path === "outputs.bus1.device.resample_algorithm"));
+
+  // "/" opens it too; arrow keys; a setting with its own panel
+  await page.click("main h2");
+  await page.keyboard.press("/");
+  await page.waitForSelector("#search:not([hidden])");
+  await page.keyboard.type("wifi password");
+  await page.waitForSelector("#search-results li.sel");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector("#route-note", { timeout: 8000 });
+  ok("search: a setting with its own panel opens the page with a note", page.url().endsWith("#/configure/network") && /own panel/.test(await page.textContent("#route-note")));
+  await page.click("#search-btn");
+  await page.keyboard.type("backup");
+  await page.waitForSelector("#search-results li.sel");
+  ok("search: pages are found", /Backup/.test(await page.textContent("#search-results li.sel")));
+  await page.keyboard.press("Escape");
+  ok("search: Esc closes", await page.$eval("#search", (d) => d.hidden));
+  await page.click("#search-btn");
+  await page.keyboard.type("zzzz nothing");
+  await page.waitForFunction(() => /Nothing found/.test(document.querySelector("#search-results").textContent));
+  await page.keyboard.press("Escape");
+
+  // generated fields: an option with no hand-written control appears and applies
+  await page.goto(`${BASE}/v2/#/maintain/system`);
+  await page.waitForSelector('#block-repo .field.generated[data-path="system.volatile_journal"]', { state: "attached" });
+  ok("generated: system field appears (marked auto)", true);
+  const vj = (await getCfg()).system.volatile_journal;
+  await page.locator('#block-repo details.advanced > summary').click();
+  await page.locator('.field[data-path="system.volatile_journal"] .slider').click();
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("generated: applies through the batch endpoint", (await getCfg()).system.volatile_journal === !vj);
+  await page.locator('.field[data-path="system.volatile_journal"] .slider').click();
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("generated: hand-drawn and internal fields are not duplicated", (await page.$$('#block-repo .field[data-path="system.github_repo"]')).length === 1 && (await page.$('[data-path="system.install_profile"]')) === null && (await page.$('[data-path="system.node_uuid"]')) === null);
+
+  await page.goto(`${BASE}/v2/#/configure/sources`);
+  await page.waitForSelector("#block-src-global");
+  if (!(await page.$("#block-src-usb_input"))) {
+    await page.selectOption("#add-source-select", "usb_input");
+    await page.waitForSelector("#block-src-usb_input");
+  }
+  ok("generated: input channels field appears in the USB input block", (await page.$('#block-src-usb_input .field.generated[data-path="renderers.usb_input.channels"]')) !== null);
+  ok("generated: conditional fields are not generated (Spotify password under zeroconf)", (await page.$('#block-src-spotify .field.generated[data-path="renderers.spotify.password"]')) === null);
+  await page.click("#applybar >> text=Revert").catch(() => {});
+  ok("generated: no duplicate data-path on the sources page", await page.evaluate(() => { const p = [...document.querySelectorAll(".field[data-path]")].map((f) => f.dataset.path); return p.length === new Set(p).size; }));
+  for (const route of ["configure/output", "configure/network", "configure/remote"]) {
+    await page.goto(`${BASE}/v2/#/${route}`);
+    await page.waitForSelector(".block");
+    await page.waitForTimeout(500);
+    ok(`generated: no duplicate fields on ${route}`, await page.evaluate(() => { const p = [...document.querySelectorAll(".field[data-path]")].map((f) => f.dataset.path); return p.length === new Set(p).size; }));
+  }
+  await page.screenshot({ path: "/tmp/e2e/search.png" });
+  ok("no js errors (5)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
+  await ctx.close();
+}
+
 // ---------- phone
 {
   const { ctx, page, errors } = await newPage({ viewport: { width: 390, height: 780 }, isMobile: true });

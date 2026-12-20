@@ -27,6 +27,8 @@ function irBlock() {
   const mode = value("ir.mode");
   const flirc = mode === "flirc";
   return block({
+    sections: ["ir"],
+    skip: ["ir.gpio_pin", "ir.flirc_key_vol_up", "ir.flirc_key_vol_down", "ir.flirc_key_mute", "ir.flirc_key_input_select", "ir.flirc_key_input_release", "ir.flirc_key_input_toggle"],
     id: "ir",
     title: "IR remote",
     summary: mode === "disabled" ? "Off" : mode === "gpio" ? `GPIO pin ${value("ir.gpio_pin")}` : "FLIRC USB receiver",
@@ -54,6 +56,7 @@ function irBlock() {
 function haBlock() {
   const enabled = value("home_assistant.enabled");
   return block({
+    sections: ["home_assistant"],
     id: "ha",
     title: "Home Assistant",
     summary: enabled ? value("home_assistant.url") || "On, no URL" : "Off",

@@ -37,6 +37,7 @@ function roleBlock() {
 function ptpBlock() {
   const enabled = value("ptp.enabled");
   return block({
+    sections: ["ptp"],
     id: "net-ptp",
     title: "PTP clock (IEEE 1588)",
     summary: enabled ? `On, ${value("ptp.interface")}, domain ${value("ptp.domain")}` : "Off",
@@ -85,6 +86,8 @@ function linkBlock() {
 function lanBlock() {
   const static_ = value("network.mode") === "static";
   return block({
+    sections: ["network"],
+    skip: ["network.static_ip", "network.subnet_mask", "network.gateway", "network.dns"],
     id: "net-lan",
     title: "LAN",
     summary: static_ ? `Static ${value("network.static_ip") || "(no address)"}` : "DHCP",

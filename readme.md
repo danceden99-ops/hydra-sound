@@ -8,6 +8,12 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
+## Web interface (v6)
+
+Open `http://hydrasound.local/`. Since v6.0.0 this is the new interface, organised as **Listen** (signal flow, now playing), **Configure** (sources, output & DSP, network & sync, remote & Home Assistant), **Calibrate** (calibration plan, DBA wizard, Room EQ wizard, test signals) and **Maintain** (updates, backup, logs & health, system). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The classic interface remains at `/classic/` (safety fixes only). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and, for calibration, [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
+
+---
+
 ## Features
 
 - **Audio Output Selection & Capabilities:** Selectable via Web GUI between **USB DAC**, **HDMI**, or built-in audio interfaces (note: Raspberry Pi 5 has HDMI and USB/HAT only), with live **Show Device Capabilities** (`hw_params` & ALSA mixer probing). Selecting an output device automatically probes its `Playback:` rates and bit depths, disables unsupported resampling choices, and marks the highest-quality rate and bit depth with `★ Recommended`.

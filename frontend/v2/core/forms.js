@@ -3,6 +3,7 @@
 
 import { h } from "./dom.js";
 import { BUS_PREFIX, isPending, savedValue, setValue, value } from "./pending.js";
+import { drawnPaths, generatedFields } from "./schema-form.js";
 
 export const P = (sub) => BUS_PREFIX + sub;
 /** "volume.mode" is a Bus 1 field; "@renderers.spotify.enabled" is a path from the config root. */
@@ -107,8 +108,18 @@ export function info(label, content, opts = {}) {
   return h("div", { class: "field info", dataset: { info: opts.id || "" } }, h("span", { class: "field-label" }, label), h("span", { class: "info-value" }, content));
 }
 
-/** A settings block with a one-line summary, Basic fields and an Advanced toggle. */
-export function block({ id, title, summary, basic, advanced = [], notes = [] }) {
+/**
+ * A settings block with a one-line summary, Basic fields and an Advanced toggle.
+ * `sections` (config paths, e.g. ["renderers.slimproto"]) adds a generated field for every
+ * setting of those sections the block does not draw; `skip` lists paths the block draws only in
+ * some states (e.g. the password while sign-in is zeroconf), so they are not generated either.
+ */
+export function block({ id, title, summary, basic, advanced = [], notes = [], sections = [], skip = [] }) {
+  if (sections.length) {
+    const drawn = drawnPaths([basic, advanced]);
+    const extra = generatedFields(sections, drawn, skip);
+    if (extra.length) advanced = [...advanced, ...extra];
+  }
   const body = h("div", { class: "block-body" }, notes, h("div", { class: "fields" }, basic));
   if (advanced.length) {
     body.append(h("details", { class: "advanced", dataset: { block: id } }, h("summary", {}, "Advanced"), h("div", { class: "fields" }, advanced)));
