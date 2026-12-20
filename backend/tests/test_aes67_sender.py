@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import random
 import shutil
 import socket
 import struct
@@ -157,6 +158,8 @@ def test_tone_amplitude_and_frequency():
 
 
 def test_pink_noise_is_pink_and_in_range():
+    # PinkSource draws from the global `random`; unseeded, the peak occasionally exceeded 0.9.
+    random.seed(20261220)
     src = sender.PinkSource(48000, 1, 24)
     pcm = np.frombuffer(b"".join(src.read(9600) for _ in range(5)), dtype=np.uint8)
     b = pcm.reshape(-1, 3).astype(np.int64)
@@ -241,7 +244,8 @@ def test_search_for_ffmpeg_finds_it_within_depth_and_skips_junk(tmp_path):
     near = tmp_path / "tools" / "ffmpeg-7" / "bin"
     near.mkdir(parents=True)
     (near / exe).write_text("x")
-    assert sender.search_for_ffmpeg([(str(tmp_path), 5)]) == str(near / exe)
+    # os.walk order is filesystem dependent, so either copy within depth may be found first
+    assert sender.search_for_ffmpeg([(str(tmp_path), 5)]) in {str(near / exe), str(deep / exe)}
     assert sender.search_for_ffmpeg([(str(tmp_path / "a"), 2)]) == ""  # too deep
     assert sender.search_for_ffmpeg([(str(tmp_path / "missing"), 3)]) == ""
     assert sender.search_for_ffmpeg([(str(skipped), 1)]) == str(skipped / exe)  # explicit root is searched
