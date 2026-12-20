@@ -23,6 +23,15 @@ from app.system.os_tuning import (
 
 _STREAM_INFO_RE = re.compile(r"(\d+)Hz,\s*\d+\s*(?:ch|channels?),\s*(\d+)-bit")
 _VOLUME_RE = re.compile(r"Renderer updated:.*?volume=Some\((\d+)\)")
+# Log lines that name the track pibuz is about to play. pibuz's log only carries track IDs, never
+# titles, so these lines just tell us when to ask its control API what is playing.
+_TRACK_START_RE = re.compile(
+    r"(?:Audio thread: (?:starting streaming playback for|playing) track|Starting dynamic streaming for track) (\d+)"
+)
+# pibuz's local control API (bound to loopback by _write_pibuz_toml). GET /api/now-playing returns
+# {"playback": {...}, "track": {"id", "title", "version", "artist", "album", "artwork_url", ...} | null}.
+PIBUZ_API = "http://127.0.0.1:8182"
+NOW_PLAYING_POLL_S = 5.0
 
 
 def _post_qobuz_event(payload: dict) -> None:
@@ -83,6 +92,11 @@ class QobuzRenderer(RendererAdapter):
         self._last_pushed_at: float = 0.0
         self._last_reported_vol: int | None = None
         self._pending_settings: list[tuple[str, str]] = []
+        # Track info last sent to Hydra (to send each track once) and the poll while playing.
+        self._meta_lock = threading.Lock()
+        self._last_meta: tuple | None = None
+        self._playing = threading.Event()
+        self._poller: threading.Thread | None = None
 
     def set_volume_callback(self, cb: Callable[[int], None] | None) -> None:
         """Register callback invoked when the Qobuz app changes volume."""
@@ -113,6 +127,87 @@ class QobuzRenderer(RendererAdapter):
                 pass
 
         threading.Thread(target=_send, daemon=True).start()
+
+    # ------------------------------------------------------------------ now playing
+    @staticmethod
+    def fetch_now_playing(timeout: float = 2.0) -> dict | None:
+        """Title, artist, album and artwork of pibuz's current track, or None if unknown.
+
+        Returns None when pibuz is not running, its API is unreachable or too old to have the
+        endpoint, or nothing is loaded. Never raises.
+        """
+        try:
+            with urllib.request.urlopen(f"{PIBUZ_API}/api/now-playing", timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None
+        track = data.get("track") if isinstance(data, dict) else None
+        if not isinstance(track, dict):
+            return None
+        title = str(track.get("title") or "").strip()
+        version = str(track.get("version") or "").strip()
+        if title and version and version.lower() not in title.lower():
+            title = f"{title} ({version})"
+        info = {
+            "track_id": track.get("id"),
+            "title": title,
+            "artist": str(track.get("artist") or "").strip(),
+            "album": str(track.get("album") or "").strip(),
+            "artwork_url": str(track.get("artwork_url") or "").strip(),
+        }
+        if not (info["title"] or info["artist"]):
+            return None
+        return info
+
+    def refresh_metadata(self, force: bool = False) -> bool:
+        """Ask pibuz what is playing and tell Hydra if it changed. Returns True if it sent an event."""
+        info = self.fetch_now_playing()
+        if info is None:
+            return False
+        key = (info["track_id"], info["title"], info["artist"], info["album"], info["artwork_url"])
+        with self._meta_lock:
+            if not force and key == self._last_meta:
+                return False
+            self._last_meta = key
+        event = {"source": "qobuz", "event": "metadata"}
+        for field in ("title", "artist", "album", "artwork_url"):
+            if info[field]:
+                event[field] = info[field]
+        _post_qobuz_event(event)
+        return True
+
+    def _schedule_refresh(self, delay: float = 0.4, force: bool = False) -> None:
+        """Refresh shortly after a log line says playback moved (pibuz updates its queue first)."""
+
+        def _run() -> None:
+            time.sleep(delay)
+            self.refresh_metadata(force=force)
+
+        threading.Thread(target=_run, daemon=True, name="qobuz-now-playing").start()
+
+    def _set_playing(self, playing: bool) -> None:
+        """While playing, check every few seconds so gapless changes and app skips are seen."""
+        if not playing:
+            self._playing.clear()
+            return
+        self._playing.set()
+        if self._poller is not None and self._poller.is_alive():
+            return
+
+        def _loop() -> None:
+            while self._playing.is_set():
+                time.sleep(NOW_PLAYING_POLL_S)
+                if self._playing.is_set():
+                    self.refresh_metadata()
+
+        self._poller = threading.Thread(target=_loop, daemon=True, name="qobuz-now-playing-poll")
+        self._poller.start()
+
+    def stop(self) -> None:
+        self._set_playing(False)
+        with self._meta_lock:
+            self._last_meta = None
+        super().stop()
 
     def is_enabled(self, cfg: HydraConfig) -> bool:
         return cfg.renderers.qobuz.enabled
@@ -194,6 +289,10 @@ class QobuzRenderer(RendererAdapter):
             self._last_rate = int(m.group(1))
             self._last_bits = int(m.group(2))
 
+        if _TRACK_START_RE.search(line) or "Gapless transition to the next source" in line:
+            # A new track is starting: look up its title once pibuz has moved its queue cursor.
+            self._schedule_refresh(delay=0.6)
+
         if "Audio thread: playing track" in line or "Audio thread: resumed" in line:
             self.connection_status = "connected"
             self.connection_detail = "Connected & playing"
@@ -206,13 +305,19 @@ class QobuzRenderer(RendererAdapter):
                     "incoming_bit_depth": self._last_bits,
                 }
             )
+            # Re-send the track info on every (re)start: Hydra may have shown another source
+            # in between, and the play event itself carries no title.
+            self._schedule_refresh(delay=0.4, force=True)
+            self._set_playing(True)
         elif "Audio thread: paused" in line:
             self.connection_status = "connected"
             self.connection_detail = "Paused"
+            self._set_playing(False)
             _post_qobuz_event({"source": "qobuz", "event": "pause"})
         elif "Audio thread: suspended" in line:
             self.connection_status = "advertising"
             self.connection_detail = "Discoverable on LAN"
+            self._set_playing(False)
             _post_qobuz_event({"source": "qobuz", "event": "stop"})
 
         vol_match = _VOLUME_RE.search(line)
