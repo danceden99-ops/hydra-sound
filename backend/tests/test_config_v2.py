@@ -37,7 +37,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SNAPSHOTS = FIXTURES / "camilladsp_snapshots"
 V1_DUMPS = FIXTURES / "config_v1"
 # Keys added since the goldens were made (additive; old files simply get the default).
-ADDED_KEYS = {"system": {"ui_preference"}}
+ADDED_KEYS = {"system": {"ui_preference", "ui_preference_chosen"}}
 
 
 def _without_added_keys(data: dict) -> dict:
@@ -86,7 +86,8 @@ def test_legacy_view_matches_pre_v2_config(name: str) -> None:
     cfg = HydraConfig.model_validate(SAMPLES[name])
     legacy = cfg.legacy_dict(mode="json")
     assert _without_added_keys(legacy) == expected
-    assert legacy["system"]["ui_preference"] == "classic"
+    # Stage B (v6): a box that never chose an interface gets the new one.
+    assert legacy["system"]["ui_preference"] == "new"
     assert list(legacy) == list(expected)  # same section order as before
 
 

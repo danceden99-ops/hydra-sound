@@ -21,11 +21,12 @@
       <span id="xrun-wrap" title="Audio dropouts (XRUNs/underruns) since start. Click to reset." style="cursor:pointer">XRUNs: <strong id="xrun-count">0</strong></span>
       <span id="power-wrap" title="vcgencmd get_throttled">Power: <strong id="power-status">--</strong></span>
       <span id="net-host">hydrasound.local</span>
-      <a id="try-new-ui" href="/v2/" title="Open the new interface (this page stays available at /classic/)">Try the new interface</a>
+      <a id="try-new-ui" href="/v2/" title="Open the new interface (this page stays available at /classic/)">Use the new interface</a>
     </div>
   </header>
 
   <main class="container">
+    <p class="hint" id="classic-retire" style="margin: 0 0 12px;">This is the classic interface. It gets safety fixes only and will be removed in a later release; new features (calibration wizards, settings search) are in the <a href="/v2/">new interface</a>.</p>
     <!-- Shown while a calibration started in the new interface has settings temporarily changed. -->
     <div id="calib-banner" class="card" hidden role="alert" style="border: 1px solid #d29922; background: rgba(210, 153, 34, 0.12); margin-bottom: 16px;">
       <strong>Calibration in progress: some settings are temporarily changed.</strong>

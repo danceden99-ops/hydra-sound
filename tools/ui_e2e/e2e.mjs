@@ -35,7 +35,7 @@ async function newPage(opts = {}) {
 {
   const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 800 } });
   await page.goto(`${BASE}/`);
-  ok("/ redirects to classic by default", page.url().endsWith("/classic/"), page.url());
+  ok("/ redirects to the new interface by default (Stage B)", page.url().endsWith("/v2/") || page.url().includes("/v2/#"), page.url());
   await page.goto(`${BASE}/v2/`);
   await page.waitForSelector("#flow [data-node]");
   ok("lands on signal flow", page.url().endsWith("#/listen/flow"), page.url());
@@ -642,6 +642,114 @@ async function newPage(opts = {}) {
   await page.screenshot({ path: "/tmp/e2e/dba_wizard.png", fullPage: true });
   await post_tone_stop(page);
   ok("no js errors (4b)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
+  await api("PUT", "/api/dba/config", { node_role: "standalone" });
+  await ctx.close();
+}
+
+// ---------- phase 4c: Room EQ wizard (FIR path), presets, Stage B, procedure links
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 1000 } });
+  const api = async (method, path, data) => (await page.request.fetch(`${BASE}${path}`, { method, data })).json();
+  const getCfg = () => api("GET", "/api/v2/config");
+  const stageStatus = async (id) => (await api("GET", "/api/v2/calibration")).plan.stages.find((s) => s.id === id).status;
+  const nextEnabled = () => page.$eval("#eq-next", (b) => !b.disabled);
+  // a linear-phase-like FIR: centred impulse, 32-bit float WAV at the box's output rate
+  const wav = (rate, taps) => {
+    const ch = 1, bps = 4, data = taps * ch * bps, b = Buffer.alloc(44 + data);
+    b.write("RIFF", 0); b.writeUInt32LE(36 + data, 4); b.write("WAVE", 8); b.write("fmt ", 12); b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(3, 20); b.writeUInt16LE(ch, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * ch * bps, 28); b.writeUInt16LE(ch * bps, 32); b.writeUInt16LE(32, 34);
+    b.write("data", 36); b.writeUInt32LE(data, 40); b.writeFloatLE(0.5, 44 + (taps / 2) * bps);
+    return b;
+  };
+  let cfg = await getCfg();
+  const rate = cfg.outputs[0].device.resample_enabled ? cfg.outputs[0].device.resample_rate : 96000;
+  await api("PUT", "/api/dba/config", { node_role: "master" });
+  await api("PUT", "/api/eq", { enabled: true, active_preset_id: cfg.eq_presets[0].id, presets: cfg.eq_presets });
+
+  await page.goto(`${BASE}/v2/#/calibrate/room-eq`);
+  await page.evaluate(() => localStorage.removeItem("hydra.eqWizard"));
+  await page.reload();
+  await page.waitForSelector("#eq-paths");
+  ok("room eq: three paths, FIR preselected", (await page.$$("#eq-paths .choice")).length === 3 && (await page.$eval('#eq-paths input[value="C"]', (i) => i.checked)));
+  ok("room eq: help links to the procedure", /dba_and_fir_calibration_procedure\.md#/.test(await page.getAttribute("#eq-help a", "href")));
+  await page.waitForFunction(() => !document.querySelector("#eq-next").disabled);
+  await page.click("#eq-next");
+
+  // measure: double-EQ guard
+  await page.waitForSelector("#eq-conditions li");
+  await page.waitForFunction(() => document.querySelector("#eq-mark-measured").disabled);
+  ok("measure: marking blocked while Room EQ is on (double EQ)", !(await nextEnabled()) && (await page.$('#eq-conditions li.bad')) !== null);
+  const direct = await page.request.post(`${BASE}/api/v2/calibration/mark`, { data: { event: "fir_measured" } });
+  ok("measure: the API refuses too", direct.status() === 409);
+  await page.click("#eq-bypass");
+  await page.waitForFunction(() => !document.querySelector("#eq-mark-measured").disabled);
+  await page.click("#eq-mark-measured");
+  await page.waitForFunction(() => !document.querySelector("#eq-next").disabled);
+  ok("measure: bypass through the ledger, then marked", (await api("GET", "/api/v2/calibration")).ledger.some((e) => e.key === "eq.bypass") && (await stageStatus("measure")) === "done");
+  await page.click("#eq-next");
+
+  // import FIR
+  await page.waitForSelector("#eq-fir-left");
+  await page.fill("#eq-name", "E2E FIR");
+  await page.selectOption("#eq-fir-rate", String(rate));
+  await page.setInputFiles("#eq-fir-left", { name: "left.wav", mimeType: "audio/wav", buffer: wav(rate, 8192) });
+  await page.setInputFiles("#eq-fir-right", { name: "right.wav", mimeType: "audio/wav", buffer: wav(rate, 8192) });
+  await page.click("#eq-fir-check");
+  await page.waitForSelector("#eq-import-out h4");
+  ok("import: compatibility check per side", (await page.$$("#eq-import-out h4")).length === 2);
+  await page.click("#eq-import");
+  await page.waitForFunction(() => /Imported into/.test(document.querySelector("#eq-import-out").textContent), null, { timeout: 15000 });
+  cfg = await getCfg();
+  const fir = cfg.eq_presets.find((p) => p.name === "E2E FIR");
+  ok("import: one preset with both sides, Room EQ still bypassed", fir && fir.left_impulse_path && fir.right_impulse_path && cfg.outputs[0].eq_enabled === false, JSON.stringify(fir && { l: fir.left_impulse_path, r: fir.right_impulse_path }));
+  await page.waitForFunction(() => !document.querySelector("#eq-next").disabled);
+  await page.click("#eq-next");
+
+  // turn on: FIR latency added to the rear delay
+  await page.waitForSelector("#eq-turn-on");
+  const before = (await getCfg()).dba;
+  await page.click("#eq-turn-on");
+  await page.waitForSelector("#eq-fir-ms", { timeout: 15000 });
+  cfg = await getCfg();
+  const added = cfg.dba.rear_delay_ms - before.rear_delay_ms;
+  ok("turn on: FIR latency measured and added to the rear delay", cfg.dba.front_extra_latency_ms > 0 && Math.abs(added - (cfg.dba.front_extra_latency_ms - before.front_extra_latency_ms)) < 0.02, `fir ${cfg.dba.front_extra_latency_ms} ms, rear ${before.rear_delay_ms} -> ${cfg.dba.rear_delay_ms}`);
+  ok("turn on: shows the change", /\u2192/.test(await page.textContent("#eq-rear-ms")), await page.textContent("#eq-rear-ms"));
+  ok("turn on: the bypass is committed (new normal)", !(await api("GET", "/api/v2/calibration")).ledger.some((e) => e.key === "eq.bypass"));
+  ok("turn on: budget shows the automatic FIR term", /automatic/.test(await page.textContent("#eq-budget")));
+  await page.click("#eq-next");
+
+  // verify
+  await page.waitForSelector("#eq-verified");
+  await page.click("#eq-verified");
+  await page.waitForSelector("#eq-finished", { timeout: 10000 });
+  ok("verify: FIR stage done in the plan", (await stageStatus("fir")) === "done");
+
+  // presets tab
+  await page.click("#tab-presets");
+  await page.waitForSelector("#eq-presets");
+  ok("presets: FIR preset listed as on", /E2E FIR[\s\S]*on/.test(await page.textContent("#eq-presets")));
+  await page.click("#eq-new");
+  await page.waitForSelector("#block-eq-edit");
+  await page.fill("#eq-edit-name", "E2E Manual");
+  await page.click("#eq-add-band");
+  await page.click("#eq-add-band");
+  await page.click("#eq-save-preset");
+  await page.waitForFunction(() => /E2E Manual/.test(document.querySelector("#eq-presets").textContent), null, { timeout: 8000 });
+  cfg = await getCfg();
+  const manual = cfg.eq_presets.find((p) => p.name === "E2E Manual");
+  ok("presets: manual preset with two filters saved", manual && manual.bands.length === 2);
+  await page.click(`#eq-presets li[data-preset="${manual.id}"] .btn-danger`);
+  await page.waitForFunction((id) => !document.querySelector(`#eq-presets li[data-preset="${id}"]`), manual.id, { timeout: 8000 });
+  ok("presets: delete", !(await getCfg()).eq_presets.some((p) => p.name === "E2E Manual"));
+
+  // DBA wizard help, classic notice, output page link
+  await page.goto(`${BASE}/v2/#/calibrate/dba`);
+  await page.waitForSelector("#dba-help a");
+  ok("dba wizard: help links to the procedure part", /dba_live_nulling_procedure\.md#part-/.test(await page.getAttribute("#dba-help a", "href")));
+  await page.goto(`${BASE}/classic/`);
+  ok("classic: retirement notice and link", (await page.$("#classic-retire")) !== null && /Use the new interface/.test(await page.textContent("#try-new-ui")));
+  await page.screenshot({ path: "/tmp/e2e/room_eq.png" });
+  ok("no js errors (4c)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await api("PUT", "/api/dba/config", { node_role: "standalone" });
   await ctx.close();
 }

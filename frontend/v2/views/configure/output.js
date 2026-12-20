@@ -129,7 +129,7 @@ export const BLOCKS = {
         ],
         notes: presets.length
           ? []
-          : [h("p", { class: "note" }, "No presets yet. Importing REW filters or a FIR is still done in the ", h("a", { href: "/classic/" }, "classic interface"), "; the Room EQ wizard arrives in a later phase.")],
+          : [h("p", { class: "note" }, "No presets yet. Make one with the ", h("a", { href: "#/calibrate/room-eq" }, "Room EQ wizard"), ".")],
       });
     },
   },

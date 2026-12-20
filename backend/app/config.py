@@ -325,7 +325,11 @@ class SystemConfig(BaseModel):
     node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
     install_profile: InstallProfile = "full"
     # Which web UI "/" redirects to unless this device has a hydra_ui cookie.
-    ui_preference: UiPreference = "classic"
+    ui_preference: UiPreference = "new"
+    # True once someone picks the box default explicitly (Maintain -> System -> Interface).
+    # Files written before v6 stored the old default ("classic") without this flag; they move to
+    # the new interface once on load (Stage B), while an explicit choice is kept from then on.
+    ui_preference_chosen: bool = False
     node_uuid: str = ""
     disable_wifi_bt: bool = False
     zram_enabled: bool = False
@@ -594,6 +598,10 @@ def migrate_config_dict(data: object) -> object:
     if not isinstance(data, dict):
         return data
     data = dict(data)
+    system = data.get("system")
+    if isinstance(system, dict) and "ui_preference_chosen" not in system:
+        # Stage B (v6): the new interface becomes the default for boxes that never chose.
+        data["system"] = {**system, "ui_preference": "new"}
     version = data.get("config_version")
     if "outputs" in data or (isinstance(version, int) and version >= 2):
         for key in LEGACY_BUS_KEYS:

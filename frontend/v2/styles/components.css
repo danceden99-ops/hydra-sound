@@ -149,3 +149,14 @@ a.btn { text-decoration: none; display: inline-block; }
 .legend { display: flex; gap: 14px; font-size: 0.8rem; color: var(--muted); margin-top: 4px; } .legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; vertical-align: middle; }
 .nullvals { display: flex; gap: 18px; font-size: 1.05rem; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
 figure { margin: 12px 0; }
+
+/* room eq */
+.tabs { margin-bottom: 12px; }
+.pathchoice { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 10px 0; }
+.choice { display: block; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; cursor: pointer; } .choice.on { border-color: var(--accent); }
+.choice p { margin: 4px 0 0; }
+.field.wide { grid-column: 1 / -1; }
+table.bands { border-collapse: collapse; margin: 10px 0; font-size: 0.85rem; } table.bands th { text-align: left; color: var(--muted); font-weight: 400; padding: 2px 6px; }
+table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.bands select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; width: 84px; }
+#block-eq-edit { margin-top: 12px; }
+#eq-name { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
