@@ -3,7 +3,7 @@
 import { get, post, put } from "../../core/api.js";
 import { actionButton, card, errText } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
-import { block, text } from "../../core/forms.js";
+import { block, select, text } from "../../core/forms.js";
 import { rerender } from "../../core/render.js";
 import { value } from "../../core/pending.js";
 import { subscribe } from "../../core/store.js";
@@ -21,8 +21,11 @@ export function mount(root) {
       sections: ["system"],
       id: "repo",
       title: "Software source and system",
-      summary: value("system.github_repo") || "not set",
-      basic: [text("@system.github_repo", "GitHub repository", { hint: "owner/name that Updates reads releases from. Empty turns release checks off." })],
+      summary: `${value("system.github_repo") || "no repository"} \u00b7 ${value("system.length_unit") === "m" ? "meters" : "feet"}`,
+      basic: [
+        text("@system.github_repo", "GitHub repository", { hint: "owner/name that Updates reads releases from. Empty turns release checks off." }),
+        select("@system.length_unit", "Length unit", [{ value: "ft", label: "Feet (ft)" }, { value: "m", label: "Meters (m)" }], { hint: "Used for the room dimensions in the DBA wizard. Feet is the default; values are stored in meters." }),
+      ],
     }));
   }
   buildRepo();

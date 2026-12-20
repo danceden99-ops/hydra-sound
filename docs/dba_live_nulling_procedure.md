@@ -23,6 +23,8 @@ This guide covers the complete workflow for calibrating a Rear Double Bass Array
 
 ## Part 2: REW Measurement Procedure (Fronts & Rear DBA)
 
+> **Already have your REW measurements?** In **DBA wizard step 4 (Measure)** tick **I already have my REW measurements: skip measuring** and go straight to step 5. The sweeps must have been taken as described below (Room EQ bypassed; the rear sub alone at `0 ms`, `0 dB`, normal polarity for Sweep 3; the other speakers silent). Hydra Sound keeps the sweeps from your last analysis, so you can analyze those again without uploading anything (see 3.1).
+
 ### 2.1 Capture the Front Sweeps
 1. Mute or power off the **Rear DBA Sub(s)**.
 2. In REW's **Measure** dialog, set **Range** to `15 Hz – 250 Hz` (or `15 Hz – 20 kHz` if you also want full-range data), `256k` or `512k` length.
@@ -61,8 +63,8 @@ Hydra Sound's **Automated REW `.txt` Sweep Analyzer** only uses the **SPL magnit
 ## Part 3: Automated Baseline & REW Alignment
 
 ### 3.1 Hydra Sound Automated REW `.txt` Sweep Analyzer
-1. In REW, export each of the 3 sweeps via **File → Export → Export measurement as text** (`.txt`).
-2. In **DBA wizard step 5 (Analyze)**:
+1. In REW, export each of the 3 sweeps via **File → Export → Export measurement as text** (`.txt`). Skip this if the sweeps are already stored on Hydra Sound (the Analyze step then shows their file names).
+2. In **DBA wizard step 5 (Analyze)**, either click **Analyze the stored sweeps** (shown when sweeps are already on the box), or upload files, which replace the stored ones:
    - Upload Sweep 1 to **Sweep 1: Left + subs (.txt)**
    - Upload Sweep 2 to **Sweep 2: Right + subs (.txt)**
    - Upload Sweep 3 to **Sweep 3: Rear DBA raw (.txt, optional)**

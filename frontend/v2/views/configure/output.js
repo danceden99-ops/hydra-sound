@@ -147,6 +147,7 @@ export const BLOCKS = {
       const mixers = dev?.mixers || [];
       const mixerOpts = [...new Set([value(P("volume.hardware_mixer_name")), ...mixers].filter(Boolean))].map((m) => ({ value: m, label: m }));
       const usbDisabled = mode === "disabled" && /usb/i.test(dev?.device_type || "");
+      const unlimited = mode === "disabled";
       return block({
         sections: ["outputs.bus1.volume"],
         id: "volume",
@@ -169,8 +170,10 @@ export const BLOCKS = {
             : text("volume.hardware_mixer_name", "Hardware mixer name", { advanced: true, disabled: mode !== "hardware" }),
         ],
         notes: [
-          ...(usbDisabled
-            ? [h("p", { class: "note warn" }, "USB DAC with volume disabled: output is full-scale with no limiter. You will be asked to confirm before it unmutes.")]
+          ...(unlimited
+            ? [h("p", { class: "note warn", id: "volume-disabled-warning" }, usbDisabled
+                ? "Volume is disabled: Hydra Sound sends full-scale audio with no limiter. Set the maximum listening level downstream, on your preamp, amplifier or receiver, before you play anything. You will be asked to confirm before this USB DAC unmutes."
+                : "Volume is disabled: Hydra Sound sends full-scale audio with no limiter. Set the maximum listening level downstream, on your preamp, amplifier or receiver, before you play anything.")]
             : []),
           ...hardCapNote(mode),
         ],

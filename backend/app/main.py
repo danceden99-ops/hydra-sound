@@ -121,6 +121,17 @@ async def lifespan(app: FastAPI):
         camilla=camilla,
         on_volume_changed=orchestrator.push_volume_to_active_client,
     )
+
+    def _volume_mode_fell_back(vol_cfg) -> None:
+        cur = config_store.get()
+        if cur.volume is not vol_cfg:
+            cur.volume.mode = vol_cfg.mode
+            cur.volume.max_volume = vol_cfg.max_volume
+            cur.volume.current_volume = vol_cfg.current_volume
+        config_store.save(cur)
+        orchestrator.start_enabled_renderers(cur)
+
+    volume_controller.on_mode_fallback = _volume_mode_fell_back
     orchestrator.set_volume_reapply_callback(
         lambda cur_cfg: volume_controller.apply(
             cur_cfg.audio, cur_cfg.volume, notify_client=False
@@ -532,6 +543,7 @@ async def ws_status(websocket: WebSocket) -> None:
                     "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
                     "crossover_safety": crossover_safety(cfg),
                     "hardware_volume_error": state.volume_controller.hardware_error,
+                    "volume_fallback_notice": state.volume_controller.fallback_notice,
                     "test_tone_active": (
                         getattr(state, "test_tone_proc", None) is not None
                         and state.test_tone_proc.poll() is None

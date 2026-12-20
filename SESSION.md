@@ -2,7 +2,8 @@
 
 **Updated:** 2026-12-20  
 **Latest Release Tag:** `v6.4.0` (commit `2ddc468f564c346d10cb124114147265682de46d`, PR #35 merge)  
-**Latest `main` Commit:** `2ddc468` (this docs update lands after it)
+**Latest `main` Commit:** `bdf3df6` (PR #36, docs)
+**In progress (branch `feat/dba-wizard-existing-sweeps-feet`, not merged, not tagged):** DBA wizard can skip measuring and analyze stored sweeps; room dimensions in feet by default with a feet/meters setting; Slave PTP log fix. See *Unreleased* below.
 
 > **Hardware status below was last verified on a real Master/Slave pair on `v4.0.18` (2026-12-17).**
 > Everything since (`v4.0.19` – `v6.4.0`) has been through CI (Ruff, ShellCheck, 3130 unit tests incl. real `camilladsp --check`, headless-browser UI smoke test) but is **not yet confirmed on the real boxes** beyond the v6.1.1 log review below. Multichannel, RME Digiface, AES67 buses, crossovers with real drivers and the silence detection have never run on hardware.
@@ -81,6 +82,28 @@ RAM at `v4.0.18`: Master `8062 MB` total / `7% used`; Slave `1918 MB` total / `1
 - `v6.2.0`: v2 reaches classic parity (input controls, DBA actions, Room EQ preview chart, USB safety banner, update notices); Master's DBA banner shows slave connected/in sync; non-blocking release install (the Slave web server froze ~4.5 min during install before).
 - `v6.3.0`: **classic UI removed**. `/` and `/classic/*` redirect (308) to `/v2/`. Only `frontend/v2` exists.
 - `v6.4.0`: (a) AES67 silence detection: ERROR log when peak < -96 dBFS for 10 s (Master TX while playing) / 30 s (Slave RX), repeats every 300 s, INFO on recovery. (b) **Multichannel**: 2 inputs, up to 4 output buses, routing grid, local (`channel_offset` pairs) or AES67 per bus, per-bus trim/delay/polarity/mute, clock source `follow_active`/`input_a`/`input_b`; default GUI stays 1-in/1-out until `multichannel.enabled`. (c) **Active crossover** per bus (roles tweeter/midrange/woofer/subwoofer, LR 2-8 / Butterworth 1-8) with **tweeter protection**: joining a crossover forces mute; a tweeter needs an enabled HPF >= 500 Hz or its bus is dropped from the mixer; other crossover buses need some crossover filter; multichannel cannot be switched off while crossover roles exist (422); test signals with a crossover must go through CamillaDSP (409 otherwise) and log their routing, the test-signal UI shows a routing warning table. Design: `docs/MULTICHANNEL.md`, `docs/Hydra_Sound_Multichannel_Enhancement_Architecture.md`, `docs/RELEASE_NOTES_v6.4.0.md`.
+
+---
+
+## Unreleased (branch `feat/dba-wizard-existing-sweeps-feet`)
+
+- **DBA wizard step 4 (Measure):** tick *I already have my REW measurements: skip measuring* to go straight to Analyze (the stepper shows `4. Measure (skipped)`). Reset when the wizard finishes.
+- **DBA wizard step 5 (Analyze):** shows the sweeps already stored on the box (`GET /api/dba/sweeps`: names, rear sweep, saved time) with **Analyze the stored sweeps** (`POST /api/dba/analyze` with `use_saved`, no file text). Uploaded files still replace the stored ones.
+- **Units:** new `system.length_unit` (`"ft"` default, or `"m"`), chosen on Maintain -> System. Storage stays metres (`dba.room_*_m`); the wizard's room step, the analysis text and the test-signals text convert (`frontend/v2/core/units.js`). An untouched box returns the stored metres exactly, so showing feet never changes the saved value.
+- **PTP:** `Started linuxptp ...` and the `phc2sys` command now use the resolved interface (`end0`), not the configured name (`eth0`). The Master's `phc2sys` now uses `-O 37` (was `0`): fixes the Slave being 37 s behind.
+- **Diagnostics:** the downloaded log starts with a DBA / PTP / loopback block (`backend/app/system/dba_diag.py`); `GET /api/dba/clock`.
+- **Volume safety review:** downstream-limit warning whenever volume is Disabled; leaving Disabled applies the safe max-volume cap; speaker-protection mute only for USB DACs (`usb_safety_mute_needed`); `confirm-usb-disabled` needs Disabled mode; renderer save under the volume lock. Draft notes: `docs/RELEASE_NOTES_v6.5.0.md`.
+- **Tests:** `backend/tests/test_dba_wizard_sweeps_units.py` (7 tests); `tools/ui_e2e/e2e.mjs` extended (feet, skip, stored sweeps, meters, System selector). Full suite 3137 passed, 3 skipped; Ruff clean; e2e 180/181 (the one failure, `updates: version shown`, expects a `5.x` version string and is stale, unrelated).
+
+---
+
+## Log Findings (v6.4.0 logs, Master + Slave, 2026-12-20 ~17:10)
+
+- **Confirmed bug: the rear sub receives silence.** Master `AES67 TX (DBA link)`: digital silence while Qobuz plays. Slave: silence ERROR at 30 s and again at 330 s (continuous since the stream started). Cause: with `alsa_cdsp` the Master's CamillaDSP plays only to the DAC (`camilladsp.py`: `playback_device = audio_cfg.device_id`); the AES67 sender records `hw:Loopback,1,1` (`main.py`, `routes.py`) and nothing writes `hw:Loopback,0,1`. **Not yet fixed** (needs a tee: CamillaDSP output to DAC *and* `hw:Loopback,0,1`, like the `multi` PCM in `multichannel.py`, with the loopback clocked from the DAC card).
+- Side effect on the Slave while fed silence by an unpaced loopback reader: 55 buffer underruns, overruns dropping 13-393 ms.
+- **Confirmed: the Slave clock is 37 s behind the Master** (`date -u` on both boxes, two tests, exactly 37 s). The Slave runs only `ptp4l -i end0` (software timestamping, no `phc2sys`); the Master runs `phc2sys -s CLOCK_REALTIME -c eth0 -O 0`, which put UTC on the NIC clock while ptp4l advertises a 37 s UTC offset that the Slave subtracts. Fix in the branch: Master `-O 37`. **Not yet verified on the boxes** (manual test: run `phc2sys ... -O 37` on the Master and restart `ptp4l` on the Slave, then compare `date -u`).
+- Unconfirmed whether the Slave applies the rear DBA filters: its log shows `Bit-perfect bypass active -> hw:2,0` and no `DSP mode active`, while profile pushes arrive. Check Maintain -> Logs & health -> Active DSP on the Slave.
+- Normal: update restart, Qobuz 88.2 -> 44.1 kHz stream recreation, `Gapless: format mismatch` line, Home Assistant pushes.
 
 ---
 

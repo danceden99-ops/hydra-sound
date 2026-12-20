@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -71,6 +72,7 @@ from app.system.backup import (
     restore_backup_bytes,
     save_backup_to_server,
 )
+from app.system.dba_diag import clock_snapshot, collect_dba_diagnostics
 from app.system.diagnostics import (
     XRUNS,
     CamillaLogWatcher,
@@ -179,6 +181,7 @@ async def get_status(request: Request) -> dict:
         "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
         "crossover_safety": _crossover_safety(cfg),
         "hardware_volume_error": state.volume_controller.hardware_error,
+        "volume_fallback_notice": state.volume_controller.fallback_notice,
         "test_tone_active": _is_test_tone_running(state),
         "test_tone_file": get_active_test_tone_file(state),
         "renderers": state.orchestrator.get_renderers_status(cfg),
@@ -211,7 +214,7 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
             health,
             {"temperature_c": get_cpu_temperature_c()},
             state.orchestrator.get_renderers_status(cfg),
-            state.volume_controller.hardware_error,
+            state.volume_controller.hardware_error or state.volume_controller.fallback_notice,
             loopback_fallback=_dsp_uses_loopback(state, cfg),
         )
     return health
@@ -560,6 +563,8 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         cfg: HydraConfig = state.config_store.get()
         prev_mode = cfg.volume.mode
         mode_changed = prev_mode != payload.mode
+        if "mode" in payload.model_fields_set:
+            state.volume_controller.fallback_notice = None  # the user chose a mode again
         max_changed = cfg.volume.max_volume != payload.max_volume
         curve_changed = cfg.volume.curve != payload.curve
         if "mode" in payload.model_fields_set and payload.mode != "disabled":
@@ -567,7 +572,9 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         for field_name in payload.model_fields_set:
             if field_name in type(payload).model_fields:
                 setattr(cfg.volume, field_name, getattr(payload, field_name))
-        if mode_changed and {prev_mode, cfg.volume.mode} == {"hardware", "software"}:
+        # Entering hardware or software control from any other mode starts from a safe ceiling. This
+        # includes leaving "disabled", where the maximum is greyed out and may still read 100%.
+        if mode_changed and cfg.volume.mode in ("hardware", "software"):
             safe_cap = 25 if cfg.volume.curve == "linear" else 70
             if cfg.volume.max_volume > safe_cap:
                 cfg.volume.max_volume = safe_cap
@@ -624,6 +631,8 @@ async def confirm_usb_disabled(request: Request) -> dict:
     state = request.app.state
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
+        if cfg.volume.mode != "disabled":
+            raise HTTPException(status_code=409, detail="Volume is not set to Disabled, so there is nothing to confirm.")
         cfg.volume.usb_disabled_confirmed = True
         state.config_store.save(cfg)
         logging.getLogger(__name__).info(
@@ -660,6 +669,11 @@ async def toggle_mute(request: Request) -> dict:
 @router.put("/config/renderers")
 async def update_renderers_config(payload: RenderersConfig, request: Request) -> dict:
     state = request.app.state
+    async with state.volume_controller._lock:
+        return await _update_renderers_locked(payload, state)
+
+
+async def _update_renderers_locked(payload: RenderersConfig, state) -> dict:
     cfg: HydraConfig = state.config_store.get()
     # Preserve existing passwords if masked placeholder is sent back
     if payload.spotify.password == "********":
@@ -681,7 +695,7 @@ async def update_renderers_config(payload: RenderersConfig, request: Request) ->
     state.config_store.save(cfg)
     # Only restart the renderers whose own settings changed (others keep playing).
     state.orchestrator.start_enabled_renderers(cfg, previous_renderers=previous_renderers)
-    await state.volume_controller.apply(cfg.audio, cfg.volume, notify_client=False)
+    await state.volume_controller._apply_locked(cfg.audio, cfg.volume, notify_client=False)
     return {"ok": True}
 
 
@@ -980,6 +994,10 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
         )
     except Exception as exc:  # never let a diagnostics problem block the log download
         header = [f"# (diagnostic header unavailable: {exc})"]
+    try:
+        header = [*header, *await asyncio.to_thread(collect_dba_diagnostics, cfg)]
+    except Exception as exc:
+        header = [*header, f"# (DBA diagnostics unavailable: {exc})"]
     lines = [*header, "", *lines]
     content = "\n".join(lines) + "\n"
     return PlainTextResponse(
@@ -2235,6 +2253,32 @@ async def pair_dba_node(payload: DBAPairRequest, request: Request) -> dict:
         "role": "slave_dba",
         "slave_uuid": get_node_uuid(cfg.system.node_uuid),
         "hostname": f"{cfg.network.hostname}.local",
+    }
+
+
+@router.get("/dba/clock")
+async def get_dba_clock() -> dict:
+    """This box's clock, so a paired box can log how far apart the two are (diagnostics only)."""
+    return clock_snapshot()
+
+
+@router.get("/dba/sweeps")
+async def get_dba_saved_sweeps(request: Request) -> dict:
+    """The REW sweeps kept on this box, so the DBA wizard can analyze them without measuring again."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    sdir = _dba_sweeps_dir(state)
+    saved = _has_saved_dba_sweeps(state)
+    has_rear = saved and (sdir / "rear.txt").is_file()
+    saved_at = None
+    if saved:
+        saved_at = datetime.fromtimestamp(max((sdir / "left.txt").stat().st_mtime, (sdir / "right.txt").stat().st_mtime), tz=UTC).isoformat()
+    return {
+        "has_saved_sweeps": saved,
+        "left_filename": (cfg.dba.rew_left_filename or "left.txt") if saved else "",
+        "right_filename": (cfg.dba.rew_right_filename or "right.txt") if saved else "",
+        "rear_filename": (cfg.dba.rew_rear_filename or "rear.txt") if has_rear else "",
+        "saved_at": saved_at,
     }
 
 

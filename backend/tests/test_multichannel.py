@@ -165,7 +165,8 @@ def test_rates_follow_the_clock_source() -> None:
     assert m.fixed_rate(clock_b) == 44100
 
 
-def test_safety_mute_and_dither_cover_every_output() -> None:
+def test_safety_mute_and_dither_cover_every_output(monkeypatch) -> None:
+    monkeypatch.setattr("app.audio.camilladsp.is_usb_audio_device", lambda *_a, **_k: True)
     cfg = _cfg(
         outputs=[{"id": "bus1", "volume": {"mode": "disabled"}}, {"id": "bus2", "channel_offset": 2}],
         multichannel={**_cfg().multichannel.model_dump(), "output_format": "S24_3_LE", "matrix": {"input_a": ["bus1", "bus2"], "input_b": []}},

@@ -12,6 +12,8 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 Open `http://hydrasound.local/`. Since v6.0.0 this is the new interface, organised as **Listen** (signal flow, now playing), **Configure** (sources, output & DSP, network & sync, remote & Home Assistant), **Calibrate** (calibration plan, DBA wizard, Room EQ wizard, test signals) and **Maintain** (updates, backup, logs & health, system). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and, for calibration, [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
+Since v6.4.0 the interface also covers **multichannel** (up to 2 inputs and 4 output buses, local or AES67) with per-bus active crossovers and tweeter protection (see [docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)), and the log reports an `ERROR` when an AES67 link carries only digital silence. **Lengths** (the DBA wizard's room dimensions) are shown in **feet** by default; switch to meters under **Maintain → System → Length unit**.
+
 ---
 
 ## Features
@@ -272,19 +274,19 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 > **Wired Gigabit Ethernet with Energy-Efficient Ethernet (EEE) disabled** is strongly recommended on both nodes for stable PTP lock and reliable AES67 multicast delivery.
 
 1. **First, configure the Rear Slave node:**
-   - Open the Slave's Web GUI → **DBA Subwoofer** tab.
-   - Set **Node Role** to **Rear DBA Slave Node**, check **Enable IEEE 1588v2 PTP Synchronization** (and **PTP OS & RT Tuning**), and click **Save Role & PTP Settings** (Hydra auto-detects `eth0` / `end0`).
+   - Open the Slave's Web GUI → **Configure → Network & sync**.
+   - Set the **Node role** to rear slave, turn on **IEEE 1588v2 PTP synchronization** (and **PTP OS & RT tuning**) and Apply (Hydra auto-detects `eth0` / `end0`).
    - *(Recommended for 1–2 GB RAM Slave SBCs like ODROID-C2 or 1 GB Pi 5)*: Enable **Minimal Slave Runtime Mode** (hides unused UI tabs and strips non-essential UI overhead) and the **OS Memory Optimizations** (disable Wi-Fi/Bluetooth radios, enable `zram` compressed swap, and set `gpu_mem=16` on Raspberry Pi).
    - In `slave_dba` mode, Hydra automatically stops all non-AES67 renderers and runs only the AES67 receiver elevated to `SCHED_FIFO/60` real-time priority. Pairing controls are disabled on the Slave so all pairing and DSP control happen from the Master.
 2. **Do all remaining configuration and control from the Master node:**
-   - Open the Master's Web GUI → **DBA Subwoofer** tab, set **Node Role** to **Front Master Node**, enable **IEEE 1588v2 PTP Synchronization**, and click **Save Role & PTP Settings**.
-   - Click **Scan LAN (mDNS)** (or enter the Slave IP manually) and click **Link Rear DBA Node** / **Link by IP**.
-   - Click **Run PTP Confidence Test** to verify hardware/software PTP timestamping, EEE Off, link latency/jitter, and `SLAVE_LOCKED` (typically settles in 5–15 seconds). Once paired, the Master polls the Slave every 10 seconds to monitor link health, PTP lock state, and offset.
+   - Open the Master's Web GUI → **Configure → Network & sync**, set the **Node role** to master, turn on **IEEE 1588v2 PTP synchronization** and Apply.
+   - Press **Scan for slaves** (or enter the Slave IP manually) and pair the rear node.
+   - Click **Run PTP confidence test** to verify hardware/software PTP timestamping, EEE Off, link latency/jitter, and `SLAVE_LOCKED` (typically settles in 5–15 seconds). Once paired, the Master polls the Slave every 10 seconds to monitor link health, PTP lock state, and offset.
    - Once synced, the Slave Web GUI automatically simplifies: Master-managed tabs (**Audio & DSP**, **Room EQ**, **Volume Settings**, **Services & Updates**, **IR Remote**) are locked/hidden, and on **Now Playing** only **AES67** remains active while other streaming service badges are greyed out.
-   - Enter your room dimensions (**in feet**), optionally upload Left/Right/Rear **REW `.txt` sweeps** in **Automated REW .txt Sweep Analyzer** (sweeps and filenames persist on the server), and click **Apply to Master & Slave**. Active DBA filter parameters (delay, trim, polarity, LPF, HPF, and PEQ bands) are shown in text under **Rear DBA DSP & Live Nulling Controls**, and you can inspect Master DSP filters/volume/resampling anytime in **Audio & DSP → Active CamillaDSP Filters & Pipeline**.
+   - Run **Calibrate → DBA wizard**. Step 2 takes the room dimensions (**in feet** by default; **meters** if you change **Maintain → System → Length unit**). Step 4 (Measure) walks through the REW sweeps, or you can tick **I already have my REW measurements: skip measuring** if you measured before. Step 5 (Analyze) takes the three REW `.txt` sweeps, or analyzes the sweeps **already stored on Hydra Sound** (they persist on the box together with their file names, so you can re-run the analysis without measuring or uploading again). Accepting the analysis applies the filters to Master and Slave. The active filters are listed under **Maintain → Logs & health → Active DSP**.
    - **REW Measurement Order (DBA First, Room EQ / FIR Second):** Always take the Left/Right REW sweeps used for the DBA Analyzer with **Room EQ / FIR bypassed (Off)** so the analyzer sees the room's true uncorrected longitudinal modes and avoids double-correcting bass peaks. Once DBA delay, trim, and LPF are finalized and active, take a fresh REW measurement to generate your Front **Room EQ / FIR** preset so it only corrects what remains after DBA.
    - **Reboot Persistence:** Both Master and Slave roles, pairing, and active DBA state persist across reboots—the Master automatically restarts `linuxptp` and Master DBA AES67 TX on boot, and the Slave automatically rejoins PTP sync and listens for the AES67 stream.
-   - To return to normal non-DBA listening, click **Disable & Clear DBA Filters** on the Master.
+   - To return to normal non-DBA listening, turn DBA off on the Master (**Configure → Network & sync**); this also deletes the saved sweeps and filters.
 
 ---
 

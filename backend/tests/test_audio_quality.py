@@ -264,7 +264,8 @@ def test_hard_cap_env_still_lowers_volume_limit(monkeypatch):
     assert cfg["filters"]["master_volume"]["parameters"]["limit"] == round(percent_to_db(40), 2)
 
 
-def test_usb_safety_mute_unchanged():
+def test_usb_safety_mute_unchanged(monkeypatch):
+    monkeypatch.setattr("app.audio.camilladsp.is_usb_audio_device", lambda *_a, **_k: True)
     audio = AudioOutputConfig(resample_enabled=True)
     vol = VolumeConfig(mode="disabled", usb_disabled_confirmed=False)
     cfg = build_camilladsp_config(audio, vol, use_alsa_cdsp=True)

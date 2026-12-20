@@ -14,7 +14,11 @@ from pathlib import Path
 import psutil
 import websockets
 import yaml
-from app.audio.alsa import select_best_pcm_format, supported_camilla_formats
+from app.audio.alsa import (
+    is_usb_audio_device,
+    select_best_pcm_format,
+    supported_camilla_formats,
+)
 from app.audio.eq import compute_max_boost_db
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 from app.system.os_tuning import CAMILLA_LOG_PATH, ensure_runtime_dirs
@@ -84,6 +88,19 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
+
+def usb_safety_mute_needed(audio_cfg: AudioOutputConfig, volume_cfg: VolumeConfig) -> bool:
+    """True while a USB DAC with Volume=Disabled still waits for the user to confirm full-scale output.
+
+    The same test the API uses for ``usb_safety_muted``, so a mute is never engaged without the
+    confirmation banner that lets the user lift it.
+    """
+    return bool(
+        volume_cfg.mode == "disabled"
+        and not volume_cfg.usb_disabled_confirmed
+        and is_usb_audio_device(audio_cfg.device_id, audio_cfg.device_name)
+    )
+
 
 def _default_camilla_config_path() -> Path:
     cfg_env = os.environ.get("HYDRA_CONFIG_PATH")
@@ -371,7 +388,7 @@ def build_camilladsp_config(
     filters = {}
     pipeline = []
 
-    if volume_cfg.mode == "disabled" and not volume_cfg.usb_disabled_confirmed:
+    if usb_safety_mute_needed(audio_cfg, volume_cfg):
         filters["safety_mute"] = {
             "type": "Gain",
             "parameters": {
@@ -611,7 +628,7 @@ class CamillaDSPManager:
             self.template_path,
             self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg),
         )
-        if volume_cfg.mode == "disabled" and not volume_cfg.usb_disabled_confirmed:
+        if usb_safety_mute_needed(audio_cfg, volume_cfg):
             self.write_statefile(-80.0, True)
         else:
             eff_max = get_effective_max_volume(volume_cfg)
@@ -815,9 +832,7 @@ class CamillaDSPManager:
             "-o",
             str(CAMILLA_LOG_PATH),
         ]
-        if volume_cfg.mode == "software" or (
-            volume_cfg.mode == "disabled" and not volume_cfg.usb_disabled_confirmed
-        ):
+        if volume_cfg.mode == "software" or usb_safety_mute_needed(audio_cfg, volume_cfg):
             cmd.extend(["--gain=-80.0", "--mute", "--gain1=-80.0", "--mute1"])
         cmd.append(str(self.config_path))
         try:

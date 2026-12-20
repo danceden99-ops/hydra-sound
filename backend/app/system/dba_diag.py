@@ -1,0 +1,178 @@
+"""DBA / PTP / loopback facts for the log header.
+
+When the rear sub is silent or the two boxes disagree about the time, the questions are always
+the same: which clock does each box think it is, what is ptp4l/phc2sys really running with, what
+does the master advertise, and who is writing into the ALSA loopback. This gathers those answers
+in one place so a normal log download carries them. Everything here is read-only and best effort:
+a missing tool or file gives a short note, never an error.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+import urllib.request
+from collections.abc import Callable
+from pathlib import Path
+
+from app.config import HydraConfig
+
+PTP_CONF_DIRS = (Path("/etc/hydrasound"), Path("/tmp/hydrasound-ptp"))
+PROC_ASOUND = Path("/proc/asound")
+PROCESS_WORDS = re.compile(
+    r"ptp4l|phc2sys|camilladsp|aplay|arecord|aes67|gst-launch|ffmpeg|squeezelite|alsa_cdsp", re.IGNORECASE
+)
+MAX_FILE_LINES = 40
+
+
+def _run(cmd: list[str], timeout: float = 3.0) -> list[str]:
+    """Output lines of a command, or one note line when it cannot run."""
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except FileNotFoundError:
+        return [f"({cmd[0]} not installed)"]
+    except Exception as exc:
+        return [f"({cmd[0]} failed: {exc})"]
+    out = (res.stdout or res.stderr or "").strip().splitlines()
+    return out or [f"({cmd[0]} printed nothing, rc={res.returncode})"]
+
+
+def _read(path: Path, limit: int = MAX_FILE_LINES) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()[:limit]
+    except OSError as exc:
+        return [f"(cannot read {path}: {exc.strerror or exc})"]
+
+
+def clock_snapshot() -> dict[str, object]:
+    """This box's clocks right now. ``tai_minus_utc_s`` is what the kernel believes the offset is."""
+    realtime = time.time()
+    out: dict[str, object] = {"utc_epoch_s": round(realtime, 3)}
+    try:
+        out["tai_minus_utc_s"] = round(time.clock_gettime(time.CLOCK_TAI) - realtime)
+    except (AttributeError, OSError):
+        out["tai_minus_utc_s"] = None
+    return out
+
+
+def peer_clock_delta(ip: str, port: int = 8000, fetch: Callable[[str], bytes] | None = None) -> str:
+    """Peer clock minus ours, from one request (the peer's reading is assumed to be mid-flight)."""
+    url = f"http://{ip}:{port}/api/dba/clock"
+
+    def _get(u: str) -> bytes:
+        with urllib.request.urlopen(u, timeout=2.0) as resp:
+            return resp.read()
+
+    try:
+        t0 = time.time()
+        body = (fetch or _get)(url)
+        t1 = time.time()
+        peer = float(json.loads(body)["utc_epoch_s"])
+    except Exception as exc:
+        return f"peer {ip}: unreachable ({exc})"
+    delta = peer - (t0 + t1) / 2
+    return f"peer {ip}: clock is {delta:+.3f} s from this box (round trip {(t1 - t0) * 1000:.0f} ms)"
+
+
+def _processes() -> list[str]:
+    lines = _run(["ps", "-eo", "pid,etimes,args"])
+    return [ln.strip() for ln in lines if PROCESS_WORDS.search(ln) and "dba_diag" not in ln][:20] or ["(none running)"]
+
+
+def _ptp_section(cfg: HydraConfig) -> list[str]:
+    from app.network.ptp import _find_bin, resolve_ptp_interface
+
+    iface = resolve_ptp_interface(cfg.ptp.interface)
+    lines = [f"ptp: enabled={cfg.ptp.enabled} configured_iface={cfg.ptp.interface} resolved_iface={iface} domain={cfg.ptp.domain}"]
+    for conf in ("ptp4l-master.conf", "ptp4l-slave.conf"):
+        for d in PTP_CONF_DIRS:
+            if (d / conf).is_file():
+                lines.append(f"{d / conf}:")
+                lines += [f"  {ln}" for ln in _read(d / conf)]
+                break
+    pmc = _find_bin("pmc")
+    if pmc:
+        for table in ("TIME_PROPERTIES_DATA_SET", "TIME_STATUS_NP", "PARENT_DATA_SET", "CURRENT_DATA_SET"):
+            lines.append(f"pmc {table}:")
+            lines += [f"  {ln.strip()}" for ln in _run([pmc, "-u", "-b", "0", "-d", str(cfg.ptp.domain), f"GET {table}"]) if ln.strip()][:14]
+    else:
+        lines.append("(pmc not installed)")
+    ethtool = _run(["ethtool", "-T", iface])
+    lines.append("ethtool -T:")
+    lines += [f"  {ln.strip()}" for ln in ethtool if "PTP Hardware Clock" in ln or "hardware-" in ln or "software-" in ln or "not" in ln][:12]
+    return lines
+
+
+def _loopback_section() -> list[str]:
+    lines = ["loopback (who writes hw:Loopback,0,N and who reads hw:Loopback,1,N):"]
+    base = PROC_ASOUND / "Loopback"
+    if not base.is_dir():
+        return [*lines, "  (no snd-aloop loopback card)"]
+    for pcm in sorted(base.glob("pcm*")):
+        for sub in sorted(pcm.glob("sub*")):
+            status = _read(sub / "status", 12)
+            state = next((ln.split(":", 1)[1].strip() for ln in status if ln.startswith("state:")), "?")
+            owner = next((ln.strip() for ln in status if ln.startswith("owner_pid")), "")
+            lines.append(f"  {pcm.name}/{sub.name}: state={state} {owner}".rstrip())
+    for name in ("/etc/modprobe.d/hydra-aloop.conf", "/etc/asound.conf"):
+        path = Path(name)
+        if path.is_file():
+            lines.append(f"{name}:")
+            lines += [f"  {ln}" for ln in _read(path)]
+    fuser = _run(["fuser", "-v"] + [str(p) for p in sorted(Path("/dev/snd").glob("pcm*"))], timeout=4.0) if Path("/dev/snd").is_dir() else []
+    if fuser:
+        lines.append("processes holding /dev/snd/pcm*:")
+        lines += [f"  {ln.strip()}" for ln in fuser][:30]
+    return lines
+
+
+def _camilla_section() -> list[str]:
+    from app.audio.camilladsp import _default_camilla_config_path
+
+    path = _default_camilla_config_path()
+    lines = [f"camilladsp config: {path}"]
+    for name in (path.name, "camilladsp_in.yml"):
+        text = _read(path.parent / name, 400)
+        in_devices = False
+        picked: list[str] = []
+        for ln in text:
+            if re.match(r"^devices:", ln):
+                in_devices = True
+            elif re.match(r"^\S", ln):
+                in_devices = False
+            if in_devices and re.search(r"device|type|channels|samplerate|format|capture|playback", ln):
+                picked.append(ln.rstrip())
+        if picked:
+            lines.append(f"{name} devices:")
+            lines += [f"  {ln}" for ln in picked[:16]]
+    return lines
+
+
+def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
+    """Lines for the log header, each starting with ``# ``."""
+    lines: list[str] = ["# ===== DBA / PTP diagnostics ====="]
+    snap = clock_snapshot()
+    lines.append(
+        f"# clock: utc_epoch_s={snap['utc_epoch_s']} kernel_tai_minus_utc_s={snap['tai_minus_utc_s']} "
+        f"role={cfg.system.node_role} dba_enabled={cfg.dba.enabled}"
+    )
+    peer_ip = cfg.dba.paired_slave_ip if cfg.system.node_role == "master" else cfg.dba.paired_master_ip
+    if peer_ip:
+        lines.append(f"# {peer_clock_delta(peer_ip)}")
+    sections: list[tuple[str, Callable[[], list[str]]]] = [
+        ("processes", lambda: _processes()),
+        ("ptp", lambda: _ptp_section(cfg)),
+        ("loopback", _loopback_section),
+        ("camilladsp", _camilla_section),
+    ]
+    for name, fn in sections:
+        try:
+            body = fn()
+        except Exception as exc:  # a diagnostics bug must never break the log download
+            body = [f"({name} unavailable: {exc})"]
+        lines.append(f"# --- {name} ---")
+        lines += [f"#   {ln}" if ln.strip() else "#" for ln in body]
+    lines.append("# ================================")
+    return lines

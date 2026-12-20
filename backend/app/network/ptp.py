@@ -337,6 +337,7 @@ class PTPManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
             )
+            logger.info("ptp4l started: %s (config %s)", " ".join(self._ptp4l_proc.args), conf_path)
             time.sleep(0.25)
             if self._ptp4l_proc.poll() is not None:
                 err_txt = ""
@@ -352,10 +353,13 @@ class PTPManager:
                     self._status.error = err_txt or f"ptp4l exited (rc={self._ptp4l_proc.returncode})"
                 return False
             if use_hw:
+                # PTP time is TAI. ptp4l advertises a 37 s UTC offset, and a slave subtracts it when it sets
+                # its system clock, so the master's NIC clock must hold TAI (UTC + 37) or the slave ends up 37 s behind.
                 if role == "master":
-                    phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", cfg.interface, "-O", "0", "-w", "-m"]
+                    phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", iface, "-O", "37", "-w", "-m"]
                 else:
-                    phc_cmd = [phc2sys_bin, "-s", cfg.interface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
+                    phc_cmd = [phc2sys_bin, "-s", iface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
+                logger.info("phc2sys started: %s", " ".join(phc_cmd))
                 self._phc2sys_proc = subprocess.Popen(
                     phc_cmd,
                     stdout=subprocess.DEVNULL,
@@ -370,7 +374,7 @@ class PTPManager:
                 "Started linuxptp (%s, %s) on %s (domain %d).",
                 role,
                 "hardware" if use_hw else "software",
-                cfg.interface,
+                iface,
                 cfg.domain,
             )
             return True
