@@ -6,10 +6,12 @@ import { emit, state, bus } from "./store.js";
 
 export const BUS_PREFIX = "outputs.bus1.";
 
+// A path is either a Bus 1 path ("outputs.bus1.volume.mode") or a path from the config root
+// ("renderers.spotify.enabled", "ptp.interface", "system.node_role").
 function lookup(path) {
-  if (!path.startsWith(BUS_PREFIX)) return undefined;
-  let obj = bus();
-  for (const part of path.slice(BUS_PREFIX.length).split(".")) {
+  const onBus = path.startsWith(BUS_PREFIX);
+  let obj = onBus ? bus() : state.config;
+  for (const part of (onBus ? path.slice(BUS_PREFIX.length) : path).split(".")) {
     if (obj === undefined || obj === null) return undefined;
     obj = obj[part];
   }

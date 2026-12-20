@@ -1,0 +1,295 @@
+// Configure -> Network & sync: node role, PTP, the master/slave link (pairing, AES67 link,
+// the rear trim pushed to the slave) and the LAN. Settings go through the Apply bar; pairing,
+// scanning and the slave trim are live actions that act immediately, like the volume slider.
+
+import { get, post, ApiError } from "../../core/api.js";
+import { clear, h, toast } from "../../core/dom.js";
+import { block, info, number, select, text, toggle } from "../../core/forms.js";
+import { setValue, value } from "../../core/pending.js";
+import { rerender } from "../../core/render.js";
+import { featureAvailable, state, subscribe } from "../../core/store.js";
+
+const ROLES = [
+  { value: "standalone", label: "Standalone (one box)" },
+  { value: "master", label: "Master (front speakers, drives a rear slave)" },
+  { value: "slave_dba", label: "Rear DBA slave (plays what the master sends)" },
+];
+const roleNow = () => value("system.node_role") || "standalone";
+const savedRole = () => state.config?.system?.node_role || "standalone";
+
+function roleBlock() {
+  const forced = state.manifest?.forced_node_role;
+  const options = ROLES.filter((r) => featureAvailable("dba") || r.value === "standalone" || r.value === forced).map((r) => ({
+    ...r,
+    disabled: Boolean(forced && r.value !== forced),
+  }));
+  return block({
+    id: "net-role",
+    title: "Node role",
+    summary: ROLES.find((r) => r.value === roleNow())?.label.split(" (")[0] || roleNow(),
+    basic: [select("@system.node_role", "This box is", options, { disabled: Boolean(forced), hint: "A master and its rear slave form a dynamic bass array (DBA). Changing the role restarts sources and sync." })],
+    notes: forced ? [h("p", { class: "note" }, state.manifest.node_role_locked_message || "The node role is fixed in this install profile.")] : [],
+  });
+}
+
+function ptpBlock() {
+  const enabled = value("ptp.enabled");
+  return block({
+    id: "net-ptp",
+    title: "PTP clock (IEEE 1588)",
+    summary: enabled ? `On, ${value("ptp.interface")}, domain ${value("ptp.domain")}` : "Off",
+    basic: [
+      toggle("@ptp.enabled", "Run PTP", { hint: "Keeps this box's clock in step with the rest of the AES67 / DBA system." }),
+      text("@ptp.interface", "Network interface"),
+      number("@ptp.domain", "PTP domain", { min: 0, max: 127 }),
+      h("div", { class: "field", id: "ptp-live" }, h("span", { class: "field-label" }, "Status"), h("span", { id: "ptp-live-text", class: "info-value" }, "\u2026")),
+      h("div", { class: "field" }, h("button", { class: "btn", type: "button", id: "ptp-probe" }, "Check hardware timestamping"), h("pre", { class: "probe", id: "ptp-probe-out", hidden: true })),
+    ],
+    advanced: [
+      number("@ptp.priority1", "Priority 1", { min: 0, max: 255, advanced: true, hint: "Lower wins the grandmaster election." }),
+      number("@ptp.dscp_event", "DSCP, event messages", { min: 0, max: 63, advanced: true }),
+      number("@ptp.dscp_general", "DSCP, general messages", { min: 0, max: 63, advanced: true }),
+      toggle("@ptp.disable_eee", "Turn off Energy-Efficient Ethernet", { advanced: true }),
+    ],
+    notes: [h("p", { class: "muted small" }, "OS-level PTP tuning (kernel and Wi-Fi/Bluetooth overlays) stays in the classic interface for now.")],
+  });
+}
+
+function linkBlock() {
+  const role = roleNow();
+  if (!featureAvailable("dba")) return null;
+  if (role === "standalone") {
+    return block({ id: "net-link", title: "Master / slave link", summary: "Not used", basic: [], notes: [h("p", { class: "note" }, "Set this box to Master to pair it with a rear slave, or to Rear DBA slave to be paired by a master.")] });
+  }
+  const master = role === "master";
+  const fields = [
+    text("@dba.aes67_multicast_group", "AES67 multicast group", { disabled: !master }),
+    number("@dba.aes67_port", "AES67 port", { min: 1024, max: 65535, disabled: !master }),
+    select("@dba.aes67_sample_rate", "AES67 rate", [44100, 48000, 88200, 96000, 176400, 192000].map((r) => ({ value: r, label: `${r / 1000} kHz` })), { disabled: !master }),
+    select("@dba.aes67_encoding", "AES67 encoding", [{ value: "L16", label: "L16" }, { value: "L24", label: "L24" }], { disabled: !master }),
+  ];
+  return block({
+    id: "net-link",
+    title: master ? "Link to the rear slave" : "Link to the master",
+    summary: master ? "AES67 transport" : "Set by the master",
+    basic: fields,
+    advanced: [
+      number("@dba.aes67_ptime_ms", "Packet time", { min: 0.25, max: 4, step: 0.25, unit: "ms", advanced: true, disabled: !master }),
+      number("@dba.aes67_link_offset_ms", "Link offset", { min: 0.5, max: 50, step: 0.5, unit: "ms", advanced: true, disabled: !master, hint: "Playout delay that absorbs network jitter between the boxes. Counted in the rear delay." }),
+    ],
+    notes: master ? [] : [h("p", { class: "note" }, "A slave takes these values from its master when it is paired.")],
+  });
+}
+
+function lanBlock() {
+  const static_ = value("network.mode") === "static";
+  return block({
+    id: "net-lan",
+    title: "LAN",
+    summary: static_ ? `Static ${value("network.static_ip") || "(no address)"}` : "DHCP",
+    basic: [
+      text("@network.hostname", "Host name"),
+      select("@network.mode", "Address", [{ value: "dhcp", label: "Automatic (DHCP)" }, { value: "static", label: "Fixed address" }]),
+      static_ ? text("@network.static_ip", "IP address") : null,
+      static_ ? text("@network.subnet_mask", "Subnet prefix or mask") : null,
+      static_ ? text("@network.gateway", "Gateway") : null,
+      static_ ? text("@network.dns", "DNS servers (comma separated)") : null,
+    ],
+    advanced: [text("@network.interface", "Interface", { advanced: true })],
+    notes: [h("p", { class: "muted small" }, "Wi-Fi settings are not in the new interface yet (Maintain, a later phase); use the classic interface.")],
+  });
+}
+
+// ---------------------------------------------------------------- live section (not in Apply)
+
+function liveSection() {
+  const host = h("div", { class: "blocks", id: "net-live" });
+  return host;
+}
+
+function trimControl(onNudge) {
+  const input = h("input", { type: "number", id: "slave-trim", min: -30, max: 6, step: 0.5 });
+  const range = h("input", { type: "range", id: "slave-trim-range", min: -30, max: 6, step: 0.5, "aria-label": "Rear trim" });
+  const readout = h("strong", { id: "slave-trim-val" });
+  const set = (n, send) => {
+    const v = Math.max(-30, Math.min(6, Math.round(n * 2) / 2));
+    input.value = v.toFixed(1);
+    range.value = v;
+    readout.textContent = `${v.toFixed(1)} dB`;
+    if (send) onNudge(v);
+  };
+  input.addEventListener("change", () => set(Number(input.value), true));
+  range.addEventListener("input", () => set(Number(range.value), false));
+  range.addEventListener("change", () => set(Number(range.value), true));
+  const step = (d) => h("button", { class: "btn", type: "button", onclick: () => set(Number(input.value) + d, true) }, d > 0 ? `+${d} dB` : `${d} dB`);
+  const el = h("div", { class: "trim" }, h("div", { class: "livevol-row" }, step(-0.5), range, step(0.5)), h("div", { class: "livevol-row" }, readout, input, h("span", { class: "unit" }, "dB")));
+  return { el, set, focused: () => el.contains(document.activeElement) };
+}
+
+export function mount(el) {
+  const blocks = h("div", { class: "blocks", id: "net-blocks" });
+  const strip = h("div", { class: "pathsummary", id: "net-strip" }, "Checking sync\u2026");
+  const live = liveSection();
+  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live);
+
+  let lastStatus = null;
+  let nodesKey = "";
+  let trim = null;
+  let busyScan = false;
+
+  function build(target = blocks) {
+    clear(target, roleBlock(), ptpBlock(), linkBlock(), lanBlock());
+    const probe = target.querySelector("#ptp-probe");
+    probe?.addEventListener("click", async () => {
+      const out = blocks.querySelector("#ptp-probe-out");
+      try {
+        const res = await post("/api/dba/ptp/probe");
+        const c = res.capabilities || {};
+        out.textContent = Object.entries(c).map(([k, v]) => `${k}: ${v}`).join("\n");
+      } catch (err) {
+        out.textContent = `Could not check: ${err.message}`;
+      }
+      out.hidden = false;
+    });
+  }
+
+  // ---- in-place status painting (runs every poll, never rebuilds forms)
+  function ptpText(st) {
+    if (!st) return "no data yet";
+    const s = st.status || {};
+    const bits = [s.lock_state || "UNLOCKED"];
+    if (s.offset_ns !== null && s.offset_ns !== undefined) bits.push(`offset ${Math.round(s.offset_ns)} ns`);
+    if (s.timing_mode) bits.push(s.timing_mode);
+    if (s.error) bits.push(s.error);
+    return bits.join(" \u00b7 ");
+  }
+  function paintPtp() {
+    const t = blocks.querySelector("#ptp-live-text");
+    if (t) t.textContent = ptpText(lastStatus?.ptp);
+  }
+  function paintStrip() {
+    const st = lastStatus;
+    if (!st) return;
+    const role = st.node_role;
+    const locked = st.ptp?.status?.lock_state;
+    const good = locked === "SLAVE_LOCKED" || locked === "MASTER_GM";
+    strip.className = `pathsummary ${good ? "good" : st.ptp?.status?.running ? "dsp" : ""}`;
+    const tx = st.aes67_tx?.running ? `, AES67 sending (${st.aes67_tx.packets_sent} packets)` : "";
+    const sl = st.slave_health || {};
+    const slave = role === "master" && st.dba?.paired_slave_ip ? `, slave ${sl.online ? "online" : sl.status || "offline"}${sl.rtt_ms ? ` (${sl.rtt_ms} ms)` : ""}` : "";
+    strip.textContent = `${role === "master" ? "Master" : role === "slave_dba" ? "Rear slave" : "Standalone"} \u00b7 PTP ${ptpText(st.ptp)}${tx}${slave}`;
+  }
+
+  function paintLive() {
+    const st = lastStatus;
+    const role = savedRole();
+    if (!st || !featureAvailable("dba") || role === "standalone") {
+      clear(live);
+      trim = null;
+      nodesKey = "";
+      return;
+    }
+    const dba = st.dba || {};
+    if (!live.querySelector("#slave-trim")) {
+      // build once
+      trim = trimControl(async (v) => {
+        try {
+          await post("/api/dba/nudge", { absorption_trim_db: v });
+          toast(role === "master" ? `Slave rear trim ${v.toFixed(1)} dB sent` : `Rear trim ${v.toFixed(1)} dB saved`);
+        } catch (err) {
+          toast(`Trim not applied: ${err instanceof ApiError ? err.message : err}`, "error");
+        }
+      });
+      clear(
+        live,
+        h("section", { class: "block", id: "block-net-trim" }, h("header", {}, h("h3", {}, role === "master" ? "Slave rear trim" : "Rear trim"), h("span", { class: "summary" }, "applies immediately")),
+          h("div", { class: "block-body" }, trim.el,
+            h("p", { class: "muted small" }, role === "master" ? "Absorption trim of the rear slave, sent to it as you adjust. The rear delay and polarity are set in the DBA wizard." : "Absorption trim of this rear box. The master can adjust it too."))),
+        h("section", { class: "block", id: "block-net-pair" }, h("header", {}, h("h3", {}, role === "master" ? "Pairing" : "Master"), h("span", { class: "summary", id: "pair-summary" })), h("div", { class: "block-body", id: "pair-body" }))
+      );
+    }
+    if (trim && !trim.focused()) trim.set(Number(dba.absorption_trim_db ?? 0), false);
+    // pairing body: rebuild only when its content changes
+    const sl = st.slave_health || {};
+    const nodes = (st.discovered_nodes || []).filter((n) => (role === "master" ? n.role !== "master" : n.role === "master"));
+    const key = JSON.stringify([role, dba.paired_slave_ip, dba.paired_slave_hostname, dba.paired_master_ip, sl.online, nodes.map((n) => [n.ip, n.hostname]), busyScan]);
+    if (key === nodesKey) return;
+    nodesKey = key;
+    const body = live.querySelector("#pair-body");
+    const sum = live.querySelector("#pair-summary");
+    if (role === "master") {
+      sum.textContent = dba.paired_slave_ip ? `${dba.paired_slave_hostname || dba.paired_slave_ip} ${sl.online ? "online" : "offline"}` : "not paired";
+      const scan = h("button", { class: "btn", type: "button", id: "dba-scan", disabled: busyScan }, busyScan ? "Scanning\u2026" : "Scan for slaves");
+      scan.addEventListener("click", async () => {
+        busyScan = true;
+        nodesKey = "";
+        paintLive();
+        try {
+          await post("/api/dba/discovery/scan");
+        } catch (err) {
+          toast(`Scan failed: ${err.message}`, "error");
+        }
+        busyScan = false;
+        nodesKey = "";
+        await poll();
+      });
+      const rows = nodes.map((n) => {
+        const pair = h("button", { class: "btn btn-primary", type: "button", dataset: { pair: n.ip } }, n.ip === dba.paired_slave_ip ? "Re-pair" : "Pair");
+        pair.addEventListener("click", async () => {
+          pair.disabled = true;
+          try {
+            const res = await post("/api/dba/pair", { target_ip: n.ip, target_port: n.port || 8000 });
+            toast(res.needs_filter_setup ? `Paired with ${n.hostname || n.ip}. Run the DBA wizard to set up its filters.` : `Paired with ${n.hostname || n.ip}`);
+          } catch (err) {
+            toast(`Pairing failed: ${err instanceof ApiError ? err.message : err}`, "error");
+          }
+          pair.disabled = false;
+          nodesKey = "";
+          await poll();
+        });
+        return h("li", {}, h("strong", {}, n.hostname || n.ip), h("span", { class: "muted" }, ` ${n.ip}${n.ptp_locked ? ", PTP locked" : ""}`), pair);
+      });
+      clear(
+        body,
+        dba.paired_slave_ip
+          ? h("p", {}, `Paired with ${dba.paired_slave_hostname || "slave"} at ${dba.paired_slave_ip}. ${sl.online ? `Online${sl.rtt_ms ? `, ${sl.rtt_ms} ms` : ""}; PTP ${sl.ptp_lock_state || "unknown"}; AES67 ${sl.aes67_status || "unknown"}.` : sl.error ? `Offline: ${sl.error}` : "Not responding."}`)
+          : h("p", { class: "muted" }, "No slave paired yet."),
+        scan,
+        rows.length ? h("ul", { class: "nodes" }, rows) : h("p", { class: "muted small" }, "Press Scan to look for rear slaves on the network.")
+      );
+    } else {
+      sum.textContent = dba.paired_master_ip ? dba.paired_master_ip : "not paired";
+      clear(body, dba.paired_master_ip ? h("p", {}, `Paired with the master at ${dba.paired_master_ip}.`) : h("p", { class: "muted" }, "Not paired. Start the pairing from the master's Network & sync page."));
+    }
+  }
+
+  async function poll() {
+    try {
+      lastStatus = await get("/api/dba/status");
+    } catch {
+      return;
+    }
+    paintStrip();
+    paintPtp();
+    paintLive();
+  }
+
+  build();
+  paintPtp();
+  poll();
+  const timer = setInterval(poll, 3000);
+  const off = subscribe((kind) => {
+    if (kind === "pending" || kind === "config") {
+      rerender(blocks, build);
+      paintPtp();
+      if (kind === "config") {
+        nodesKey = "";
+        paintLive();
+      }
+    }
+  });
+  return () => {
+    clearInterval(timer);
+    off();
+  };
+}

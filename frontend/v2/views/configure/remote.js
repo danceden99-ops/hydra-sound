@@ -1,0 +1,190 @@
+// Configure -> Remote & HA: the IR remote and the Home Assistant push. Settings go through
+// the Apply bar; learning keys and the connection test are live actions.
+
+import { get, post } from "../../core/api.js";
+import { clear, h, toast } from "../../core/dom.js";
+import { block, number, secret, select, text, toggle } from "../../core/forms.js";
+import { value } from "../../core/pending.js";
+import { rerender } from "../../core/render.js";
+import { featureAvailable, state, subscribe } from "../../core/store.js";
+
+const LEARN = [
+  ["vol_up", "Volume +"],
+  ["vol_down", "Volume \u2212"],
+  ["mute", "Mute"],
+  ["input_select", "Input select"],
+  ["input_release", "Input release"],
+  ["input_toggle", "Input toggle"],
+];
+
+const kv = (obj) =>
+  Object.entries(obj || {})
+    .filter(([, v]) => v !== null && v !== undefined && v !== "" && typeof v !== "object")
+    .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`)
+    .join(" \u00b7 ");
+
+function irBlock() {
+  const mode = value("ir.mode");
+  const flirc = mode === "flirc";
+  return block({
+    id: "ir",
+    title: "IR remote",
+    summary: mode === "disabled" ? "Off" : mode === "gpio" ? `GPIO pin ${value("ir.gpio_pin")}` : "FLIRC USB receiver",
+    basic: [
+      select("@ir.mode", "Receiver", [
+        { value: "disabled", label: "Off" },
+        { value: "flirc", label: "FLIRC USB receiver" },
+        { value: "gpio", label: "GPIO infra-red receiver" },
+      ]),
+      mode === "gpio" ? number("@ir.gpio_pin", "GPIO pin", { min: 2, max: 27, hint: "BCM pin number the receiver's data line is wired to." }) : null,
+    ],
+    advanced: flirc
+      ? [
+          text("@ir.flirc_key_vol_up", "Volume + key", { advanced: true }),
+          text("@ir.flirc_key_vol_down", "Volume \u2212 key", { advanced: true }),
+          text("@ir.flirc_key_mute", "Mute key", { advanced: true }),
+          text("@ir.flirc_key_input_select", "Input select key", { advanced: true }),
+          text("@ir.flirc_key_input_release", "Input release key", { advanced: true }),
+          text("@ir.flirc_key_input_toggle", "Input toggle key", { advanced: true }),
+        ]
+      : [],
+  });
+}
+
+function haBlock() {
+  const enabled = value("home_assistant.enabled");
+  return block({
+    id: "ha",
+    title: "Home Assistant",
+    summary: enabled ? value("home_assistant.url") || "On, no URL" : "Off",
+    basic: [
+      toggle("@home_assistant.enabled", "Push status to Home Assistant"),
+      text("@home_assistant.url", "URL", { hint: "For example http://homeassistant.local:8123" }),
+      secret("@home_assistant.token", "Long-lived access token"),
+      h("div", { class: "field" }, h("button", { class: "btn", type: "button", id: "ha-test" }, "Test connection"), h("p", { class: "muted small", id: "ha-test-out", "aria-live": "polite" }, "Tests the saved settings."), h("p", { class: "muted small", id: "ha-status" })),
+    ],
+    advanced: [
+      text("@home_assistant.entity_prefix", "Entity prefix", { advanced: true }),
+      number("@home_assistant.push_interval_s", "Push every", { min: 2, max: 300, unit: "s", advanced: true }),
+      toggle("@home_assistant.verify_ssl", "Verify the TLS certificate", { advanced: true }),
+    ],
+  });
+}
+
+export function mount(el) {
+  const blocks = h("div", { class: "blocks", id: "remote-blocks" });
+  const learn = h("div", { class: "blocks", id: "remote-learn" });
+  clear(el, h("h2", {}, "Remote & Home Assistant"), blocks, learn);
+  let irStatus = null;
+  let haStatus = null;
+
+  function build(target = blocks) {
+    clear(target, featureAvailable("ir") ? irBlock() : null, featureAvailable("home_assistant") ? haBlock() : null);
+    if (!target.children.length) clear(target, h("p", { class: "note" }, "Nothing here is available in this install profile."));
+    target.querySelector("#ha-test")?.addEventListener("click", async () => {
+      const out = blocks.querySelector("#ha-test-out");
+      out.textContent = "Testing\u2026";
+      try {
+        const res = await post("/api/system/home-assistant/test");
+        out.textContent = res.ok ? `Connected${res.message ? `: ${res.message}` : ""}${res.push ? " and pushed." : "."}` : `Failed: ${res.error || res.message || "no answer"}`;
+      } catch (err) {
+        out.textContent = `Failed: ${err.message}`;
+      }
+    });
+  }
+
+  function paintHa() {
+    const out = blocks.querySelector("#ha-status");
+    if (out) out.textContent = kv(haStatus?.status);
+  }
+
+  function buildLearn(target = learn) {
+    const saved = state.config?.ir?.mode || "disabled";
+    if (!featureAvailable("ir") || saved === "disabled") return clear(target);
+    const modeChanged = value("ir.mode") !== saved;
+    const msg = h("p", { class: "muted small", id: "ir-learn-msg", "aria-live": "polite" });
+    const buttons = LEARN.map(([action, label]) => {
+      const b = h("button", { class: "btn", type: "button", disabled: modeChanged, dataset: { learn: action } }, `Learn ${label}`);
+      b.addEventListener("click", async () => {
+        msg.textContent = saved === "gpio" ? `Press ${label} on the remote now\u2026` : `Press the ${label} key on the remote now\u2026`;
+        try {
+          const res = await post("/api/ir/learn", { action });
+          msg.textContent = res.ok === false ? `Failed: ${res.error || "no key heard"}` : res.message || "Learned.";
+          await loadIr();
+        } catch (err) {
+          msg.textContent = `Failed: ${err.message}`;
+        }
+      });
+      return b;
+    });
+    const clearBtn = h("button", { class: "btn btn-danger", type: "button", id: "ir-clear" }, "Forget learned keys");
+    clearBtn.addEventListener("click", async () => {
+      if (!window.confirm("Forget every learned remote key for this receiver?")) return;
+      try {
+        const res = await post("/api/ir/clear");
+        msg.textContent = res.ok === false ? `Failed: ${res.error}` : res.message || "Cleared.";
+      } catch (err) {
+        msg.textContent = `Failed: ${err.message}`;
+      }
+    });
+    clear(
+      target,
+      h("section", { class: "block", id: "block-ir-learn" },
+        h("header", {}, h("h3", {}, "Teach the remote"), h("span", { class: "summary" }, "acts immediately")),
+        h("div", { class: "block-body" },
+          modeChanged ? h("p", { class: "note" }, "Apply the receiver change first, then teach the keys.") : null,
+          h("div", { class: "buttons" }, buttons, clearBtn),
+          msg,
+          h("p", { class: "muted small", id: "ir-activity", dataset: { live: "1" } }, "")))
+    );
+  }
+
+  function paintIr() {
+    const a = learn.querySelector("#ir-activity");
+    if (!a || !irStatus) return;
+    const log = (irStatus.activity || []).slice(-5).map((e) => (typeof e === "string" ? e : kv(e))).join(" | ");
+    a.textContent = [kv(irStatus.gpio) || kv(irStatus.flirc), log && `Recent: ${log}`].filter(Boolean).join(" \u2014 ");
+  }
+
+  async function loadIr() {
+    if (!featureAvailable("ir")) return;
+    try {
+      irStatus = await get("/api/ir/status");
+      paintIr();
+    } catch {
+      /* the page still works without the activity log */
+    }
+  }
+  async function loadHa() {
+    if (!featureAvailable("home_assistant")) return;
+    try {
+      haStatus = await get("/api/system/home-assistant");
+      paintHa();
+    } catch {
+      /* optional */
+    }
+  }
+
+  build();
+  buildLearn();
+  paintHa();
+  paintIr();
+  loadIr();
+  loadHa();
+  const timer = setInterval(() => {
+    loadIr();
+    loadHa();
+  }, 5000);
+  const off = subscribe((kind) => {
+    if (kind === "pending" || kind === "config") {
+      rerender(blocks, build);
+      rerender(learn, buildLearn);
+      paintHa();
+      paintIr();
+    }
+  });
+  return () => {
+    clearInterval(timer);
+    off();
+  };
+}

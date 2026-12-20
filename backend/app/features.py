@@ -308,6 +308,9 @@ def build_manifest(cfg: HydraConfig) -> dict:
         "profile": cfg.system.install_profile,
         "profile_label": profile_rule(cfg.system.install_profile).label,
         "node_role": cfg.system.node_role,
+        # The role this profile pins, if any, and why (UIs disable the role selector with it).
+        "forced_node_role": profile_rule(cfg.system.install_profile).forced_node_role,
+        "node_role_locked_message": profile_rule(cfg.system.install_profile).node_role_locked_message,
         "ui_preference": cfg.system.ui_preference,
         "features": features,
         "navigation": navigation,

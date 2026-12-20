@@ -18,7 +18,10 @@ const profileEl = document.getElementById("profile");
 const VIEWS = {
   "listen/flow": () => import("./views/listen/flow.js"),
   "listen/now-playing": () => import("./views/listen/now-playing.js"),
+  "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),
+  "configure/network": () => import("./views/configure/network.js"),
+  "configure/remote": () => import("./views/configure/remote.js"),
   "maintain/system": () => import("./views/maintain/system.js"),
 };
 
