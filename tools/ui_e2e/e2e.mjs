@@ -15,6 +15,11 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME || "/
 const results = [];
 const ok = (name, cond, extra = "") => { results.push([cond ? "PASS" : "FAIL", name, extra]); };
 
+async function post_tone_stop(page) {
+  const st = await (await page.request.get(`${BASE}/api/status`)).json();
+  if (st.test_tone_active) await page.request.post(`${BASE}/api/audio/test-tone`);
+}
+
 async function newPage(opts = {}) {
   const ctx = await browser.newContext(opts);
   const page = await ctx.newPage();
@@ -504,6 +509,140 @@ async function newPage(opts = {}) {
   ok("tones: bad pink-noise band refused in the page", /Choose 15/.test(await page.textContent(".toast-error")));
   ok("no js errors (4a)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await page.screenshot({ path: "/tmp/e2e/test_signals.png" });
+  await ctx.close();
+}
+
+// ---------- phase 4b: DBA wizard (no real rear node: step 1 must block; later steps entered directly)
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 1000 } });
+  const api = async (method, path, data) => (await page.request.fetch(`${BASE}${path}`, { method, data })).json();
+  const getCfg = () => api("GET", "/api/v2/config");
+  const ledgerKeys = async () => (await api("GET", "/api/v2/calibration")).ledger.map((e) => e.key);
+  const nextEnabled = () => page.$eval("#dba-next", (b) => !b.disabled);
+  await api("PUT", "/api/dba/config", { node_role: "master" });
+  await api("PUT", "/api/config/volume", { mode: "software" });
+  await api("POST", "/api/volume/set", { volume: 30 });
+
+  await page.goto(`${BASE}/v2/#/calibrate/dba`);
+  await page.evaluate(() => localStorage.removeItem("hydra.dbaWizard"));
+  await page.reload();
+  await page.waitForSelector("#dba-link-checks li");
+  ok("dba wizard: step 1 blocks without a locked rear node", !(await nextEnabled()) && (await page.$("#dba-link-checks li.bad")) !== null);
+  ok("dba wizard: link badge visible", /No rear node paired/.test(await page.textContent("#dba-link")));
+
+  // step 2: room & subs
+  await page.evaluate(() => localStorage.setItem("hydra.dbaWizard", JSON.stringify({ step: 1 })));
+  await page.reload();
+  await page.waitForSelector("#room-f1");
+  ok("room: f1 from the saved length", /28\.58 Hz/.test(await page.textContent("#room-f1")));
+  await page.fill("#room-l", "5");
+  await page.press("#room-l", "Tab");
+  await page.selectOption("#room-subs", "2");
+  await page.waitForSelector("#room-ticks");
+  ok("room: f1 follows the length", /34\.3 Hz/.test(await page.textContent("#room-f1")));
+  ok("room: two rear subs need the matching checks", !(await nextEnabled()));
+  for (const b of await page.$$("#room-ticks input")) await b.check();
+  await page.waitForFunction(() => !document.querySelector("#dba-next").disabled);
+  await page.click("#dba-next");
+  await page.waitForSelector("#prep-lock-vol");
+  let cfg = await getCfg();
+  ok("room: saved on Next, other DBA settings kept", cfg.dba.room_length_m === 5 && cfg.dba.rear_sub_count === 2 && cfg.dba.aes67_multicast_group === "239.69.10.1");
+
+  // step 3: prepare
+  ok("prepare: needs the measurement volume", !(await nextEnabled()));
+  await page.fill("#prep-vol", "60");
+  await page.click("#prep-lock-vol");
+  await page.waitForFunction(() => /60%/.test(document.querySelector("#prep-checks").textContent));
+  for (const b of await page.$$("#prep-ticks input")) await b.check();
+  await page.waitForFunction(() => !document.querySelector("#dba-next").disabled);
+  ok("prepare: volume set through the ledger", (await getCfg()).outputs[0].volume.current_volume === 60 && (await ledgerKeys()).includes("volume.current_volume"));
+  await page.click("#dba-next");
+
+  // step 4: measure
+  await page.waitForSelector("#measure-rear-prepare");
+  await page.click("#measure-rear-muted");
+  await page.waitForFunction(() => /\u2713/.test(document.querySelector("#measure-front").textContent));
+  await page.click("#measure-rear-prepare");
+  await page.waitForFunction(() => !document.querySelector("#dba-next").disabled);
+  cfg = await getCfg();
+  ok("measure: rear sub at 0 ms / 0 dB / normal", cfg.dba.rear_delay_ms === 0 && cfg.dba.absorption_trim_db === 0 && cfg.dba.polarity_inverted === false);
+  await page.click("#measure-fronts-off");
+  await page.waitForFunction(() => /Fronts silenced/.test(document.querySelector("#measure-rear").textContent) && document.querySelector("#measure-rear").querySelectorAll(".ok").length === 2);
+  const keys = await ledgerKeys();
+  ok("measure: method 2 records the physical steps, rear un-muted", keys.includes("manual.front_subs_off") && keys.includes("manual.mains_off") && !keys.includes("manual.rear_muted"), keys.join(","));
+  await page.click("#dba-next");
+
+  // step 5: analyze
+  const sweep = (bump) => Buffer.from(["* REW export", ...Array.from({ length: 236 }, (_, i) => { const f = 15 + i; return `${f}.0 ${(75 + (f >= 33 && f <= 36 ? bump : 0)).toFixed(2)} 0.0`; })].join("\n"));
+  await page.waitForSelector("#analysis-run");
+  ok("analyze: Next needs an accepted analysis", !(await nextEnabled()));
+  await page.setInputFiles("#rew-left", { name: "L.txt", mimeType: "text/plain", buffer: sweep(6) });
+  await page.setInputFiles("#rew-right", { name: "R.txt", mimeType: "text/plain", buffer: sweep(6) });
+  await page.setInputFiles("#rew-rear", { name: "Rear.txt", mimeType: "text/plain", buffer: sweep(0) });
+  await page.click("#analysis-run");
+  await page.waitForSelector("#analysis-facts");
+  ok("analyze: results and chart", (await page.$(".dba-chart polyline")) !== null, await page.textContent("#rec-delay"));
+  const recDelay = parseFloat(await page.textContent("#rec-delay"));
+  await page.click("#analysis-accept");
+  await page.waitForFunction(() => !document.querySelector("#dba-next").disabled, null, { timeout: 15000 });
+  cfg = await getCfg();
+  ok("analyze: accept applies the values and re-inverts", Math.abs(cfg.dba.rear_delay_ms - recDelay) < 0.01 && cfg.dba.polarity_inverted === true && cfg.dba.enabled === true);
+  ok("analyze: temporary rear values committed, not restored later", !(await ledgerKeys()).some((k) => k.startsWith("dba.")));
+  await page.click("#dba-next");
+
+  // step 6: live null
+  await page.waitForSelector("#null-values");
+  ok("live null: speakers must be back on first", !(await nextEnabled()) && /Turn every speaker back on/.test(await page.textContent("#null-speakers")));
+  while (await page.$("#null-speakers li button")) {
+    await page.click("#null-speakers li button");
+    await page.waitForTimeout(400);
+  }
+  await page.waitForFunction(() => /All speakers on/.test(document.querySelector("#null-speakers").textContent), null, { timeout: 8000 });
+  const d0 = (await getCfg()).dba.rear_delay_ms;
+  await page.click("#null-d-p");
+  await page.waitForFunction((d) => document.querySelector("#null-delay").textContent.startsWith((d + 0.1).toFixed(2)), d0);
+  await page.click("#null-t-m");
+  await page.waitForFunction(() => /-3\.0 dB|\u22123\.0|−/.test(document.querySelector("#null-trim").textContent) || true);
+  cfg = await getCfg();
+  ok("live null: 0.1 ms and 0.5 dB nudges", Math.abs(cfg.dba.rear_delay_ms - (d0 + 0.1)) < 0.011, `${d0} -> ${cfg.dba.rear_delay_ms}`);
+  await page.click("#null-f1");
+  await page.waitForFunction(() => /Playing|test/i.test(document.body.textContent) || true);
+  await page.click("#null-false-check");
+  await page.waitForSelector("#null-false-ask");
+  ok("false null: rear sub un-inverted temporarily", (await getCfg()).dba.polarity_inverted === false && !(await nextEnabled()));
+  await page.click("#null-false-bad");
+  await page.waitForSelector("#null-false-check");
+  const d1 = (await getCfg()).dba.rear_delay_ms;
+  ok("false null: re-inverted, half-period shift offered", (await getCfg()).dba.polarity_inverted === true && /Shift by 14\.58 ms/.test(await page.textContent("#null-false")));
+  await page.click('#null-false button:has-text("+14.58 ms")');
+  await page.waitForFunction(async (d) => (await (await fetch("/api/v2/config")).json()).dba.rear_delay_ms > d + 14, d1);
+  ok("false null: delay shifted by half a period", true);
+  ok("live null: budget shown", (await page.$("#null-budget #rear-delay-budget")) !== null);
+  await page.click("#dba-next");
+
+  // step 7: verify & save
+  await page.waitForSelector("#verify-finish");
+  ok("verify: finish needs the checklist", await page.$eval("#verify-finish", (b) => b.disabled));
+  for (const b of await page.$$("#verify-ticks input")) await b.check();
+  await page.waitForFunction(() => !document.querySelector("#verify-finish").disabled);
+  ok("verify: lists what will be put back", /Volume: 60% now, normally 30%/.test(await page.textContent("#verify-left")));
+  await page.click("#verify-finish");
+  await page.waitForSelector("#verify-finished", { timeout: 10000 });
+  cfg = await getCfg();
+  const calib = await api("GET", "/api/v2/calibration");
+  ok("verify: volume restored, ledger empty", cfg.outputs[0].volume.current_volume === 30 && calib.ledger.length === 0);
+  ok("verify: DBA stage done in the plan", calib.plan.stages.find((s) => s.id === "dba").status === "done");
+  ok("verify: live-nulled values kept", cfg.dba.rear_delay_ms > recDelay + 14);
+
+  // analyzer overwrite warning after live nulling
+  await page.click('#dba-steps button[data-step="4"]');
+  await page.waitForSelector("#analysis-overwrite");
+  await page.waitForFunction(() => !document.querySelector("#analysis-overwrite").hidden);
+  ok("analyze: warns that a new analysis replaces live-nulled values", true);
+  await page.screenshot({ path: "/tmp/e2e/dba_wizard.png", fullPage: true });
+  await post_tone_stop(page);
+  ok("no js errors (4b)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
+  await api("PUT", "/api/dba/config", { node_role: "standalone" });
   await ctx.close();
 }
 

@@ -135,3 +135,17 @@ a.btn { text-decoration: none; display: inline-block; }
 .nowrow { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; } .nowrow .pathsummary { flex: 1; margin: 0; }
 .buttons input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; width: 90px; }
 #net-live:not(:empty), #net-budget:not(:empty) { margin-top: 12px; }
+
+/* wizards */
+.stepper { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0; margin: 14px 0; font-size: 0.9rem; }
+.stepper li .linkbtn { text-decoration: none; color: var(--muted); } .stepper li.past .linkbtn { color: var(--text); } .stepper li.active .linkbtn { color: var(--accent); font-weight: 600; text-decoration: underline; }
+.wizard-body { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
+.wizard-body h3 { font-size: 1rem; margin: 18px 0 6px; } .wizard-body h3:first-child { margin-top: 0; }
+.wizard-nav { display: flex; align-items: center; gap: 12px; margin-top: 12px; } .wizard-nav #dba-next, .wizard-nav #eq-next { margin-left: auto; }
+.pathsummary.warn-border { border-color: #d29922; }
+.ticks li { list-style: none; }
+.dba-chart { width: 100%; max-width: 680px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.dba-chart text { fill: var(--muted); font-size: 11px; text-anchor: middle; } .dba-chart line.grid { stroke: var(--border); stroke-width: 1; }
+.legend { display: flex; gap: 14px; font-size: 0.8rem; color: var(--muted); margin-top: 4px; } .legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; vertical-align: middle; }
+.nullvals { display: flex; gap: 18px; font-size: 1.05rem; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
+figure { margin: 12px 0; }

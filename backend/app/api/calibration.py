@@ -278,3 +278,63 @@ async def mark(body: MarkRequest, request: Request) -> dict:
             )
     store.mark(body.event, snapshot)
     return {"ok": True, "marks": store.marks()}
+
+
+# ---------------------------------------------------------------------------- DBA wizard
+
+
+class DBAAcceptRequest(BaseModel):
+    """Analyzer recommendations (``analysis.recommended``) the user accepted, plus the room."""
+
+    rear_delay_ms: float = Field(ge=0.0, le=600.0)
+    absorption_trim_db: float = Field(ge=-30.0, le=6.0)
+    polarity_inverted: bool = True
+    lowpass_hz: float = Field(ge=30.0, le=200.0)
+    lowpass_slope: int = 24
+    subsonic_hpf_enabled: bool = True
+    subsonic_hpf_hz: float = Field(default=22.0, ge=10.0, le=40.0)
+    peq_bands: list[dict] = Field(default_factory=list)
+    # The analyzer replaces live-nulled delay and trim; the user must say so knowingly.
+    confirm_overwrite: bool = False
+
+
+@router.post("/dba/accept-analysis")
+async def accept_dba_analysis(body: DBAAcceptRequest, request: Request) -> dict:
+    """Apply analyzer values to the master and the rear node in one step.
+
+    Refuses (409) when the current delay/trim/polarity were changed since the last accepted
+    analysis (live nulling), unless ``confirm_overwrite`` is set. On success the temporary rear
+    values from the measuring step are committed (the analysis replaces them, so there is
+    nothing to restore) and ``dba_analysis_applied`` is recorded.
+    """
+    state = request.app.state
+    async with _apply_lock:
+        store = get_store(state)
+        cfg: HydraConfig = state.config_store.get()
+        if cfg.system.node_role != "master":
+            raise HTTPException(status_code=409, detail="Only the DBA master applies analyzer values.")
+        snap = (store.marks().get("dba_analysis_applied") or {}).get("snapshot")
+        if snap and cal.alignment_changed(snap, cal.dba_alignment(cfg)) and not body.confirm_overwrite:
+            raise HTTPException(
+                status_code=409,
+                detail="The rear delay or trim was live-nulled after the last analysis. Applying the analysis replaces those values.",
+            )
+        merged = cfg.dba.model_dump()
+        merged.update(body.model_dump(exclude={"confirm_overwrite"}))
+        merged["enabled"] = True
+        try:
+            dba = classic.DBAConfig(**merged)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await classic.update_dba_config(classic.DBAConfigUpdateRequest(dba=dba), request)
+        cfg = state.config_store.get()
+        applied = await classic._apply_dba_master_and_slave(state, cfg)
+        store.drop([e["key"] for e in store.ledger() if e["key"].startswith("dba.")])
+        store.mark("dba_analysis_applied", cal.dba_alignment(state.config_store.get()))
+    slave = applied.get("slave") if isinstance(applied, dict) else None
+    warning = ""
+    if isinstance(slave, dict) and slave.get("ok") is False:
+        warning = f"Saved here, but the rear node did not confirm ({slave.get('error') or 'no answer'}). It is re-sent when the link recovers."
+    elif not cfg.dba.paired_slave_ip:
+        warning = "No rear node is paired; the values are saved here only."
+    return {"ok": True, "warning": warning, "dba": state.config_store.get().dba.model_dump(), "ledger": cal.ledger_view(store.ledger())}
