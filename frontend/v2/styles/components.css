@@ -197,3 +197,11 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .mcproblems { margin: 8px 0; padding-left: 22px; }
 #mc-add-bus { margin-top: 10px; }
 #mc-layout { margin-top: 8px; }
+.xo-section { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
+.xo { margin: 6px 0; }
+.xo-on { font-weight: 500; }
+.xo-fields { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.xo-fields select, .xo-fields input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 6px; font: inherit; }
+.xo-fields input { width: 90px; }
+.note.bad { border-color: var(--danger); color: var(--danger); }
+.xo-route .mcgrid { margin: 8px 0; } .mcgrid td.bad { color: var(--danger); font-weight: 600; }

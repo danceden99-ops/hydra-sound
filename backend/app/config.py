@@ -506,6 +506,28 @@ def _check_ipv4_multicast(v: str, what: str) -> str:
     return v
 
 
+CrossoverRole = Literal["none", "tweeter", "midrange", "woofer", "subwoofer"]
+# A tweeter's high-pass must be at least this high to count as protection (lower is close to
+# full range for a tweeter).
+TWEETER_MIN_HPF_HZ = 500.0
+
+
+class CrossoverFilter(BaseModel):
+    """One crossover slope, generated as a CamillaDSP BiquadCombo filter."""
+
+    enabled: bool = False
+    kind: Literal["LinkwitzRiley", "Butterworth"] = "LinkwitzRiley"
+    # Butterworth 1-8; Linkwitz-Riley even orders only (2, 4, 6, 8).
+    order: int = Field(default=4, ge=1, le=8)
+    freq: float = Field(default=2000.0, ge=10.0, le=20000.0)
+
+    @model_validator(mode="after")
+    def _lr_even(self) -> CrossoverFilter:
+        if self.kind == "LinkwitzRiley" and self.order % 2:
+            raise ValueError("Linkwitz-Riley crossovers have even orders only (2, 4, 6, 8)")
+        return self
+
+
 class OutputBusConfig(BaseModel):
     """One output bus: its device, volume settings and Room EQ selection.
 
@@ -537,6 +559,12 @@ class OutputBusConfig(BaseModel):
     aes67_multicast_group: str = ""
     aes67_port: int = Field(default=5004, ge=1024, le=65535)
     aes67_stream_name: str = Field(default="", max_length=40)
+    # Active crossover: which driver this bus feeds. A bus with a role is muted by default and
+    # plays only once it is unmuted and has its crossover filter (a tweeter: a high-pass at or
+    # above TWEETER_MIN_HPF_HZ). See app.audio.multichannel.crossover_safety.
+    crossover_role: CrossoverRole = "none"
+    xo_highpass: CrossoverFilter = Field(default_factory=CrossoverFilter)
+    xo_lowpass: CrossoverFilter = Field(default_factory=CrossoverFilter)
 
     @field_validator("aes67_multicast_group")
     @classmethod

@@ -212,6 +212,10 @@ def test_generated_configs_pass_camilladsp_check(tmp_path) -> None:
         m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True),
         m.build_multichannel_camilladsp_config(cfg, "input_a", capture_rate=44100),
         m.build_multichannel_camilladsp_config(cfg, "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True),
+        m.build_multichannel_camilladsp_config(_xo_cfg(), "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True),
+        m.build_multichannel_camilladsp_config(
+            _xo_cfg(tweeter={"xo_highpass": {"enabled": True, "kind": "Butterworth", "order": 3, "freq": 2500}}), "input_a", use_alsa_cdsp=True
+        ),
     ]
     for i, c in enumerate(cases):
         text = yaml.safe_dump(c, sort_keys=False)
@@ -371,3 +375,176 @@ def test_api_turning_off_returns_to_one_output(client) -> None:
     assert client.put("/api/v2/multichannel", json=off).json()["ok"] is True
     assert client.get("/api/status").json()["dsp_active"] is False
     assert len(client.get("/api/v2/config").json()["outputs"]) == 2  # kept for next time
+
+
+# ------------------------------------------------------------------ active crossover + tweeter protection
+
+TW_HP = {"enabled": True, "kind": "LinkwitzRiley", "order": 4, "freq": 2200}
+WF_LP = {"enabled": True, "kind": "LinkwitzRiley", "order": 4, "freq": 2200}
+
+
+def _xo_cfg(tweeter: dict | None = None, woofer: dict | None = None, **mc) -> HydraConfig:
+    return HydraConfig.model_validate(
+        {
+            "outputs": [
+                {"id": "bus1", "name": "Tweeters", "crossover_role": "tweeter", **({"xo_highpass": TW_HP} if tweeter is None else tweeter)},
+                {"id": "bus2", "name": "Woofers", "channel_offset": 2, "crossover_role": "woofer", **({"xo_lowpass": WF_LP} if woofer is None else woofer)},
+            ],
+            "multichannel": {"enabled": True, "device_id": DEV, "matrix": {"input_a": ["bus1", "bus2"], "input_b": ["bus1", "bus2"]}, **mc},
+        }
+    )
+
+
+def _dests(c: dict) -> list[int]:
+    return sorted(x["dest"] for x in c["mixers"][m.MIXER]["mapping"])
+
+
+def test_crossover_filters_are_camilladsp_biquadcombos_first_on_each_bus() -> None:
+    c = m.build_multichannel_camilladsp_config(_xo_cfg(), "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True)
+    assert c["filters"]["bus1_xo_hp"] == {"type": "BiquadCombo", "parameters": {"type": "LinkwitzRileyHighpass", "freq": 2200.0, "order": 4}}
+    assert c["filters"]["bus2_xo_lp"]["parameters"]["type"] == "LinkwitzRileyLowpass"
+    steps = [s for s in c["pipeline"] if s["type"] == "Filter" and s["channels"] == [0, 1]]
+    assert steps[0]["names"] == ["bus1_xo_hp"]  # straight after the mixer
+    assert _dests(c) == [0, 1, 2, 3]
+    assert m.crossover_safety(_xo_cfg()) == []
+
+
+def test_crossover_order_rules() -> None:
+    with pytest.raises(ValueError):
+        _xo_cfg(tweeter={"xo_highpass": {**TW_HP, "order": 3}})
+    bw3 = _xo_cfg(tweeter={"xo_highpass": {**TW_HP, "kind": "Butterworth", "order": 3}})
+    assert m.build_multichannel_camilladsp_config(bw3, "input_a", use_alsa_cdsp=True)["filters"]["bus1_xo_hp"]["parameters"]["order"] == 3
+    crossed = _xo_cfg(woofer={"xo_lowpass": WF_LP, "xo_highpass": {**TW_HP, "freq": 3000}})
+    assert any("must be below the low-pass" in p for p in m.problems(crossed))
+
+
+@pytest.mark.parametrize(
+    "tweeter,reason",
+    [
+        ({}, "no high-pass filter"),
+        ({"xo_highpass": {**TW_HP, "enabled": False}}, "no high-pass filter"),
+        ({"xo_highpass": {**TW_HP, "freq": 300}}, "below 500 Hz"),
+        ({"xo_lowpass": {**WF_LP, "freq": 15000}}, "no high-pass filter"),  # a low-pass does not protect a tweeter
+    ],
+)
+def test_tweeter_without_highpass_gets_no_audio(tweeter, reason) -> None:
+    cfg = _xo_cfg(tweeter=tweeter)
+    (s,) = m.crossover_safety(cfg)
+    assert s["bus_id"] == "bus1" and s["role"] == "tweeter" and reason in s["reason"]
+    for c in (
+        m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True),
+        m.build_multichannel_camilladsp_config(cfg, "input_a", capture_rate=44100),
+        m.build_multichannel_camilladsp_config(cfg, "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True),
+    ):
+        assert _dests(c) == [2, 3]  # the tweeter channels are not fed at all
+        assert not [k for k in c["filters"] if k.startswith("bus1_")]
+
+
+def test_other_crossover_buses_need_a_crossover_filter() -> None:
+    cfg = _xo_cfg(woofer={})
+    (s,) = m.crossover_safety(cfg)
+    assert s["bus_id"] == "bus2" and s["reason"] == "no crossover filter"
+    assert _dests(m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)) == [0, 1]
+    # buses outside a crossover are never blocked
+    plain = HydraConfig.model_validate({"outputs": [{"id": "bus1"}], "multichannel": {"enabled": True, "device_id": DEV}})
+    assert m.crossover_safety(plain) == []
+
+
+def test_protection_is_logged_as_an_error_when_a_config_is_built(caplog, monkeypatch) -> None:
+    import logging
+
+    cfg = _xo_cfg(tweeter={})
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
+    caplog.set_level(logging.ERROR, logger="app.audio.camilladsp")
+    cdsp.CamillaDSPManager().render_cdsp_template(cfg.audio, cfg.volume)
+    assert any("Crossover protection: Tweeters (tweeter) is MUTED: no high-pass filter" in r.getMessage() for r in caplog.records)
+
+
+def _xo_body(tweeter: dict | None = None, enabled: bool = True) -> dict:
+    return {
+        "multichannel": {"enabled": enabled, "device_id": DEV, "matrix": {"input_a": ["bus1", "bus2"], "input_b": ["bus1", "bus2"]}},
+        "buses": [
+            {"id": "bus1", "name": "Tweeters", "crossover_role": "tweeter", "muted": False, **(tweeter if tweeter is not None else {"xo_highpass": TW_HP})},
+            {"id": "bus2", "name": "Woofers", "channel_offset": 2, "crossover_role": "woofer", "muted": False, "xo_lowpass": WF_LP},
+        ],
+    }
+
+
+def test_api_joining_a_crossover_starts_muted_then_unmutes(client) -> None:
+    r = client.put("/api/v2/multichannel", json=_xo_body()).json()
+    outs = client.get("/api/v2/config").json()["outputs"]
+    assert [o["muted"] for o in outs] == [True, True]  # client said unmuted: still muted on joining
+    assert r["crossover_safety"] == []
+    client.put("/api/v2/multichannel", json=_xo_body())  # second save: the user's unmute holds
+    assert [o["muted"] for o in client.get("/api/v2/config").json()["outputs"]] == [False, False]
+
+
+def test_api_reports_protection_in_status_and_reply(client) -> None:
+    r = client.put("/api/v2/multichannel", json=_xo_body(tweeter={})).json()
+    assert r["ok"] is True and r["crossover_safety"][0]["reason"] == "no high-pass filter"
+    st = client.get("/api/status").json()
+    assert st["crossover_safety"][0]["bus_id"] == "bus1"
+    chk = client.post("/api/v2/multichannel/check", json=_xo_body(tweeter={})).json()
+    assert chk["summary"]["crossover_safety"][0]["name"] == "Tweeters"
+    yml = client.get("/api/v2/multichannel/camilladsp.yml?input=input_a").text
+    assert "bus1_xo_hp" not in yml and "bus2_xo_lp" in yml
+
+
+def test_api_refuses_turning_multichannel_off_with_crossover_buses(client) -> None:
+    client.put("/api/v2/multichannel", json=_xo_body())
+    res = client.put("/api/v2/multichannel", json=_xo_body(enabled=False))
+    assert res.status_code == 422 and "remove their crossover roles" in json.dumps(res.json())
+    assert client.get("/api/v2/config").json()["multichannel"]["enabled"] is True
+    body = _xo_body(enabled=False)
+    for b in body["buses"]:
+        b["crossover_role"] = "none"
+    assert client.put("/api/v2/multichannel", json=body).status_code == 200
+
+
+# ------------------------------------------------------------------ test signals with a crossover
+
+
+def test_test_signal_routing_describes_every_bus() -> None:
+    cfg = _xo_cfg(woofer={})  # woofer has no filter yet -> protected
+    cfg.outputs[0].muted = False
+    r = {x["bus_id"]: x for x in m.test_signal_routing(cfg)}
+    assert r["bus1"]["state"] == "plays" and r["bus1"]["filters"] == ["high-pass LR4 2200 Hz"] and r["bus1"]["where"] == "ch 1\u20132"
+    assert r["bus2"]["state"] == "protected" and "no crossover filter" in r["bus2"]["detail"]
+    cfg.outputs[0].muted = True
+    assert m.test_signal_routing(cfg)[0]["state"] == "muted"
+    cfg.multichannel.matrix["input_a"] = ["bus2"]
+    assert m.test_signal_routing(cfg)[0]["state"] == "not_routed"
+    assert m.summary(cfg)["test_signal_routing"]  # shown only when a crossover exists
+    assert m.summary(_cfg())["test_signal_routing"] == []
+
+
+def test_test_signals_go_through_camilladsp_with_a_crossover(client, monkeypatch, caplog) -> None:
+    import logging
+
+    client.put("/api/v2/multichannel", json=_xo_body())
+    caplog.set_level(logging.INFO, logger="app.api.routes")
+    client.post("/api/audio/test-tone", json={"mode": "sine", "freq_hz": 100})
+    msgs = " ".join(r.getMessage() for r in caplog.records)
+    assert "Test signal with crossover loaded, through CamillaDSP" in msgs
+    assert "Tweeters [tweeter] ch 1" in msgs and "high-pass LR4 2200 Hz" in msgs
+    # the player is aimed at the CamillaDSP path, never at the multichannel device
+    assert not any("DigifaceUSB" in r.getMessage() and "aplay" in r.getMessage() for r in caplog.records)
+
+
+def test_test_signals_blocked_if_crossover_without_processing(tmp_path, monkeypatch) -> None:
+    from app.main import app
+
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "outputs": [{"id": "bus1", "name": "Tweeters", "crossover_role": "tweeter", "xo_highpass": TW_HP}],
+                "multichannel": {"enabled": False, "device_id": DEV},
+            }
+        )
+    )
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(path))
+    with TestClient(app) as c:
+        r = c.post("/api/audio/test-tone", json={"mode": "sine", "freq_hz": 100})
+    cdsp.set_config_provider(None)
+    assert r.status_code == 409 and "unfiltered" in r.json()["detail"]

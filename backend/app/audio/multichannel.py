@@ -30,7 +30,9 @@ from dataclasses import dataclass
 
 from app.audio.camilladsp import RESAMPLER_PROFILES, build_camilladsp_config
 from app.config import (
+    TWEETER_MIN_HPF_HZ,
     AudioOutputConfig,
+    CrossoverFilter,
     EQPreset,
     HydraConfig,
     OutputBusConfig,
@@ -108,6 +110,41 @@ def fixed_rate(cfg: HydraConfig) -> int | None:
     return None
 
 
+ROLE_LABELS = {"tweeter": "tweeter", "midrange": "midrange", "woofer": "woofer", "subwoofer": "subwoofer"}
+
+
+def crossover_safety(cfg: HydraConfig) -> list[dict]:
+    """Crossover buses that must not play, and why. Their channels are left out of the mixer
+    (they output zeros) whatever else is set.
+
+    A tweeter needs an enabled high-pass at or above TWEETER_MIN_HPF_HZ; any other crossover
+    bus needs at least one enabled crossover filter. Buses not in a crossover are not checked.
+    """
+    if not enabled(cfg):
+        return []
+    out = []
+    for b in cfg.outputs:
+        if b.crossover_role == "none":
+            continue
+        hp, lp = b.xo_highpass, b.xo_lowpass
+        reason = ""
+        if b.crossover_role == "tweeter":
+            if not hp.enabled:
+                reason = "no high-pass filter"
+            elif hp.freq < TWEETER_MIN_HPF_HZ:
+                reason = f"high-pass at {hp.freq:g} Hz is below {TWEETER_MIN_HPF_HZ:g} Hz"
+        elif not (hp.enabled or lp.enabled):
+            reason = "no crossover filter"
+        if reason:
+            out.append({"bus_id": b.id, "name": b.name, "role": b.crossover_role, "reason": reason})
+    return out
+
+
+def _xo_filter(f: CrossoverFilter, high: bool) -> dict:
+    kind = f"{f.kind}{'Highpass' if high else 'Lowpass'}"
+    return {"type": "BiquadCombo", "parameters": {"type": kind, "freq": float(f.freq), "order": int(f.order)}}
+
+
 def problems(cfg: HydraConfig) -> list[str]:
     """Settings that cannot be generated or played. Empty when the setup is usable.
 
@@ -157,6 +194,10 @@ def problems(cfg: HydraConfig) -> list[str]:
             out.append(f"{INPUT_LABELS.get(inp, inp)} is routed to a bus that does not exist ({', '.join(missing)}).")
     if not any(routed_bus_ids(cfg, i) for i in INPUTS):
         out.append("Route at least one input to a bus.")
+    for b in cfg.outputs:
+        hp, lp = b.xo_highpass, b.xo_lowpass
+        if b.crossover_role != "none" and hp.enabled and lp.enabled and hp.freq >= lp.freq:
+            out.append(f"{b.name}: the high-pass ({hp.freq:g} Hz) must be below the low-pass ({lp.freq:g} Hz).")
     return out
 
 
@@ -210,7 +251,9 @@ def build_multichannel_camilladsp_config(
     master_dev: AudioOutputConfig = cfg.bus1.device
     master_vol = cfg.bus1.volume
     slots, total = layout(cfg)
-    routed = routed_bus_ids(cfg, input_id)
+    # Tweeter / crossover protection: an unprotected crossover bus is not routed at all.
+    blocked = {s["bus_id"] for s in crossover_safety(cfg)}
+    routed = [b for b in routed_bus_ids(cfg, input_id) if b not in blocked]
     target = _target_rate(cfg, input_id, None if use_alsa_cdsp else capture_rate)
     playback_device = OUTPUT_PCM if any(s.loopback_subdevice is not None for s in slots) else mc.device_id
 
@@ -270,12 +313,18 @@ def build_multichannel_camilladsp_config(
         if bus.id not in routed:
             continue
         prefix = f"{bus.id}_"
+        ch = list(slot.channels)
+        # Crossover first, straight after the routing mixer.
+        if bus.crossover_role != "none":
+            for name, f, high in (("xo_hp", bus.xo_highpass, True), ("xo_lp", bus.xo_lowpass, False)):
+                if f.enabled:
+                    filters[f"{prefix}{name}"] = _xo_filter(f, high)
+                    pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}{name}"]})
         eq = RoomEQConfig.model_construct(enabled=bus.eq_enabled, active_preset_id=bus.eq_preset_id, presets=list(cfg.eq_presets))
         stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
         f, steps = _remap(stereo, prefix, slot.channels)
         filters.update(f)
         pipeline.extend(steps)
-        ch = list(slot.channels)
         if bus.trim_db < 0.0 or bus.muted or bus.polarity_inverted:
             filters[f"{prefix}trim"] = {
                 "type": "Gain",
@@ -386,6 +435,55 @@ def aes67_targets(cfg: HydraConfig) -> list[dict]:
     return out
 
 
+def has_crossover(cfg: HydraConfig) -> bool:
+    """Any bus marked as a crossover driver (tweeter, midrange, woofer, subwoofer)."""
+    return any(b.crossover_role != "none" for b in cfg.outputs)
+
+
+def _xo_text(f: CrossoverFilter) -> str:
+    name = "LR" if f.kind == "LinkwitzRiley" else "BW"
+    return f"{name}{f.order} {f.freq:g} Hz"
+
+
+def test_signal_routing(cfg: HydraConfig) -> list[dict]:
+    """Where a test signal goes. Test signals play like a streaming source (Input A) through
+    CamillaDSP, so they follow Input A's routing, the crossover filters and the protection."""
+    if not enabled(cfg):
+        return []
+    protected = {s["bus_id"]: s["reason"] for s in crossover_safety(cfg)}
+    routed = set(routed_bus_ids(cfg, "input_a"))
+    slots, _ = layout(cfg)
+    out = []
+    for s in slots:
+        b = s.bus
+        filters = []
+        if b.crossover_role != "none":
+            if b.xo_highpass.enabled:
+                filters.append(f"high-pass {_xo_text(b.xo_highpass)}")
+            if b.xo_lowpass.enabled:
+                filters.append(f"low-pass {_xo_text(b.xo_lowpass)}")
+        if b.id not in routed:
+            state, why = "not_routed", "Input A is not routed to it"
+        elif b.id in protected:
+            state, why = "protected", f"muted by crossover protection: {protected[b.id]}"
+        elif b.muted:
+            state, why = "muted", "muted"
+        else:
+            state, why = "plays", ""
+        out.append(
+            {
+                "bus_id": b.id,
+                "name": b.name,
+                "role": b.crossover_role,
+                "where": f"AES67 {b.aes67_multicast_group}" if b.transport == "aes67" else f"ch {s.channels[0] + 1}\u2013{s.channels[1] + 1}",
+                "filters": filters,
+                "state": state,
+                "detail": why,
+            }
+        )
+    return out
+
+
 def summary(cfg: HydraConfig) -> dict:
     """What the API and UI show: layout, routing and any problems."""
     slots, total = layout(cfg)
@@ -403,8 +501,11 @@ def summary(cfg: HydraConfig) -> dict:
                 "fir": bus_has_fir(cfg, s.bus),
                 "fir_latency_ms": fir_latency_ms(bus_preset(cfg, s.bus)),
                 "inputs": [i for i in INPUTS if s.bus.id in routed_bus_ids(cfg, i)],
+                "crossover_role": s.bus.crossover_role,
             }
             for s in slots
         ],
         "problems": problems(cfg),
+        "crossover_safety": crossover_safety(cfg),
+        "test_signal_routing": test_signal_routing(cfg) if has_crossover(cfg) else [],
     }

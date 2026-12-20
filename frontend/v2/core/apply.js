@@ -252,6 +252,9 @@ function afterApply(section, result) {
       toast("Output stays muted. Use the red banner at the top of the page to confirm when ready.", "error");
     }
   }
+  if (section === "multichannel" && result?.crossover_safety?.length) {
+    toast(`Crossover protection muted ${result.crossover_safety.map((s) => `${s.name} (${s.reason})`).join(", ")}`, "error");
+  }
   if (section === "volume") {
     if (result?.fallback_to_software) toast(`Hardware volume unavailable (${result.hardware_error}); using software volume.`, "error");
     if (result?.usb_safety_muted && window.confirm("Volume is Disabled on a USB DAC: confirm 0 dB pass-through? Output stays muted until you do.")) {

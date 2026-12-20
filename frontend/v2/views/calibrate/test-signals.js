@@ -19,13 +19,69 @@ export function mount(el) {
   const stopBtn = h("button", { class: "btn btn-danger", type: "button", id: "tone-stop", hidden: true }, "Stop");
   const override = h("input", { type: "checkbox", id: "tone-override" });
   const files = h("div", { id: "tone-files" });
+  const xoBox = h("div", { id: "ts-xo-routing" });
   clear(
     el,
     h("h2", {}, "Test signals"),
     h("p", { class: "muted" }, "Signals play through the normal output: resampling, Room EQ and the maximum-volume limit all apply. Only one plays at a time."),
+    xoBox,
     h("div", { class: "nowrow" }, nowBox, stopBtn),
     h("div", { class: "blocks" }, h("div", { id: "slot-sine" }), h("div", { id: "slot-pink" }), files, h("div", { id: "slot-level" }))
   );
+
+  // ------------------------------------------------------------------ crossover routing warning
+  // With a speaker crossover set up, test signals go through CamillaDSP like a streaming source
+  // (Input A): the routing grid, the crossover filters and the tweeter protection all apply.
+  let xoKey = "";
+  async function paintCrossover() {
+    const cfg = state.config;
+    const has = Boolean(cfg?.multichannel?.enabled) && (cfg?.outputs || []).some((b) => b.crossover_role && b.crossover_role !== "none");
+    if (!has) {
+      xoKey = "";
+      return clear(xoBox);
+    }
+    let r;
+    try {
+      r = (await get("/api/v2/multichannel")).summary.test_signal_routing || [];
+    } catch {
+      return;
+    }
+    const k = JSON.stringify(r);
+    if (k === xoKey) return;
+    xoKey = k;
+    const label = { plays: "plays", muted: "MUTED", protected: "MUTED (protection)", not_routed: "not routed" };
+    clear(
+      xoBox,
+      h(
+        "div",
+        { class: "note warn xo-route", role: "alert" },
+        h("strong", {}, "Speaker crossover loaded. "),
+        "Test signals play through CamillaDSP with the crossover: they follow Input A's routing (streaming sources), each bus's crossover filter, trim and polarity. Crossover buses stay muted until their high-pass or low-pass is set. Start at a low volume.",
+        h(
+          "table",
+          { class: "mcgrid", id: "ts-xo-table" },
+          h("thead", {}, h("tr", {}, ["Bus", "Driver", "Output", "Crossover", "Test signal"].map((t) => h("th", {}, t)))),
+          h(
+            "tbody",
+            {},
+            r.map((b) =>
+              h(
+                "tr",
+                { dataset: { bus: b.bus_id, state: b.state } },
+                h("td", {}, b.name),
+                h("td", {}, b.role === "none" ? "\u2014" : b.role),
+                h("td", {}, b.where),
+                h("td", {}, b.filters.join(", ") || (b.role === "none" ? "\u2014" : "none")),
+                h("td", { class: b.state === "plays" ? "" : "bad" }, label[b.state] || b.state, b.state === "protected" ? h("div", { class: "small" }, b.detail.replace("muted by crossover protection: ", "")) : null)
+              )
+            )
+          )
+        ),
+        h("a", { href: "#/configure/output" }, "Change the crossover and routing")
+      )
+    );
+  }
+  paintCrossover();
 
   // ------------------------------------------------------------------ playing state
   let playing = false;
@@ -159,6 +215,7 @@ export function mount(el) {
 
   paintNow();
   return subscribe((kind) => {
+    if (kind === "config") paintCrossover();
     if (kind === "status") paintNow();
   });
 }
