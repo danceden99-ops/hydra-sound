@@ -13,6 +13,7 @@ import { aes67Receiving } from "../../core/dba-status.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { refreshConfig, state, subscribe } from "../../core/store.js";
+import { formatLength, inputValue, lengthUnit, toMetres } from "../../core/units.js";
 
 const STEPS = ["Link check", "Room & subs", "Prepare", "Measure", "Analyze", "Live null", "Verify & save"];
 const STORE_KEY = "hydra.dbaWizard";
@@ -27,7 +28,6 @@ const HELP = [
   ["#part-4-step-by-step-live-nulling-procedure", "Part 4: live nulling"],
   ["#part-5-post-null-verification--gotchas", "Part 5: verification"],
 ];
-const M_TO_FT = 3.28084;
 
 function loadSaved() {
   try {
@@ -88,6 +88,16 @@ export function mount(el) {
   let data = null; // GET /api/v2/calibration
   let current = null; // {paint(data), ready(data) -> [bool, reason]}
   let analysis = null;
+  let sweeps = null; // GET /api/dba/sweeps: the REW sweeps already kept on this box
+
+  async function loadSweeps() {
+    try {
+      sweeps = await get("/api/dba/sweeps");
+    } catch {
+      sweeps = null;
+    }
+    current?.paintSweeps?.();
+  }
 
   const cfgDba = () => state.config?.dba || {};
   const modes = () => {
@@ -118,7 +128,7 @@ export function mount(el) {
     clear(
       stepper,
       STEPS.map((name, i) =>
-        h("li", { class: i === saved.step ? "active" : i < saved.step ? "past" : "" }, h("button", { type: "button", class: "linkbtn", dataset: { step: i }, onclick: () => go(i), "aria-current": i === saved.step ? "step" : null }, `${i + 1}. ${name}`))
+        h("li", { class: i === saved.step ? "active" : i < saved.step ? "past" : "" }, h("button", { type: "button", class: "linkbtn", dataset: { step: i }, onclick: () => go(i), "aria-current": i === saved.step ? "step" : null }, `${i + 1}. ${name}${i === 3 && saved.skipMeasure ? " (skipped)" : ""}`))
       )
     );
   }
@@ -153,6 +163,7 @@ export function mount(el) {
     paintStepper();
     paintNav();
     refresh();
+    loadSweeps();
   }
 
   async function refresh() {
@@ -204,7 +215,17 @@ export function mount(el) {
   // ------------------------------------------------------------------ 2 room & subs
   function stepRoom() {
     const d = cfgDba();
-    const num = (id, label, value, min, max) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), h("span", { class: "with-unit" }, h("input", { type: "number", id, value, min, max, step: 0.01 }), h("span", { class: "unit" }, "m")));
+    const unit = lengthUnit();
+    const num = (id, label, metres, min, max) => {
+      const input = h("input", { type: "number", id, value: inputValue(metres), min: inputValue(min), max: inputValue(max), step: 0.01 });
+      const field = h("label", { class: "field" }, h("span", { class: "field-label" }, label), h("span", { class: "with-unit" }, input, h("span", { class: "unit" }, unit)));
+      // An untouched box gives back the stored metres exactly, so showing feet never nudges the saved value.
+      field.metres = () => {
+        const v = Number(input.value);
+        return v === inputValue(metres) ? metres : Math.min(max, Math.max(min, toMetres(v)));
+      };
+      return field;
+    };
     const L = num("room-l", "Length (front to back wall)", d.room_length_m, 1, 30);
     const W = num("room-w", "Width", d.room_width_m, 1, 30);
     const H = num("room-h", "Height", d.room_height_m, 1.5, 10);
@@ -212,12 +233,12 @@ export function mount(el) {
     const asym = h("input", { type: "checkbox", id: "room-asym", checked: Boolean(d.asymmetric_rear_sub) });
     const out = h("div", { id: "room-out" });
     const matchHost = h("div", { id: "room-match" });
-    const val = (f) => Number(f.querySelector("input").value);
+    const val = (f) => f.metres();
     async function compute() {
       try {
         const res = await post("/api/dba/acoustics", { room_length_m: val(L), room_width_m: val(W), room_height_m: val(H), rear_sub_count: Number(count.value), asymmetric_rear_sub: asym.checked });
         const a = res.acoustics;
-        clear(out, h("dl", { class: "facts" }, h("dt", {}, "f1 (length mode)"), h("dd", { id: "room-f1" }, `${a.longitudinal_modes_hz.f1} Hz`), h("dt", {}, "2\u00b7f1"), h("dd", {}, `${a.longitudinal_modes_hz.f2} Hz`), h("dt", {}, "Plane-wave limit"), h("dd", {}, `${a.planar_cutoff_hz} Hz (343 / (2 \u00b7 largest sub spacing))`), h("dt", {}, "Recommended low-pass"), h("dd", {}, `${a.recommended_lowpass_hz} Hz`), h("dt", {}, "Sound travel"), h("dd", {}, `${a.t_transit_ms} ms over ${val(L)} m (${(val(L) * M_TO_FT).toFixed(1)} ft)`)));
+        clear(out, h("dl", { class: "facts" }, h("dt", {}, "f1 (length mode)"), h("dd", { id: "room-f1" }, `${a.longitudinal_modes_hz.f1} Hz`), h("dt", {}, "2\u00b7f1"), h("dd", {}, `${a.longitudinal_modes_hz.f2} Hz`), h("dt", {}, "Plane-wave limit"), h("dd", {}, `${a.planar_cutoff_hz} Hz (343 / (2 \u00b7 largest sub spacing))`), h("dt", {}, "Recommended low-pass"), h("dd", {}, `${a.recommended_lowpass_hz} Hz`), h("dt", {}, "Sound travel"), h("dd", {}, `${a.t_transit_ms} ms over ${formatLength(val(L))}`)));
       } catch (err) {
         clear(out, h("p", { class: "note warn" }, errText(err)));
       }
@@ -239,6 +260,7 @@ export function mount(el) {
         "div",
         {},
         h("p", {}, "The room's length sets the mode the rear array cancels (f1) and the starting delay."),
+        h("p", { class: "muted small", id: "room-unit-note" }, `Dimensions are in ${unit === "ft" ? "feet" : "meters"}. Change this under `, h("a", { href: "#/maintain/system" }, "Maintain \u2192 System"), "."),
         h("div", { class: "fields" }, L, W, H, h("label", { class: "field" }, h("span", { class: "field-label" }, "Rear array"), count), h("label", { class: "field" }, h("span", { class: "field-label" }, "Rear sub plays less deep than the fronts"), h("span", {}, asym, " a 22 Hz subsonic filter protects it"))),
         out,
         matchHost
@@ -309,11 +331,31 @@ export function mount(el) {
       saved.method === "1"
         ? [["manual.front_subs_off", "Front subs muted or off"], ["manual.right_main_off", "Right front main muted (amp input pulled)"]]
         : [["manual.front_subs_off", "Front subs muted or off"], ["manual.mains_off", "Main speaker amplifier off"]];
-    return {
-      el: h(
-        "div",
-        {},
-        h("h3", {}, "Sweeps 1 and 2: the fronts"),
+    const stored = h("p", { class: "muted small", id: "measure-stored" });
+    const skipBox = h("input", { type: "checkbox", id: "measure-skip", checked: Boolean(saved.skipMeasure), onchange: (e) => {
+      saved.skipMeasure = e.target.checked;
+      guide.hidden = saved.skipMeasure;
+      save(saved);
+      paintStepper();
+      paintNav();
+    } });
+    const existing = h(
+      "div",
+      { class: "note", id: "measure-existing" },
+      h("h3", {}, "Already have your REW measurements?"),
+      h("p", {}, "If you already measured Left + subs, Right + subs and (optionally) the rear sub alone, you can skip measuring. Upload the REW text files in the next step, or use the ones already stored on Hydra Sound."),
+      stored,
+      h("label", { class: "inline" }, skipBox, " I already have my REW measurements: skip measuring"),
+      h("p", { class: "muted small" }, "They must have been taken with Room EQ bypassed, and the rear sub alone at 0 ms, 0 dB and normal polarity, as described below. Otherwise the analysis will be off.")
+    );
+    function paintSweeps() {
+      clear(stored, sweeps?.has_saved_sweeps ? `Stored on Hydra Sound: Left ${sweeps.left_filename}, Right ${sweeps.right_filename}, Rear ${sweeps.rear_filename || "none"}${sweeps.saved_at ? ` (saved ${new Date(sweeps.saved_at).toLocaleString()})` : ""}.` : "No sweeps are stored on Hydra Sound yet: you can choose the files in the next step.");
+    }
+    paintSweeps();
+    const guide = h(
+      "div",
+      { id: "measure-guide", hidden: Boolean(saved.skipMeasure) },
+      h("h3", {}, "Sweeps 1 and 2: the fronts"),
         h("ol", {}, h("li", {}, "Mute or power off the rear DBA sub."), h("li", {}, "REW Measure: range 15\u2013250 Hz, length 256k or 512k."), h("li", {}, "Sweep 1 \u201cFront Left + Front Subs\u201d: output Left. Sweep 2 \u201cFront Right + Front Subs\u201d: output Right, same timing setting."), h("li", {}, "Export each: File \u2192 Export \u2192 Export measurement as text.")),
         frontState,
         h("div", { class: "buttons" }, h("button", { class: "btn", type: "button", id: "measure-rear-muted", onclick: () => act(() => manual("manual.rear_muted", "Rear DBA sub muted or off", "dba/measure")) }, "I muted the rear sub")),
@@ -337,7 +379,10 @@ export function mount(el) {
           }) }, "I silenced the fronts and un-muted the rear sub")
         ),
         h("p", { class: "muted small" }, "Then run sweep 3 (\u201cRear DBA Raw\u201d) and export it as text. Main speakers still play 45\u2013250 Hz, so never leave both mains on for this sweep.")
-      ),
+    );
+    return {
+      el: h("div", {}, existing, guide),
+      paintSweeps,
       paint(d) {
         clear(frontState, check(has(d, "manual.rear_muted") || has(d, "manual.front_subs_off"), "Rear sub muted for the front sweeps", has(d, "manual.front_subs_off") ? "(done; rear sweep set up)" : ""));
         const temps = ["dba.rear_delay_ms", "dba.absorption_trim_db", "dba.polarity_inverted"].every((k) => has(d, k));
@@ -345,7 +390,7 @@ export function mount(el) {
       },
       ready(d) {
         const temps = ["dba.rear_delay_ms", "dba.absorption_trim_db", "dba.polarity_inverted"].every((k) => has(d, k));
-        return [temps || Boolean(d?.marks?.dba_analysis_applied), "Set the rear sub for its sweep first."];
+        return [Boolean(saved.skipMeasure) || temps || Boolean(d?.marks?.dba_analysis_applied), "Set the rear sub for its sweep first, or tick that you already have your REW measurements."];
       },
     };
   }
@@ -405,7 +450,7 @@ export function mount(el) {
       clear(
         out,
         h("dl", { class: "facts", id: "analysis-facts" },
-          h("dt", {}, "Matched f1"), h("dd", {}, `${a.matched_f1_hz} Hz (room acts ${a.inferred_room_length_m} m long)`),
+          h("dt", {}, "Matched f1"), h("dd", {}, `${a.matched_f1_hz} Hz (room acts ${formatLength(a.inferred_room_length_m)} long)`),
           h("dt", {}, "Rear delay"), h("dd", { id: "rec-delay" }, `${r.rear_delay_ms} ms`),
           h("dt", {}, "Trim"), h("dd", { id: "rec-trim" }, `${r.absorption_trim_db} dB`),
           h("dt", {}, "Polarity"), h("dd", {}, r.polarity_inverted ? "inverted (absorbs the back-wall reflection)" : "normal"),
@@ -416,6 +461,38 @@ export function mount(el) {
         chart(a),
         h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "analysis-accept", onclick: () => act(accept) }, "Accept and apply to master and rear node"))
       );
+    }
+    const storedBox = h("div", { id: "analysis-stored" });
+    function paintSweeps() {
+      clear(
+        storedBox,
+        sweeps?.has_saved_sweeps
+          ? h(
+              "div",
+              { class: "note", id: "analysis-stored-box" },
+              h("p", {}, h("strong", {}, "Stored on Hydra Sound: "), `Left ${sweeps.left_filename}, Right ${sweeps.right_filename}, Rear ${sweeps.rear_filename || "none"}${sweeps.saved_at ? `, saved ${new Date(sweeps.saved_at).toLocaleString()}` : ""}.`),
+              h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "analysis-use-stored", onclick: () => act(() => run(true)) }, "Analyze the stored sweeps")),
+              h("p", { class: "muted small" }, "Or choose different files below: they replace the stored ones.")
+            )
+          : h("p", { class: "muted small", id: "analysis-none-stored" }, "No sweeps are stored on Hydra Sound yet. Choose your REW text files below.")
+      );
+    }
+    paintSweeps();
+    async function run(useStored) {
+      const d = cfgDba();
+      const room = { room_length_m: d.room_length_m, room_width_m: d.room_width_m, room_height_m: d.room_height_m, rear_sub_count: d.rear_sub_count, asymmetric_rear_sub: d.asymmetric_rear_sub };
+      let body;
+      if (useStored) {
+        body = { use_saved: true, ...room };
+      } else {
+        const [l, r, rear] = await Promise.all([txt(fL), txt(fR), txt(fRear)]);
+        if (!l || !r) throw new Error(sweeps?.has_saved_sweeps ? "Choose the Left and Right sweep files, or analyze the stored sweeps." : "Choose the Left and Right sweep files.");
+        body = { left_txt: l, right_txt: r, rear_txt: rear, left_filename: name(fL), right_filename: name(fR), rear_filename: name(fRear) || "", ...room };
+      }
+      const res = await post("/api/dba/analyze", body);
+      analysis = res.analysis;
+      show(analysis);
+      await loadSweeps();
     }
     async function accept() {
       const r = analysis.recommended;
@@ -438,19 +515,14 @@ export function mount(el) {
       el: h(
         "div",
         {},
-        h("p", {}, "Upload the three REW text exports. The analyzer finds f1 and proposes the delay, trim and low-pass; live nulling then refines them."),
+        h("p", {}, "Use the REW text exports: Left + subs, Right + subs and, optionally, the rear sub alone. Analyze the ones already stored on Hydra Sound, or upload new ones. The analyzer finds f1 and proposes the delay, trim and low-pass; live nulling then refines them."),
+        storedBox,
         h("div", { class: "fields" }, fL, fR, fRear),
-        h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "analysis-run", onclick: () => act(async () => {
-          const [l, r, rear] = await Promise.all([txt(fL), txt(fR), txt(fRear)]);
-          if (!l || !r) throw new Error("Choose the Left and Right sweep files.");
-          const d = cfgDba();
-          const res = await post("/api/dba/analyze", { left_txt: l, right_txt: r, rear_txt: rear, left_filename: name(fL), right_filename: name(fR), rear_filename: name(fRear) || "", room_length_m: d.room_length_m, room_width_m: d.room_width_m, room_height_m: d.room_height_m, rear_sub_count: d.rear_sub_count, asymmetric_rear_sub: d.asymmetric_rear_sub });
-          analysis = res.analysis;
-          show(analysis);
-        }) }, "Analyze")),
+        h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "analysis-run", onclick: () => act(() => run(false)) }, "Analyze")),
         overwrite,
         out
       ),
+      paintSweeps,
       paint(d) {
         overwrite.hidden = !d.live_nulled_since_analysis;
       },
@@ -576,6 +648,7 @@ export function mount(el) {
                 if (pending.some((e) => e.manual)) throw new Error("Confirm the physical steps in the list first.");
                 await post("/api/v2/calibration/mark", { event: "dba_calibrated" });
                 saved.ticks = {};
+                saved.skipMeasure = false;
                 save(saved);
                 toast("DBA calibration finished");
               }) }, "Finish: put settings back and mark the DBA calibrated")

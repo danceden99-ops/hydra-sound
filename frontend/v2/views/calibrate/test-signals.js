@@ -5,6 +5,7 @@ import { api, get, post } from "../../core/api.js";
 import { actionButton, card, errText, fmtBytes } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { state, subscribe } from "../../core/store.js";
+import { formatLength } from "../../core/units.js";
 
 const SPEED_OF_SOUND = 343.0;
 const clampHz = (v) => Math.max(15, Math.min(500, Math.round(v * 10) / 10));
@@ -112,10 +113,11 @@ export function mount(el) {
   // ------------------------------------------------------------------ sine
   const freq = h("input", { type: "number", id: "tone-freq", min: 15, max: 500, step: 0.1, value: 50, "aria-label": "Frequency in Hz" });
   const length = state.config?.dba?.room_length_m;
+  const lengthText = length ? formatLength(length) : "not set";
   const modes = roomModes(length);
   const quick = [
     actionButton("440 Hz", () => play({ mode: "default" }, "440 Hz sine"), { id: "tone-440" }),
-    actionButton(`f1 \u00b7 ${modes.f1} Hz`, () => play({ mode: "sine", freq_hz: clampHz(modes.f1) }, "f1"), { id: "tone-f1", title: `Lowest length mode of a ${length} m room` }),
+    actionButton(`f1 \u00b7 ${modes.f1} Hz`, () => play({ mode: "sine", freq_hz: clampHz(modes.f1) }, "f1"), { id: "tone-f1", title: `Lowest length mode of a ${lengthText} room` }),
     actionButton(`2\u00b7f1 \u00b7 ${modes.f2} Hz`, () => play({ mode: "sine", freq_hz: clampHz(modes.f2) }, "2\u00b7f1"), { id: "tone-f2" }),
   ];
   clear(
@@ -125,7 +127,7 @@ export function mount(el) {
       "Sine tone",
       "15\u2013500 Hz",
       h("div", { class: "buttons" }, quick),
-      h("p", { class: "muted small" }, `f1 and 2\u00b7f1 come from the room length (${length} m, Network & sync / DBA wizard). Use them for live nulling.`),
+      h("p", { class: "muted small" }, `f1 and 2\u00b7f1 come from the room length (${lengthText}, Network & sync / DBA wizard). Use them for live nulling.`),
       h("div", { class: "buttons" }, h("label", { class: "inline" }, "Frequency ", freq, " Hz"), actionButton("Play", () => {
         const v = Number(freq.value);
         if (!(v >= 15 && v <= 500)) throw new Error("Choose a frequency between 15 and 500 Hz.");

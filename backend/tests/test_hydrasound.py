@@ -337,8 +337,11 @@ async def test_hardware_mode_missing_mixer_sets_error(monkeypatch) -> None:
     ctrl = VolumeController(CamillaDSPManager())
     audio = AudioOutputConfig(device_id="hw:1,0", device_name="HDMI")
     vol = VolumeConfig(mode="hardware", max_volume=60, power_on_volume=40)
+    await ctrl._apply_locked(audio, vol)  # the settings-save path reads the error itself
+    assert ctrl.hardware_error is not None and vol.mode == "hardware"
+    # a run-time apply hands the volume to Software (CamillaDSP) and says so
     await ctrl.apply(audio, vol)
-    assert ctrl.hardware_error is not None
+    assert vol.mode == "software" and ctrl.fallback_notice and ctrl.hardware_error is None
 
 
 def test_stream0_playback_parsing_and_hdmi_format(monkeypatch) -> None:

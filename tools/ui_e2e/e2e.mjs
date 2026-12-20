@@ -325,6 +325,11 @@ async function newPage(opts = {}) {
   // restore clears unapplied edits
   await page.click('nav a[href="#/configure/output"]');
   await page.waitForSelector("#block-volume");
+  {
+    const mode = (await (await page.request.get(`${BASE}/api/v2/config`)).json()).outputs[0].volume.mode;
+    const shown = await page.locator("#volume-disabled-warning").count();
+    ok("volume: downstream-limit warning shows exactly when volume is disabled", shown === (mode === "disabled" ? 1 : 0), `mode=${mode} shown=${shown}`);
+  }
   await page.locator('#block-volume .field[data-path$="power_on_volume"] input').fill("33");
   await page.locator('#block-volume .field[data-path$="power_on_volume"] input').press("Tab");
   ok("backup: an unapplied edit exists", !(await page.$eval("#applybar", (e) => e.hidden)));
@@ -368,6 +373,15 @@ async function newPage(opts = {}) {
   await page.locator('#block-repo .field[data-path$="github_repo"] input').press("Tab");
   await page.click("#apply-btn");
   await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("system: length unit defaults to feet", (await getCfg()).system.length_unit === "ft" && (await page.locator('#block-repo .field[data-path="system.length_unit"] select').inputValue()) === "ft");
+  await page.locator('#block-repo .field[data-path="system.length_unit"] select').selectOption("m");
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("system: length unit saved through the Apply bar", (await getCfg()).system.length_unit === "m");
+  await page.locator('#block-repo .field[data-path="system.length_unit"] select').selectOption("ft");
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("system: length unit back to feet", (await getCfg()).system.length_unit === "ft");
   await page.waitForSelector("#os-save");
   ok("system: OS tuning, SSH and power cards", (await page.$("#block-ssh")) !== null && (await page.$("#power-reboot")) !== null && (await page.$("#os-disable_wifi_bt")) !== null);
 
@@ -481,7 +495,8 @@ async function newPage(opts = {}) {
   await page.reload();
   await page.waitForSelector("#room-f1");
   ok("room: f1 from the saved length", /28\.58 Hz/.test(await page.textContent("#room-f1")));
-  await page.fill("#room-l", "5");
+  ok("room: dimensions shown in feet by default", (await page.inputValue("#room-l")) === "19.69" && (await page.textContent("#room-l + .unit")) === "ft" && /feet/.test(await page.textContent("#room-unit-note")));
+  await page.fill("#room-l", "16.4042"); // 5 m
   await page.press("#room-l", "Tab");
   await page.selectOption("#room-subs", "2");
   await page.waitForSelector("#room-ticks");
@@ -506,6 +521,13 @@ async function newPage(opts = {}) {
 
   // step 4: measure
   await page.waitForSelector("#measure-rear-prepare");
+  ok("measure: skip option offered, Next still blocked", (await page.$("#measure-skip")) !== null && !(await nextEnabled()));
+  await page.check("#measure-skip");
+  await page.waitForFunction(() => !document.querySelector("#dba-next").disabled);
+  ok("measure: ticking 'I already have my REW measurements' hides the guide and allows Next", (await page.$eval("#measure-guide", (e) => e.hidden)) && /skipped/.test(await page.textContent('#dba-steps button[data-step="3"]')));
+  await page.uncheck("#measure-skip");
+  await page.waitForFunction(() => document.querySelector("#dba-next").disabled);
+  ok("measure: unticking brings the guide back", !(await page.$eval("#measure-guide", (e) => e.hidden)));
   await page.click("#measure-rear-muted");
   await page.waitForFunction(() => /\u2713/.test(document.querySelector("#measure-front").textContent));
   await page.click("#measure-rear-prepare");
@@ -526,6 +548,13 @@ async function newPage(opts = {}) {
   await page.setInputFiles("#rew-right", { name: "R.txt", mimeType: "text/plain", buffer: sweep(6) });
   await page.setInputFiles("#rew-rear", { name: "Rear.txt", mimeType: "text/plain", buffer: sweep(0) });
   await page.click("#analysis-run");
+  await page.waitForSelector("#analysis-facts");
+  await page.waitForSelector("#analysis-use-stored");
+  const [stored] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/api/dba/analyze") && r.request().method() === "POST"),
+    page.click("#analysis-use-stored"),
+  ]);
+  ok("analyze: stored sweeps are analyzed without uploading again", stored.status() === 200 && JSON.parse(stored.request().postData()).left_txt === undefined && JSON.parse(stored.request().postData()).use_saved === true);
   await page.waitForSelector("#analysis-facts");
   ok("analyze: results and chart", (await page.$(".dba-chart polyline")) !== null, await page.textContent("#rec-delay"));
   const recDelay = parseFloat(await page.textContent("#rec-delay"));
@@ -586,6 +615,12 @@ async function newPage(opts = {}) {
   await page.waitForFunction(() => !document.querySelector("#analysis-overwrite").hidden);
   ok("analyze: warns that a new analysis replaces live-nulled values", true);
   await page.screenshot({ path: "/tmp/e2e/dba_wizard.png", fullPage: true });
+  await api("PUT", "/api/config/system", { length_unit: "m" });
+  await page.evaluate(() => localStorage.setItem("hydra.dbaWizard", JSON.stringify({ step: 1 })));
+  await page.reload();
+  await page.waitForSelector("#room-f1");
+  ok("room: meters when chosen on the System tab", (await page.inputValue("#room-l")) === "5" && (await page.textContent("#room-l + .unit")) === "m" && /meters/.test(await page.textContent("#room-unit-note")));
+  await api("PUT", "/api/config/system", { length_unit: "ft" });
   await post_tone_stop(page);
   ok("no js errors (4b)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await api("PUT", "/api/dba/config", { node_role: "standalone" });

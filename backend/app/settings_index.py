@@ -109,6 +109,7 @@ NO_FORM: dict[str, str | None] = {
     "system.zram_enabled": None,
     "system.headless_gpu_mem": None,
     "system.logging_enabled": "maintain/logs",
+    "system.length_unit": None,  # drawn by hand on Maintain -> System
 }
 # Labels (and help) matching the hand-written forms, so search finds what the page shows.
 # Fields not listed get a label generated from their name.
@@ -172,6 +173,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "system.disable_wifi_bt": ("Turn off Wi-Fi and Bluetooth", ""),
     "system.zram_enabled": ("Compressed swap in RAM (zram)", ""),
     "system.headless_gpu_mem": ("Minimal GPU memory", ""),
+    "system.length_unit": ("Length unit (feet or meters)", "Used for the room dimensions in the DBA wizard. Feet is the default; values are stored in meters."),
 }
 SECRET = re.compile(r"(^|_)(password|token)$")
 

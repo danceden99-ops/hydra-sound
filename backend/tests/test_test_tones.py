@@ -335,6 +335,8 @@ def test_aplay_failure_is_reported(client, monkeypatch) -> None:
 
 def test_override_lifts_50_cap_but_not_max_safety(client, monkeypatch) -> None:
     _capture_popen(monkeypatch)
+    client.put("/api/config/volume", json={"mode": "software"})
+    # leaving Disabled caps the maximum, so raise it afterwards (the cap applies to mode changes only)
     client.put("/api/config/volume", json={"mode": "software", "max_volume": 80})
     cfg = client.app.state.config_store.get()
     cfg.volume.current_volume = 70

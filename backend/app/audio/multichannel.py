@@ -28,7 +28,11 @@ import ipaddress
 import re
 from dataclasses import dataclass
 
-from app.audio.camilladsp import RESAMPLER_PROFILES, build_camilladsp_config
+from app.audio.camilladsp import (
+    RESAMPLER_PROFILES,
+    build_camilladsp_config,
+    usb_safety_mute_needed,
+)
 from app.config import (
     TWEETER_MIN_HPF_HZ,
     AudioOutputConfig,
@@ -301,7 +305,7 @@ def build_multichannel_camilladsp_config(
     every = list(range(total))
 
     # USB speaker protection: the whole output stays muted until 0 dB pass-through is confirmed.
-    if master_vol.mode == "disabled" and not master_vol.usb_disabled_confirmed:
+    if usb_safety_mute_needed(master_dev, master_vol):
         filters["safety_mute"] = {"type": "Gain", "parameters": {"gain": -80.0, "mute": True}}
         pipeline.append({"type": "Filter", "channels": every, "names": ["safety_mute"]})
 

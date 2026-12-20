@@ -339,6 +339,9 @@ class SystemConfig(BaseModel):
     disable_wifi_bt: bool = False
     zram_enabled: bool = False
     headless_gpu_mem: bool = False
+    # Unit for lengths typed and shown in the interface (the DBA wizard's room dimensions).
+    # Everything is stored in metres; this only changes what the page shows.
+    length_unit: Literal["ft", "m"] = "ft"
 
 
 class PTPConfig(BaseModel):

@@ -35,10 +35,17 @@ from fastapi.testclient import TestClient
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SNAPSHOTS = FIXTURES / "camilladsp_snapshots"
+
+
+@pytest.fixture(autouse=True)
+def _snapshots_were_taken_on_a_usb_dac(monkeypatch):
+    """The golden YAML includes the USB speaker-protection mute, so keep the device USB here."""
+    monkeypatch.setattr("app.audio.camilladsp.is_usb_audio_device", lambda *_a, **_k: True)
+
 V1_DUMPS = FIXTURES / "config_v1"
 # Keys added since the goldens were made (additive; old files simply get the default).
 ADDED_KEYS = {
-    "system": {"ui_preference", "ui_preference_chosen"},
+    "system": {"ui_preference", "ui_preference_chosen", "length_unit"},
     "renderers.vban": {"rate_match"},
     "renderers.aes67": {"rate_match"},
 }

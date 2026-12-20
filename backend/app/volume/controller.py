@@ -27,10 +27,16 @@ class VolumeController:
         camilla: CamillaDSPManager,
         on_volume_changed: Callable[[int, bool], None] | None = None,
         on_hardware_error: Callable[[str], None] | None = None,
+        on_mode_fallback: Callable[[VolumeConfig], None] | None = None,
     ) -> None:
         self.camilla = camilla
         self.on_volume_changed = on_volume_changed
         self.on_hardware_error = on_hardware_error
+        # Called after a run-time hardware-mixer failure switched the mode to Software: saves the
+        # config and restarts the audio pipeline so CamillaDSP takes over the volume.
+        self.on_mode_fallback = on_mode_fallback
+        # Shown in the GUI until the user picks a volume mode again.
+        self.fallback_notice: str | None = None
         self._lock = asyncio.Lock()
         self.hardware_error: str | None = None
         self._unity_reset_device: str | None = None
@@ -63,7 +69,7 @@ class VolumeController:
             if unmute:
                 vol_cfg.muted = False
             vol_cfg.current_volume = self.clamp_volume(level, vol_cfg)
-            await self._apply_locked(audio_cfg, vol_cfg, notify_client=notify_client)
+            await self._apply_locked(audio_cfg, vol_cfg, notify_client=notify_client, allow_fallback=True)
             return vol_cfg
 
     async def step_volume(
@@ -79,7 +85,7 @@ class VolumeController:
             vol_cfg.current_volume = self.clamp_volume(
                 vol_cfg.current_volume + delta, vol_cfg
             )
-            await self._apply_locked(audio_cfg, vol_cfg, notify_client=True)
+            await self._apply_locked(audio_cfg, vol_cfg, notify_client=True, allow_fallback=True)
             return vol_cfg
 
     async def toggle_mute(
@@ -89,7 +95,7 @@ class VolumeController:
             if vol_cfg.mode == "disabled":
                 return vol_cfg
             vol_cfg.muted = not vol_cfg.muted
-            await self._apply_locked(audio_cfg, vol_cfg, notify_client=True)
+            await self._apply_locked(audio_cfg, vol_cfg, notify_client=True, allow_fallback=True)
             return vol_cfg
 
     async def apply(
@@ -99,14 +105,17 @@ class VolumeController:
         notify_client: bool = True,
     ) -> None:
         async with self._lock:
-            await self._apply_locked(audio_cfg, vol_cfg, notify_client=notify_client)
+            await self._apply_locked(audio_cfg, vol_cfg, notify_client=notify_client, allow_fallback=True)
 
     async def _apply_locked(
         self,
         audio_cfg: AudioOutputConfig,
         vol_cfg: VolumeConfig,
         notify_client: bool = True,
+        allow_fallback: bool = False,
     ) -> None:
+        """Apply the volume. ``allow_fallback`` is for run-time changes: callers that handle a failing
+        hardware mixer themselves (settings save, start-up, DAC reconnect) leave it off."""
         if vol_cfg.mode == "disabled":
             self.hardware_error = None
             if not vol_cfg.usb_disabled_confirmed and is_usb_audio_device(
@@ -131,6 +140,9 @@ class VolumeController:
                 self._apply_hardware_alsa, audio_cfg.device_id, vol_cfg
             )
             if self.hardware_error:
+                if allow_fallback:
+                    await self._fall_back_to_software(audio_cfg, vol_cfg, notify_client)
+                    return
                 await self.camilla.set_volume_db(-80.0, muted=True)
         elif vol_cfg.mode == "software":
             self.hardware_error = None
@@ -146,6 +158,34 @@ class VolumeController:
 
         if notify_client and self.on_volume_changed:
             self.on_volume_changed(vol_cfg.current_volume, vol_cfg.muted)
+
+    async def _fall_back_to_software(
+        self,
+        audio_cfg: AudioOutputConfig,
+        vol_cfg: VolumeConfig,
+        notify_client: bool,
+    ) -> None:
+        """The hardware mixer failed while playing: hand the volume to CamillaDSP, log it, tell the GUI.
+
+        In bit-perfect bypass CamillaDSP is not running, so muting it would do nothing and the audio
+        would stay at its last level. Switching the mode restarts the pipeline with DSP in the path.
+        """
+        error = self.hardware_error or "unknown error"
+        logger.warning(
+            "Hardware volume mixer failed (%s); switching to Software (CamillaDSP) volume control.", error
+        )
+        vol_cfg.mode = "software"
+        safe_cap = 25 if vol_cfg.curve == "linear" else 70
+        vol_cfg.max_volume = min(vol_cfg.max_volume, safe_cap)
+        vol_cfg.current_volume = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
+        self.hardware_error = None
+        self.fallback_notice = f"The hardware volume control failed ({error}). Switched to software volume control."
+        if self.on_mode_fallback:
+            try:
+                self.on_mode_fallback(vol_cfg)
+            except Exception:
+                logger.exception("Restarting the audio pipeline after the volume fallback failed")
+        await self._apply_locked(audio_cfg, vol_cfg, notify_client=notify_client)
 
     def _mixer_info(self, card: str, mixer: str) -> tuple[bool, bool]:
         """Return (has_pvolume, supports_db) for an ALSA simple mixer control."""
