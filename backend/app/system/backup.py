@@ -74,7 +74,7 @@ def create_backup_bytes(
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-        zf.writestr("config.json", cfg.model_dump_json(indent=2))
+        zf.writestr("config.json", cfg.storage_json())
         for imp in impulse_files:
             zf.write(imp, arcname=f"impulses/{imp.name}")
     return filename, buf.getvalue()

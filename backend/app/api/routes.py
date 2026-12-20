@@ -235,7 +235,7 @@ async def reset_xrun_counter() -> dict:
 @router.get("/config")
 async def get_config(request: Request) -> dict:
     cfg: HydraConfig = request.app.state.config_store.get()
-    data = cfg.model_dump()
+    data = cfg.legacy_dict()  # classic shape; the v2 shape is GET /api/v2/config
     # Mask passwords in GET response
     if data["renderers"]["spotify"]["password"]:
         data["renderers"]["spotify"]["password"] = "********"

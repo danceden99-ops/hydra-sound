@@ -1,0 +1,98 @@
+devices:
+  samplerate: $samplerate$
+  chunksize: $chunksize$
+  enable_rate_adjust: false
+  capture:
+    type: Stdin
+    channels: $channels$
+    format: $format$
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=D90,DEV=0
+    format: S32_LE
+filters:
+  eq_headroom:
+    type: Gain
+    parameters:
+      gain: -1.38
+      mute: false
+  eq_band_0:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 42.0
+      q: 4.0
+      gain: -6.5
+  eq_band_1:
+    type: Biquad
+    parameters:
+      type: LowShelf
+      freq: 105.0
+      q: 0.7
+      gain: 2.0
+  eq_band_2:
+    type: Biquad
+    parameters:
+      type: Highpass
+      freq: 18.0
+      q: 0.707
+  eq_delay_l:
+    type: Delay
+    parameters:
+      delay: 0.35
+      unit: ms
+      subsample: true
+  master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 120
+      fader: Aux1
+      limit: -10.93
+  dsp_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - eq_headroom
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - eq_band_0
+- type: Filter
+  channels:
+  - 0
+  names:
+  - eq_band_1
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - eq_band_2
+- type: Filter
+  channels:
+  - 0
+  names:
+  - eq_delay_l
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - master_volume
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_dither

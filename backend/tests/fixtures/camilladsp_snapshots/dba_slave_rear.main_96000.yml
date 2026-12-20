@@ -1,0 +1,40 @@
+devices:
+  samplerate: 96000
+  chunksize: 2048
+  enable_rate_adjust: true
+  capture:
+    type: Alsa
+    channels: 2
+    device: hw:Loopback,1,0
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=Amp,DEV=0
+    format: S32_LE
+filters:
+  master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 120
+      fader: Aux1
+      limit: -10.93
+  dsp_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - master_volume
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_dither

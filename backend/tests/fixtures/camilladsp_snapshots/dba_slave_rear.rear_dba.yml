@@ -1,0 +1,117 @@
+devices:
+  samplerate: 96000
+  chunksize: 1024
+  enable_rate_adjust: false
+  capture:
+    type: Alsa
+    channels: 2
+    device: hw:Loopback,1,0
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=Amp,DEV=0
+    format: S32_LE
+mixers:
+  dba_bass_mix:
+    channels:
+      in: 2
+      out: 2
+    mapping:
+    - dest: 0
+      sources:
+      - channel: 0
+        gain: 0.0
+        inverted: false
+    - dest: 1
+      sources:
+      - channel: 1
+        gain: 0.0
+        inverted: false
+filters:
+  dba_delay:
+    type: Delay
+    parameters:
+      delay: 21.3
+      unit: ms
+      subsample: true
+  dba_trim_polarity:
+    type: Gain
+    parameters:
+      gain: -4.5
+      inverted: true
+      mute: false
+  dba_lpf_0:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 90.0
+      q: 0.541196
+  dba_lpf_1:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 90.0
+      q: 1.306563
+  dba_lpf_2:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 90.0
+      q: 0.541196
+  dba_lpf_3:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 90.0
+      q: 1.306563
+  dba_hpf_0:
+    type: Biquad
+    parameters:
+      type: Highpass
+      freq: 22.0
+      q: 0.707107
+  dba_hpf_1:
+    type: Biquad
+    parameters:
+      type: Highpass
+      freq: 22.0
+      q: 0.707107
+  dba_peq_0:
+    type: Biquad
+    parameters:
+      type: Peaking
+      freq: 38.0
+      gain: -5.0
+      q: 5.0
+  dba_master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 100
+      fader: Aux1
+      limit: -10.93
+  output_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Mixer
+  name: dba_bass_mix
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dba_delay
+  - dba_trim_polarity
+  - dba_lpf_0
+  - dba_lpf_1
+  - dba_lpf_2
+  - dba_lpf_3
+  - dba_hpf_0
+  - dba_hpf_1
+  - dba_peq_0
+  - dba_master_volume
+  - output_dither

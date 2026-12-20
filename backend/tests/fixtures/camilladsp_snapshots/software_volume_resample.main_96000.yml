@@ -1,0 +1,55 @@
+devices:
+  samplerate: 192000
+  chunksize: 4096
+  enable_rate_adjust: true
+  capture:
+    type: Alsa
+    channels: 2
+    device: hw:Loopback,1,0
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=D90,DEV=0
+    format: S32_LE
+  resampler:
+    type: AsyncSinc
+    profile: Balanced
+  capture_samplerate: 96000
+filters:
+  dsp_headroom:
+    type: Gain
+    parameters:
+      gain: -3.09
+      mute: false
+  master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 120
+      fader: Aux1
+      limit: -1.41
+  dsp_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_headroom
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - master_volume
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_dither

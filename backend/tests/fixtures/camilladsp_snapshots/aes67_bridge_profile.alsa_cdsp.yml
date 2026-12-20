@@ -1,0 +1,39 @@
+devices:
+  samplerate: $samplerate$
+  chunksize: $chunksize$
+  enable_rate_adjust: false
+  capture:
+    type: Stdin
+    channels: $channels$
+    format: $format$
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=D90,DEV=0
+    format: S32_LE
+filters:
+  master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 120
+      fader: Aux1
+      limit: -10.93
+  dsp_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - master_volume
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_dither

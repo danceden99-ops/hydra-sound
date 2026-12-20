@@ -1,0 +1,64 @@
+devices:
+  samplerate: 96000
+  chunksize: 2048
+  enable_rate_adjust: false
+  capture:
+    type: Stdin
+    channels: $channels$
+    format: $format$
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=D90,DEV=0
+    format: S24_3_LE
+  resampler:
+    type: Synchronous
+  capture_samplerate: $samplerate$
+filters:
+  eq_fir_l:
+    type: Conv
+    parameters:
+      type: Wav
+      filename: /var/lib/hydrasound/fir/left.wav
+      channel: 0
+  eq_fir_r:
+    type: Conv
+    parameters:
+      type: Wav
+      filename: /var/lib/hydrasound/fir/right.wav
+      channel: 0
+  master_volume:
+    type: Volume
+    parameters:
+      ramp_time: 120
+      fader: Aux1
+      limit: -10.93
+  dsp_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  names:
+  - eq_fir_l
+- type: Filter
+  channels:
+  - 1
+  names:
+  - eq_fir_r
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - master_volume
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dsp_dither
