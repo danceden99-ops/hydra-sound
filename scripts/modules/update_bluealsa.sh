@@ -57,10 +57,17 @@ if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! c
     apt-get update && apt-get install -y --no-install-recommends bluez libsbc1
     mkdir -p "$TMP_DIR/extract" /etc/dbus-1/system.d
     tar -xzf "$TMP_DIR/bluealsa-arm64.tar.gz" -C "$TMP_DIR/extract"
-    cp -a "$TMP_DIR/extract"/bluealsa* /usr/bin/
+    # temp name + rename: overwriting a running binary fails with "Text file busy"
+    for f in "$TMP_DIR/extract"/bluealsa*; do
+      n=$(basename "$f")
+      cp -a "$f" "/usr/bin/.$n.new" && mv -f "/usr/bin/.$n.new" "/usr/bin/$n"
+    done
     rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version
     chmod +x /usr/bin/bluealsa /usr/bin/bluealsa-aplay /usr/bin/bluealsa-cli 2>/dev/null || true
-    cp -a "$TMP_DIR/extract"/lib*.so* /usr/lib/
+    for f in "$TMP_DIR/extract"/lib*.so*; do
+      n=$(basename "$f")
+      cp -a "$f" "/usr/lib/.$n.new" && mv -f "/usr/lib/.$n.new" "/usr/lib/$n"
+    done
     if [[ -f "$TMP_DIR/extract/bluealsa.conf" ]]; then
       cp -a "$TMP_DIR/extract/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf
     fi

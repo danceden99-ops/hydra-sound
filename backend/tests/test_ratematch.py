@@ -171,8 +171,46 @@ def test_aes67_leaves_ptp_locked_playout_alone_and_vban_defaults_on() -> None:
     r = AES67Renderer()
     assert r._rate_match_enabled(cfg) is True  # jitter-buffer mode
     r._ptp_synced = True
+    r._ptp_scheduler.ptp_locked = False  # boot: PTP still acquiring, stream already playing
+    assert r._rate_match_enabled(cfg) is False  # a PTP-synced node never follows the stream clock
     r._ptp_scheduler.ptp_locked = True
     assert r._rate_match_enabled(cfg) is False  # DBA / PTP-locked path unchanged
+    r._ptp_synced = False
+    cfg.renderers.aes67.ptp_synced = True  # configured, not yet running
+    assert r._rate_match_enabled(cfg) is False
+    cfg.renderers.aes67.ptp_synced = False
     cfg.renderers.aes67.rate_match = False
     r._ptp_scheduler.ptp_locked = False
     assert r._rate_match_enabled(cfg) is False  # kill switch
+
+
+def test_a_cpu_too_slow_for_correcting_switches_it_off_without_losing_audio() -> None:
+    rate, ch, block = 96000, 2, 1920
+    t = [0.0]
+    cost = [0.0]
+
+    def clock() -> float:
+        return t[0]
+
+    def cost_clock() -> float:  # every correcting block "takes" 12 ms of a 20 ms block
+        cost[0] += 0.012
+        return cost[0]
+
+    rm = RateMatcher(rate, ch, "S32_LE", 50, clock=clock, cost_clock=cost_clock)
+    sent = 0
+    got = 0
+    level = 4800 + block
+    for _ in range(400):
+        chunk = np.zeros((block, ch), dtype="<i4").tobytes()
+        # a 30 ms level offset forces correction on
+        out = rm.process(chunk, level + (1440 if t[0] > 1.0 else 0))
+        sent += block
+        got += len(out) // (4 * ch)
+        t[0] += 0.02
+        if rm.disabled:
+            break
+    assert rm.disabled and not rm.tracking
+    assert rm.process(b"\x01\x00\x00\x00" * ch * block, 9999) == b"\x01\x00\x00\x00" * ch * block
+    # the frames still held when it gave up were handed back (within the interpolator's tail)
+    assert abs(sent - got) <= 1e-3 * sent + 2 * 16  # at most the speed-up applied, plus the tail
+    assert "peak load" in rm.stats()

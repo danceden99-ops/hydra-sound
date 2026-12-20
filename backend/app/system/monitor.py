@@ -680,9 +680,13 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
                         '&& (cd "$TMP" && sha256sum -c bluealsa-arm64.tar.gz.sha256) '
                         '&& mkdir -p "$TMP/ex" /etc/dbus-1/system.d '
                         '&& tar -xzf "$TMP/bluealsa-arm64.tar.gz" -C "$TMP/ex" '
-                        '&& cp -a "$TMP/ex"/bluealsa* /usr/bin/ '
+                        # copy to a temp name and rename: overwriting a running binary fails
+                        # with "Text file busy", a rename onto it does not.
+                        '&& for f in "$TMP/ex"/bluealsa*; do b=$(basename "$f"); '
+                        'cp -a "$f" "/usr/bin/.$b.new" && mv -f "/usr/bin/.$b.new" "/usr/bin/$b" || exit 1; done '
                         '&& rm -f /usr/bin/bluealsa.conf /usr/bin/bluealsa.version '
-                        '&& cp -a "$TMP/ex"/lib*.so* /usr/lib/ '
+                        '&& for f in "$TMP/ex"/lib*.so*; do b=$(basename "$f"); '
+                        'cp -a "$f" "/usr/lib/.$b.new" && mv -f "/usr/lib/.$b.new" "/usr/lib/$b" || exit 1; done '
                         '&& ([ ! -f "$TMP/ex/bluealsa.conf" ] || cp -a "$TMP/ex/bluealsa.conf" /etc/dbus-1/system.d/bluealsa.conf) '
                         '&& ldconfig '
                         '&& (systemctl restart bluealsa.service || true)',
