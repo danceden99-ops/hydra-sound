@@ -5,6 +5,8 @@ import { clear, h } from "../../core/dom.js";
 import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { loadDevices } from "../../core/audio-info.js";
+import { get } from "../../core/api.js";
+import { dbaStatusClass, dbaStatusText } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
 import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
@@ -77,19 +79,26 @@ function sourceChips() {
   return chips.length ? h("div", { class: "chips" }, h("span", { class: "muted small" }, "Enabled sources"), chips) : null;
 }
 
+// Master / rear slave only: the PTP + role line from Configure -> Network, under the source chips.
+const dbaNode = () => {
+  const role = state.config?.system?.node_role;
+  return featureAvailable("dba") && (role === "master" || role === "slave_dba");
+};
+
 export function mount(el) {
   const vol = volumeControl();
   const eqq = eqQuickSelect();
   const release = releaseLockButton();
   const flow = h("div", { class: "flow", id: "flow" });
   const chips = h("div", { id: "source-chips" });
+  const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
   const controls = h("div", { class: "controls" }, vol?.el, eqq?.el, release.el);
 
   clear(
     el,
     h("h2", {}, "Signal flow"),
-    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, controls), panel)
+    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, dbaBanner, controls), panel)
   );
 
   let flowSig = "";
@@ -126,6 +135,29 @@ export function mount(el) {
     const host = flow.querySelector(".branchhost");
     if (host) clear(host, branch());
     clear(chips, sourceChips());
+  }
+
+  let dbaStatus = null;
+  function paintDba() {
+    dbaBanner.hidden = !dbaNode() || !dbaStatus;
+    if (dbaBanner.hidden) return;
+    dbaBanner.className = `pathsummary ${dbaStatusClass(dbaStatus)}`;
+    dbaBanner.textContent = dbaStatusText(dbaStatus);
+  }
+  let alive = true;
+  async function pollDba() {
+    if (!dbaNode()) {
+      dbaStatus = null;
+      paintDba();
+      return;
+    }
+    try {
+      const st = await get("/api/dba/status");
+      if (alive) dbaStatus = st;
+    } catch {
+      return; // keep the last line; the next poll retries
+    }
+    if (alive) paintDba();
   }
 
   function renderPanel() {
@@ -174,7 +206,10 @@ export function mount(el) {
   vol?.update(state.status);
   release.update(state.status);
 
-  return subscribe((kind) => {
+  pollDba();
+  const dbaTimer = setInterval(pollDba, 3000);
+  const off = subscribe((kind) => {
+    if (kind === "config") pollDba();
     if (kind === "status") {
       renderFlow();
       vol?.update(state.status);
@@ -187,4 +222,9 @@ export function mount(el) {
       eqq?.refill();
     }
   });
+  return () => {
+    alive = false;
+    clearInterval(dbaTimer);
+    off();
+  };
 }
