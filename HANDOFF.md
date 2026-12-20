@@ -26,7 +26,7 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 ## Known Issues / Code Backlog
 
 1. **AES67 TX truncates S32 to L24 with no dither or rounding** (`encode_pcm_to_aes67` in `backend/app/renderers/aes67_tx.py` takes the top 24 bits). About `-144 dBFS`, low audibility. Still unimplemented.
-2. **Network audio renderers handle clock drift by dropping or silence-filling, not rate matching** (`backend/app/renderers/netaudio.py`: drops oldest audio when the jitter buffer overfills, writes silence when it runs dry). Adaptive rate matching (e.g. `AsyncSinc` / `enable_rate_adjust`) would avoid the occasional glitch. Standalone AES67 has no PTP lock by design; the PTP-locked Master/Slave path is unaffected.
+2. **Network audio renderers: rate matching (PR #22, not hardware-verified).** `backend/app/renderers/ratematch.py` follows sender clock drift (bit-exact until the jitter buffer drifts, then up to ±1000 ppm). Config `rate_match` (default on) on `renderers.vban` / `renderers.aes67` is the kill switch; PTP-locked AES67 / DBA Slave is unchanged. Drop/silence stays as the fallback for bursts and stalls.
 3. **No "not bit-perfect" warning** for a quantized hardware mixer without a dB scale set below 100%, and no explicit probe of `hw:` vs `plughw:`/`plug:` conversions. (Not found in the code as of `v6.0.1`.)
 4. **Classic UI is on a removal path.** It gets safety fixes only; any new work goes in `frontend/v2`.
 

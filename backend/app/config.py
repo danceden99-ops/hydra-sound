@@ -197,6 +197,10 @@ class VBANConfig(BaseModel):
     sender_ip: str = ""
     # Jitter buffer: audio queued before/while playing, absorbs network timing jitter.
     latency_ms: int = Field(default=100, ge=20, le=1000)
+    # Follow the sender's clock: when the jitter buffer drifts away from its starting level the
+    # audio is played a few hundred ppm faster/slower instead of dropping or repeating audio.
+    # Untouched (bit exact) while the buffer is steady. Turn off to always pass audio unchanged.
+    rate_match: bool = True
 
     @field_validator("stream_name")
     @classmethod
@@ -246,6 +250,9 @@ class AES67Config(BaseModel):
     # Deterministic PTP playout mode (used by DBA Slave or PTP-locked AES67).
     ptp_synced: bool = False
     ptp_link_offset_ms: float = Field(default=3.0, ge=0.5, le=50.0)
+    # Follow the sender's clock in jitter-buffer mode (see VBANConfig.rate_match). Never used
+    # while playout is PTP-locked: there the sample clocks are already shared.
+    rate_match: bool = True
 
     @field_validator("multicast_group", "source_ip", "interface_ip")
     @classmethod

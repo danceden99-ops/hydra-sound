@@ -11,6 +11,12 @@ reported to the orchestrator over loopback HTTP, which enforces the stream lock.
 
 Protocol specifics (packet parsing, loss detection, stream selection) live in the
 subclasses; see ``app/renderers/vban.py`` and ``app/renderers/aes67.py``.
+
+Sender and DAC clocks differ by tens of ppm, so the jitter buffer slowly fills or drains.
+``ratematch.RateMatcher`` handles that: audio is passed bit-exact while the buffer level is
+steady, and only while the level has drifted is it played up to 1000 ppm faster/slower. The
+overflow-drop and silence-fill below stay as the last resort (bursts, lost packets, stalls).
+Not used for PTP-locked AES67 playout (the clocks are already shared) or with ``rate_match`` off.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from app.audio.alsa import format_named_alsa_device, plug_wrap_device
 from app.audio.camilladsp import reap_orphan_camilladsp
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter
+from app.renderers.ratematch import RateMatcher
 from app.system.diagnostics import XRUNS, is_xrun_line
 
 logger = logging.getLogger(__name__)
@@ -63,9 +70,16 @@ class PlayerSession:
         fmt: tuple[int, int, str],
         latency_ms: int,
         tag: str,
+        rate_match: bool = False,
     ) -> None:
         self.fmt = fmt
         rate, channels, alsa_fmt = fmt
+        # Clock-drift compensation (see ratematch.py): off for formats it cannot handle.
+        self._matcher = (
+            RateMatcher(rate, channels, alsa_fmt, latency_ms, tag=tag)
+            if rate_match and RateMatcher.supports(alsa_fmt)
+            else None
+        )
         self.rate = rate
         self.frame_bytes = channels * _SAMPLE_BYTES[alsa_fmt]
         self.target_frames = max(1, rate * latency_ms // 1000)
@@ -142,12 +156,14 @@ class PlayerSession:
             )
         while not self._closed:
             chunk = None
+            level = 0
             with self._cond:
                 if not self._chunks:
                     # Wait only briefly: while starved we must top the pipe up with
                     # silence at real-time rate or aplay underruns (XRUN at stream end).
                     self._cond.wait(timeout=0.002)
                 if self._chunks:
+                    level = self._buffered
                     parts = [self._chunks.pop(0)]
                     size = len(parts[0])
                     while self._chunks and size < self.write_bytes:
@@ -162,8 +178,15 @@ class PlayerSession:
                 if not self._starving:
                     self._starving = True
                     self.starved += 1
+                if self._matcher is not None:
+                    chunk = self._matcher.flush() + chunk
+                    self._matcher.reset_reference()  # the level baseline changed
             else:
                 self._starving = False
+                if self._matcher is not None:
+                    chunk = self._matcher.process(chunk, level)
+                    if not chunk:
+                        continue
             try:
                 self._proc.stdin.write(chunk)
             except (BrokenPipeError, OSError, ValueError):
@@ -238,6 +261,10 @@ class NetworkAudioRenderer(RendererAdapter):
         self, data: bytes, sender: str, now: float, cfg: HydraConfig, alsa_device: str
     ) -> None:
         raise NotImplementedError
+
+    def _rate_match_enabled(self, cfg: HydraConfig) -> bool:
+        """Compensate sender/DAC clock drift in the jitter buffer (see ratematch.py)."""
+        return bool(getattr(self._rcfg(cfg), "rate_match", False))
 
     def _feed(self, pkt) -> None:
         raise NotImplementedError
@@ -469,6 +496,7 @@ class NetworkAudioRenderer(RendererAdapter):
                 fmt,
                 self._rcfg(cfg).latency_ms,
                 self.SOURCE,
+                rate_match=self._rate_match_enabled(cfg),
             )
         except FileNotFoundError:
             self.connection_status = "not_installed"
