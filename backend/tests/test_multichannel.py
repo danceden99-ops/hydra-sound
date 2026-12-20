@@ -1,0 +1,373 @@
+"""Multichannel (2 in / 4 out): config, generated CamillaDSP YAML, ALSA output, runtime, API.
+
+If CAMILLADSP_BIN points at a camilladsp binary, the generated configs are also checked with
+``camilladsp --check`` (done when this feature was written, against 4.1.3).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import struct
+import subprocess
+import wave
+from typing import ClassVar
+
+import pytest
+import yaml
+from app.audio import camilladsp as cdsp
+from app.audio import multichannel as m
+from app.audio.multichannel_runtime import BusSenders, ensure_loopback_clock
+from app.config import HydraConfig
+from fastapi.testclient import TestClient
+
+DEV = "hw:CARD=DigifaceUSB,DEV=0"
+PRESETS = [
+    {
+        "id": "fir",
+        "name": "FIR main",
+        "source_type": "rephase_fir",
+        "left_impulse_path": "/x/l.wav",
+        "right_impulse_path": "/x/r.wav",
+        "impulse_taps": 65536,
+        "impulse_sample_rate": 96000,
+    },
+    {"id": "fir48", "name": "FIR 48k", "source_type": "rephase_fir", "left_impulse_path": "/x/a.wav", "right_impulse_path": "/x/b.wav", "impulse_taps": 4800, "impulse_sample_rate": 48000},
+    {"id": "peq", "name": "Sub PEQ", "bands": [{"type": "Peaking", "freq": 40, "gain": -6, "q": 4}, {"type": "Lowpass", "freq": 80, "q": 0.707}]},
+]
+
+
+def _cfg(**over) -> HydraConfig:
+    data = {
+        "eq_presets": PRESETS,
+        "outputs": [
+            {"id": "bus1", "name": "Main", "volume": {"mode": "software"}, "eq_enabled": True, "eq_preset_id": "fir"},
+            {"id": "bus2", "name": "Subs", "channel_offset": 2, "trim_db": -3, "polarity_inverted": True, "eq_enabled": True, "eq_preset_id": "peq", "delay_ms": 1.5},
+            {"id": "bus3", "name": "Zone 2", "channel_offset": 4},
+            {"id": "bus4", "name": "Rear node", "transport": "aes67", "aes67_multicast_group": "239.69.30.4"},
+        ],
+        "multichannel": {
+            "enabled": True,
+            "device_id": DEV,
+            "device_channels": 8,
+            "clock_source": "input_a",
+            "input_a_rate": 96000,
+            "matrix": {"input_a": ["bus1", "bus2", "bus4"], "input_b": ["bus3", "bus2"]},
+        },
+    }
+    for k, v in over.items():
+        data[k] = v
+    return HydraConfig.model_validate(data)
+
+
+def _channels_of(c: dict, name: str) -> list[int]:
+    return next(s["channels"] for s in c["pipeline"] if s.get("names") == [name])
+
+
+# ------------------------------------------------------------------ config
+
+
+def test_off_by_default_and_old_configs_unchanged() -> None:
+    cfg = HydraConfig()
+    assert cfg.multichannel.enabled is False
+    assert [b.id for b in cfg.outputs] == ["bus1"]
+    assert cfg.outputs[0].transport == "local" and cfg.outputs[0].channel_offset == 0
+    assert not m.enabled(cfg) and m.problems(cfg) == []
+
+
+def test_bus_field_rules() -> None:
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"outputs": [{"id": "bus1", "channel_offset": 3}]})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"outputs": [{"id": "bus1", "aes67_multicast_group": "192.168.1.5"}]})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"outputs": [{"id": "bus1", "trim_db": 3}]})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"multichannel": {"input_a_rate": 12345}})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"multichannel": {"matrix": {"input_c": []}}})
+
+
+def test_problems_found() -> None:
+    assert m.problems(_cfg()) == []
+    clash = _cfg(outputs=[{"id": "bus1"}, {"id": "bus2", "channel_offset": 0}])
+    assert any("both use channel" in p for p in m.problems(clash))
+    beyond = _cfg(outputs=[{"id": "bus1", "channel_offset": 8}])
+    assert any("beyond the device" in p for p in m.problems(beyond))
+    follow = _cfg(multichannel={**_cfg().multichannel.model_dump(), "clock_source": "follow_active"})
+    assert any("fixed rate" in p for p in m.problems(follow))
+    two_fir = _cfg(outputs=[{"id": "bus1", "eq_enabled": True, "eq_preset_id": "fir"}, {"id": "bus2", "channel_offset": 2, "eq_enabled": True, "eq_preset_id": "fir"}])
+    assert any("Only one bus can run FIR" in p for p in m.problems(two_fir))
+    wrong_rate = _cfg(multichannel={**_cfg().multichannel.model_dump(), "input_a_rate": 48000})
+    assert any("made for 96000 Hz" in p for p in m.problems(wrong_rate))
+    no_dev = _cfg(multichannel={**_cfg().multichannel.model_dump(), "device_id": ""})
+    assert any("multichannel output device" in p for p in m.problems(no_dev))
+    nothing = _cfg(multichannel={**_cfg().multichannel.model_dump(), "matrix": {"input_a": [], "input_b": []}})
+    assert any("Route at least one input" in p for p in m.problems(nothing))
+    ghost = _cfg(multichannel={**_cfg().multichannel.model_dump(), "matrix": {"input_a": ["bus1", "bus9"], "input_b": []}})
+    assert any("does not exist" in p for p in m.problems(ghost))
+
+
+# ------------------------------------------------------------------ generator
+
+
+def test_layout_and_mixer_follow_the_routing_grid() -> None:
+    cfg = _cfg()
+    slots, total = m.layout(cfg)
+    assert total == 10
+    assert [s.channels for s in slots] == [(0, 1), (2, 3), (4, 5), (8, 9)]
+    assert slots[3].loopback_subdevice == 2
+    a = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+    assert a["pipeline"][0] == {"type": "Mixer", "name": m.MIXER}
+    dests = sorted(x["dest"] for x in a["mixers"][m.MIXER]["mapping"])
+    assert dests == [0, 1, 2, 3, 8, 9]  # bus3 (ch 5-6) is not routed from A: silent
+    assert a["mixers"][m.MIXER]["channels"] == {"in": 2, "out": 10}
+    assert a["devices"]["playback"] == {"type": "Alsa", "channels": 10, "device": m.OUTPUT_PCM, "format": "S32_LE"}
+    b = m.build_multichannel_camilladsp_config(cfg, "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True)
+    assert sorted(x["dest"] for x in b["mixers"][m.MIXER]["mapping"]) == [2, 3, 4, 5]
+
+
+def test_per_bus_processing_lands_on_its_channels() -> None:
+    c = m.build_multichannel_camilladsp_config(_cfg(), "input_a", use_alsa_cdsp=True)
+    assert _channels_of(c, "bus1_eq_fir_l") == [0] and _channels_of(c, "bus1_eq_fir_r") == [1]
+    assert _channels_of(c, "bus2_eq_band_0") == [2, 3]
+    assert c["filters"]["bus2_trim"]["parameters"] == {"gain": -3.0, "inverted": True, "mute": False}
+    assert _channels_of(c, "master_volume") == list(range(10))
+    # one master volume, not one per bus
+    assert [n for n in c["filters"] if "master_volume" in n] == ["master_volume"]
+
+
+def test_fir_group_delay_is_added_to_sibling_buses() -> None:
+    c = m.build_multichannel_camilladsp_config(_cfg(), "input_a", use_alsa_cdsp=True)
+    fir_ms = 65536 / (2 * 96000) * 1000  # 341.33 ms
+    assert c["filters"]["bus2_delay"]["parameters"]["delay"] == pytest.approx(1.5 + fir_ms, abs=1e-3)
+    assert c["filters"]["bus4_delay"]["parameters"]["delay"] == pytest.approx(fir_ms, abs=1e-3)
+    assert "bus1_delay" not in c["filters"]
+    # Input B does not feed the FIR bus: no alignment delay there
+    b = m.build_multichannel_camilladsp_config(_cfg(), "input_b", capture_rate=96000, capture_device="hw:3,0", bridge=True)
+    assert b["filters"]["bus2_delay"]["parameters"]["delay"] == pytest.approx(1.5)
+
+
+def test_rates_follow_the_clock_source() -> None:
+    fixed = m.build_multichannel_camilladsp_config(_cfg(), "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True)
+    assert fixed["devices"]["samplerate"] == 96000 and fixed["devices"]["capture_samplerate"] == 48000
+    assert fixed["devices"]["resampler"]["type"] == "AsyncSinc" and fixed["devices"]["enable_rate_adjust"] is True
+    base = _cfg().multichannel.model_dump()
+    follow = _cfg(
+        outputs=[{"id": "bus1"}, {"id": "bus2", "channel_offset": 2}],
+        multichannel={**base, "clock_source": "follow_active", "matrix": {"input_a": ["bus1", "bus2"], "input_b": ["bus2"]}},
+    )
+    t = m.build_multichannel_camilladsp_config(follow, "input_a", use_alsa_cdsp=True)
+    assert t["devices"]["samplerate"] == "$samplerate$" and "resampler" not in t["devices"]
+    assert t["devices"]["playback"]["device"] == DEV  # no AES67 bus: the device itself
+    clock_b = _cfg(multichannel={**base, "clock_source": "input_b"}, renderers={"usb_input": {"sample_rate": 44100}})
+    assert m.fixed_rate(clock_b) == 44100
+
+
+def test_safety_mute_and_dither_cover_every_output() -> None:
+    cfg = _cfg(
+        outputs=[{"id": "bus1", "volume": {"mode": "disabled"}}, {"id": "bus2", "channel_offset": 2}],
+        multichannel={**_cfg().multichannel.model_dump(), "output_format": "S24_3_LE", "matrix": {"input_a": ["bus1", "bus2"], "input_b": []}},
+    )
+    c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+    assert c["pipeline"][1] == {"type": "Filter", "channels": list(range(8)), "names": ["safety_mute"]}
+    assert c["filters"]["dsp_dither"]["parameters"]["bits"] == 24
+    assert "master_volume" not in c["filters"]
+
+
+def test_alsa_output_and_aes67_targets() -> None:
+    cfg = _cfg()
+    pcm = m.render_output_pcm(cfg)
+    assert "type multi" in pcm and f'slaves.dev.pcm "{DEV}"' in pcm and 'slaves.bus4.pcm "hw:Loopback,0,2"' in pcm
+    assert "bindings.8.slave bus4" in pcm and "bindings.9.channel 1" in pcm
+    assert m.loopback_timer_conf(cfg).strip().endswith("options snd-aloop timer_source=DigifaceUSB")
+    assert m.device_card("hw:2,0") == "2" and m.device_card("plughw:CARD=AUDIO,DEV=0") == "AUDIO"
+    (t,) = m.aes67_targets(cfg)
+    assert t == {
+        "bus_id": "bus4",
+        "capture_device": "hw:Loopback,1,2",
+        "multicast_group": "239.69.30.4",
+        "port": 5004,
+        "stream_name": "Hydra Sound Rear node",
+        "sample_rate": 96000,
+        "encoding": "L24",
+        "ptime_ms": 1.0,
+    }
+    local_only = _cfg(outputs=[{"id": "bus1"}])
+    assert m.render_output_pcm(local_only) == "" and m.aes67_targets(local_only) == []
+
+
+@pytest.mark.skipif(not os.environ.get("CAMILLADSP_BIN") or not shutil.which(os.environ.get("CAMILLADSP_BIN", "")), reason="set CAMILLADSP_BIN to check with camilladsp")
+def test_generated_configs_pass_camilladsp_check(tmp_path) -> None:
+    for f in ("l", "r", "a", "b"):
+        with wave.open(str(tmp_path / f"{f}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(96000)
+            w.writeframes(struct.pack("<4h", 32767, 0, 0, 0))
+    presets = json.loads(json.dumps(PRESETS).replace("/x/", f"{tmp_path}/"))
+    cfg = _cfg(eq_presets=presets)
+    cases = [
+        m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True),
+        m.build_multichannel_camilladsp_config(cfg, "input_a", capture_rate=44100),
+        m.build_multichannel_camilladsp_config(cfg, "input_b", capture_rate=48000, capture_device="hw:3,0", bridge=True),
+    ]
+    for i, c in enumerate(cases):
+        text = yaml.safe_dump(c, sort_keys=False)
+        for tok, val in (("$samplerate$", "44100"), ("$channels$", "2"), ("$format$", "S32_LE"), ("$chunksize$", "1024")):
+            text = text.replace(f"'{tok}'", val).replace(tok, val)
+        p = tmp_path / f"c{i}.yml"
+        p.write_text(text)
+        r = subprocess.run([os.environ["CAMILLADSP_BIN"], "--check", str(p)], capture_output=True, text=True, check=False)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+# ------------------------------------------------------------------ CamillaDSPManager hooks
+
+
+def test_manager_uses_multichannel_only_when_enabled(tmp_path, monkeypatch) -> None:
+    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    off = HydraConfig()
+    on = _cfg()
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: off)
+    assert "mixers" not in yaml.safe_load(mgr.render_cdsp_template(off.audio, off.volume))
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: on)
+    tpl = mgr.render_cdsp_template(on.audio, on.volume)
+    assert "$samplerate$" not in tpl or "capture_samplerate: $samplerate$" in tpl
+    assert m.MIXER in yaml.safe_load(tpl.replace("$", ""))["mixers"]
+    launched = {}
+    monkeypatch.setattr(mgr, "_launch_camilla_process", lambda data, *a, **k: launched.setdefault("data", data) or True)
+    monkeypatch.setattr(cdsp, "write_output_pcm_conf", lambda *a, **k: None)
+    mgr.start_bridge(on.audio, on.volume, capture_device="hw:3,0", capture_rate=48000)
+    assert launched["data"]["devices"]["capture"]["device"] == "hw:3,0"
+    assert sorted(x["dest"] for x in launched["data"]["mixers"][m.MIXER]["mapping"]) == [2, 3, 4, 5]
+
+
+def test_live_eq_swap_is_refused_in_multichannel(monkeypatch) -> None:
+    import asyncio
+
+    on = _cfg()
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: on)
+    with pytest.raises(cdsp.HotSwapError):
+        asyncio.run(cdsp.CamillaDSPManager().swap_dsp_config_live(on.audio, on.volume, on.eq))
+
+
+def test_pipeline_always_needs_dsp_in_multichannel(monkeypatch) -> None:
+    from app.audio.pipeline import AudioPipelineManager
+
+    off = HydraConfig()
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: off)
+    assert AudioPipelineManager.requires_dsp(off.audio, off.volume) is False
+    on = _cfg(outputs=[{"id": "bus1", "volume": {"mode": "hardware"}}])
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: on)
+    assert AudioPipelineManager.requires_dsp(on.audio, on.volume) is True
+
+
+# ------------------------------------------------------------------ runtime
+
+
+class FakeSender:
+    made: ClassVar[list] = []
+
+    def __init__(self) -> None:
+        self.started = None
+        self.stopped = False
+        FakeSender.made.append(self)
+
+    def start(self, stream, ptp, capture, origin, gm, stream_name=""):
+        self.started = (stream.aes67_multicast_group, stream.aes67_port, stream.aes67_sample_rate, capture, stream_name)
+        return True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def get_status(self) -> dict:
+        return {"running": not self.stopped}
+
+
+def test_bus_senders_follow_the_settings() -> None:
+    FakeSender.made = []
+    senders = BusSenders(factory=FakeSender)
+    senders.sync(_cfg())
+    assert FakeSender.made[0].started == ("239.69.30.4", 5004, 96000, "hw:Loopback,1,2", "Hydra Sound Rear node")
+    senders.sync(_cfg())  # unchanged: not restarted
+    assert len(FakeSender.made) == 1
+    moved = _cfg(outputs=[{"id": "bus1"}, {"id": "bus4", "transport": "aes67", "aes67_multicast_group": "239.69.30.9"}])
+    senders.sync(moved)
+    assert FakeSender.made[0].stopped and FakeSender.made[1].started[0] == "239.69.30.9"
+    senders.sync(HydraConfig())  # multichannel off: everything stops
+    assert FakeSender.made[1].stopped and senders.status() == {}
+
+
+def test_loopback_clock_conf(tmp_path) -> None:
+    conf = tmp_path / "hydra-aloop.conf"
+    param = tmp_path / "timer_source"
+    param.write_text("\n")
+    st = ensure_loopback_clock(_cfg(), conf_path=conf, param_path=param)
+    assert st == {"needed": True, "configured": True, "active": "", "reboot_needed": True}
+    assert "timer_source=DigifaceUSB" in conf.read_text()
+    param.write_text("DigifaceUSB\n")
+    assert ensure_loopback_clock(_cfg(), conf_path=conf, param_path=param)["reboot_needed"] is False
+    assert ensure_loopback_clock(_cfg(outputs=[{"id": "bus1"}]), conf_path=conf, param_path=param)["needed"] is False
+
+
+# ------------------------------------------------------------------ API
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr("app.audio.multichannel_runtime.AES67Transmitter", FakeSender)
+    from app.main import app
+
+    with TestClient(app) as c:
+        yield c
+    cdsp.set_config_provider(None)
+
+
+def _body(**mc) -> dict:
+    return {
+        "multichannel": {"enabled": True, "device_id": DEV, "clock_source": "input_a", "input_a_rate": 48000, "matrix": {"input_a": ["bus1", "bus2"], "input_b": ["bus2"]}, **mc},
+        "buses": [{"id": "bus1", "name": "Main"}, {"id": "bus2", "name": "Subs", "channel_offset": 2, "trim_db": -6}],
+    }
+
+
+def test_api_off_by_default(client) -> None:
+    g = client.get("/api/v2/multichannel").json()
+    assert g["settings"]["enabled"] is False and [b["id"] for b in g["buses"]] == ["bus1"]
+    assert "device" not in g["buses"][0]
+
+
+def test_api_check_and_apply(client) -> None:
+    bad = _body()
+    bad["buses"][1]["channel_offset"] = 0
+    r = client.post("/api/v2/multichannel/check", json=bad).json()
+    assert r["ok"] is False and any("both use channel" in p for p in r["problems"])
+    assert client.put("/api/v2/multichannel", json=bad).status_code == 422
+    r = client.post("/api/v2/multichannel/check", json=_body()).json()
+    assert r["ok"] is True and r["summary"]["total_channels"] == 8
+    res = client.post("/api/v2/apply", json={"sections": [{"section": "multichannel", "payload": _body()}]}).json()
+    assert res["ok"] is True
+    cfg = client.get("/api/v2/config").json()
+    assert cfg["multichannel"]["enabled"] is True and cfg["outputs"][1]["trim_db"] == -6
+    assert client.get("/api/status").json()["dsp_active"] is True
+    yml = client.get("/api/v2/multichannel/camilladsp.yml?input=input_b").text
+    assert "hydra_matrix" in yml and "bus2_trim" in yml
+
+
+def test_api_keeps_bus1_device_volume_and_eq(client) -> None:
+    client.put("/api/config/volume", json={**client.get("/api/config").json()["volume"], "mode": "software"})
+    body = _body()
+    body["buses"][0].update({"eq_enabled": True, "eq_preset_id": "nope"})  # ignored for bus1
+    client.put("/api/v2/multichannel", json=body)
+    bus1 = client.get("/api/v2/config").json()["outputs"][0]
+    assert bus1["volume"]["mode"] == "software" and bus1["eq_enabled"] is False
+
+
+def test_api_turning_off_returns_to_one_output(client) -> None:
+    client.put("/api/v2/multichannel", json=_body())
+    off = _body(enabled=False)
+    assert client.put("/api/v2/multichannel", json=off).json()["ok"] is True
+    assert client.get("/api/status").json()["dsp_active"] is False
+    assert len(client.get("/api/v2/config").json()["outputs"]) == 2  # kept for next time

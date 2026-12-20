@@ -21,6 +21,51 @@ from app.system.os_tuning import CAMILLA_LOG_PATH, ensure_runtime_dirs
 
 logger = logging.getLogger(__name__)
 
+# Multichannel (2 in / 4 out) switch. main.py points this at the config store; while it is
+# unset or multichannel is off, every method below behaves exactly as the stereo path.
+_config_provider = None
+
+
+def set_config_provider(fn) -> None:
+    global _config_provider
+    _config_provider = fn
+
+
+def multichannel_config():
+    """The current HydraConfig when multichannel is on, else None."""
+    if _config_provider is None:
+        return None
+    try:
+        cfg = _config_provider()
+    except Exception:
+        return None
+    return cfg if cfg is not None and getattr(getattr(cfg, "multichannel", None), "enabled", False) else None
+
+
+def _mc_build(cfg, input_id: str, **kwargs) -> dict:
+    from app.audio.multichannel import build_multichannel_camilladsp_config, problems
+
+    found = problems(cfg)
+    if found:
+        logger.warning("Multichannel settings have problems (playing anyway): %s", " | ".join(found))
+    return build_multichannel_camilladsp_config(cfg, input_id, **kwargs)
+
+
+def write_output_pcm_conf(asound_conf_path: Path, cdsp_section: str = "") -> None:
+    """Write /etc/asound.conf: the alsa_cdsp PCM (if given) plus the multichannel output PCM."""
+    from app.audio.multichannel import render_output_pcm
+
+    cfg = multichannel_config()
+    body = cdsp_section + (("\n" + render_output_pcm(cfg)) if cfg is not None and render_output_pcm(cfg) else "")
+    if not body:
+        return
+    try:
+        parent_writable = asound_conf_path.parent.exists() and os.access(asound_conf_path.parent, os.W_OK)
+        if parent_writable and (not asound_conf_path.exists() or asound_conf_path.read_text(encoding="utf-8") != body):
+            asound_conf_path.write_text(body, encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Failed to update %s: %s", asound_conf_path, exc)
+
 
 def _atomic_write_text(path: Path, content: str) -> None:
     """Atomically write text via a sibling temp file and os.replace."""
@@ -529,9 +574,13 @@ class CamillaDSPManager:
         eq_cfg: RoomEQConfig | None = None,
     ) -> str:
         """Render CamillaDSP YAML template with unquoted alsa_cdsp substitution tokens."""
-        data = build_camilladsp_config(
-            audio_cfg, volume_cfg, use_alsa_cdsp=True, eq_cfg=eq_cfg
-        )
+        mc = multichannel_config()
+        if mc is not None:
+            data = _mc_build(mc, "input_a", use_alsa_cdsp=True)
+        else:
+            data = build_camilladsp_config(
+                audio_cfg, volume_cfg, use_alsa_cdsp=True, eq_cfg=eq_cfg
+            )
         dumped = yaml.safe_dump(data, sort_keys=False)
         for tok in ("$samplerate$", "$channels$", "$format$", "$chunksize$"):
             dumped = dumped.replace(f"'{tok}'", tok).replace(f'"{tok}"', tok)
@@ -581,17 +630,7 @@ class CamillaDSPManager:
             f'-s "{self.statefile_path}" -o "{CAMILLA_LOG_PATH}" ]\n'
             "}\n"
         )
-        try:
-            parent_writable = asound_conf_path.parent.exists() and os.access(
-                asound_conf_path.parent, os.W_OK
-            )
-            if parent_writable and (
-                not asound_conf_path.exists()
-                or asound_conf_path.read_text(encoding="utf-8") != asound_body
-            ):
-                asound_conf_path.write_text(asound_body, encoding="utf-8")
-        except Exception as exc:
-            logger.warning("Failed to update %s for alsa_cdsp: %s", asound_conf_path, exc)
+        write_output_pcm_conf(asound_conf_path, asound_body)
 
     async def swap_dsp_config_live(
         self,
@@ -617,6 +656,8 @@ class CamillaDSPManager:
         """
         if volume_cfg.mode != "software":
             raise HotSwapError("master volume is not in CamillaDSP, so there is no safe fade")
+        if multichannel_config() is not None:
+            raise HotSwapError("multichannel: the routing config is rebuilt with a restart")
         self.configure_alsa_cdsp(audio_cfg, volume_cfg, eq_cfg=eq_cfg)
         new = build_camilladsp_config(audio_cfg, volume_cfg, use_alsa_cdsp=True, eq_cfg=eq_cfg)
         uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
@@ -682,7 +723,15 @@ class CamillaDSPManager:
         volume_cfg: VolumeConfig,
         capture_rate: int = 44100,
         eq_cfg: RoomEQConfig | None = None,
+        input_id: str = "input_a",
     ) -> None:
+        """Start CamillaDSP capturing the loopback (DSP fallback, or Input B relayed into it)."""
+        mc = multichannel_config()
+        if mc is not None:
+            write_output_pcm_conf(Path("/etc/asound.conf"))
+            data = _mc_build(mc, input_id, capture_rate=capture_rate, capture_device="hw:Loopback,1,0")
+            self._launch_camilla_process(data, audio_cfg, volume_cfg, log_label=f"multichannel {input_id}")
+            return
         data = build_camilladsp_config(
             audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg
         )
@@ -698,6 +747,20 @@ class CamillaDSPManager:
         eq_cfg: RoomEQConfig | None = None,
     ) -> bool:
         """Start CamillaDSP in direct ALSA capture-to-playback bridge mode."""
+        mc = multichannel_config()
+        if mc is not None:
+            write_output_pcm_conf(Path("/etc/asound.conf"))
+            data = _mc_build(
+                mc,
+                "input_b",
+                capture_rate=capture_rate,
+                capture_device=capture_device,
+                capture_format=capture_format,
+                bridge=True,
+            )
+            return self._launch_camilla_process(
+                data, audio_cfg, volume_cfg, log_label=f"multichannel bridge {capture_device}"
+            )
         data = build_camilladsp_bridge_config(
             audio_cfg,
             volume_cfg,

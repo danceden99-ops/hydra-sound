@@ -1,6 +1,7 @@
 // Listen -> Signal flow (home): Source -> Stream lock -> DSP -> Output, live from /ws/status,
 // with a side panel holding the selected block's Basic/Advanced settings.
 
+import { flowOutputLine } from "../configure/multichannel.js";
 import { clear, h } from "../../core/dom.js";
 import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
@@ -64,10 +65,11 @@ function nodes() {
     }
     if (!out.some((n) => n.cls === "dsp")) out.push({ id: "bypass", title: "DSP", line: "Pass-through", detail: "no active blocks", cls: "dsp" });
   }
+  const mc = state.config?.multichannel?.enabled ? flowOutputLine(state.config) : null;
   out.push({
     id: "output",
-    title: "Output",
-    line: cfg?.device.device_name || "No device",
+    title: mc ? "Outputs" : "Output",
+    line: mc ? mc.line : cfg?.device.device_name || "No device",
     detail: formatLine(stream, "outgoing"),
     cls: stream.state === "playing" ? "on" : "",
   });

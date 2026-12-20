@@ -55,10 +55,30 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def sync_multichannel_runtime(state, cfg) -> dict:
+    """Start / stop the AES67 senders of remote buses and check the loopback clock."""
+    from app.audio.multichannel_runtime import ensure_loopback_clock
+
+    origin_ip = "127.0.0.1"
+    try:
+        net_st = await asyncio.to_thread(state.network_manager.get_status, cfg.network)
+        origin_ip = str(net_st.get("ip_address") or origin_ip)
+    except Exception:
+        pass
+    gm_id = str(state.ptp_manager.get_status_dict().get("status", {}).get("gm_id") or cfg.dba.ptp_gm_id or "")
+    await asyncio.to_thread(state.bus_senders.sync, cfg, origin_ip, gm_id)
+    state.loopback_clock = await asyncio.to_thread(ensure_loopback_clock, cfg)
+    return state.loopback_clock
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
     cfg = config_store.get()
+    # Multichannel (2 in / 4 out): CamillaDSP and the pipeline read it from here; off by default.
+    from app.audio.camilladsp import set_config_provider
+
+    set_config_provider(config_store.get)
 
     log_handler = Rolling500FileHandler(
         max_entries=2000, enabled=cfg.system.logging_enabled
@@ -215,6 +235,14 @@ async def lifespan(app: FastAPI):
     orchestrator.start_enabled_renderers(cfg)
     await volume_controller.apply_power_on(cfg.audio, cfg.volume)
     config_store.save(cfg)
+
+    from app.audio.multichannel_runtime import BusSenders, ensure_loopback_clock
+
+    bus_senders = BusSenders()
+    app.state.bus_senders = bus_senders
+    if cfg.multichannel.enabled:
+        await sync_multichannel_runtime(app.state, cfg)
+    app.state.loopback_clock = await asyncio.to_thread(ensure_loopback_clock, cfg)
 
     async def _handle_ir_action(action: str) -> None:
         cur_cfg = config_store.get()
@@ -429,6 +457,7 @@ async def lifespan(app: FastAPI):
     hotplug_monitor.stop()
     ir_manager.stop_listener()
     aes67_tx.stop()
+    bus_senders.stop()
     slave_health.stop()
     dba_discovery.stop_background_scan()
     dba_discovery.stop_advertising()

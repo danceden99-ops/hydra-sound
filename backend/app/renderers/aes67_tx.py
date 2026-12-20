@@ -172,6 +172,7 @@ class AES67Transmitter:
         capture_device: str = "hw:Loopback,1,1",
         origin_ip: str = "127.0.0.1",
         ptp_gm_id: str = "",
+        stream_name: str = "Hydra Sound DBA Master",
     ) -> bool:
         """Start capturing post-FIR audio and streaming AES67 multicast."""
         self.stop()
@@ -191,7 +192,7 @@ class AES67Transmitter:
         read_bytes = frames_per_pkt * channels * in_sample_bytes
 
         sdp = build_aes67_sdp(
-            stream_name="Hydra Sound DBA Master",
+            stream_name=stream_name,
             origin_ip=origin_ip,
             multicast_group=dba_cfg.aes67_multicast_group,
             port=dba_cfg.aes67_port,

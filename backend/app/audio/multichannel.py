@@ -1,0 +1,410 @@
+"""Multichannel routing: 2 stereo inputs, up to 4 stereo output buses (one input at a time).
+
+Off by default (``HydraConfig.multichannel.enabled``); everything here is only used when it
+is on. One CamillaDSP config does all of it:
+
+    capture (2 ch: the playing input)
+      -> Mixer "hydra_matrix" (copies the input to every bus the routing grid selects)
+      -> USB safety mute (all outputs)
+      -> per bus: DSP headroom, Room EQ / FIR, trim / mute / polarity, delay,
+                  FIR alignment (sibling buses wait for the FIR bus's group delay)
+      -> master volume (Aux1 fader, all outputs) -> dither
+      -> playback: the multichannel device, or "hydra_out" when AES67 buses exist
+
+Each bus's EQ / FIR / headroom stages come from the existing stereo builder
+(``build_camilladsp_config``) and are renamed and moved onto the bus's channels, so a bus
+sounds exactly like the single-output path with the same preset.
+
+Output channel layout: local buses use their pair on the device (``channel_offset``); every
+AES67 bus gets two extra channels after the device's channels. With AES67 buses, the
+playback device is the ALSA ``multi`` PCM ``hydra_out``: the device plus one ALSA loopback
+substream per AES67 bus (``hw:Loopback,0,N``), which that bus's AES67 sender records from
+(``hw:Loopback,1,N``).
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from dataclasses import dataclass
+
+from app.audio.camilladsp import RESAMPLER_PROFILES, build_camilladsp_config
+from app.config import (
+    AudioOutputConfig,
+    EQPreset,
+    HydraConfig,
+    OutputBusConfig,
+    RoomEQConfig,
+)
+
+INPUTS = ("input_a", "input_b")
+INPUT_LABELS = {"input_a": "Streaming sources", "input_b": "Line / S/PDIF / USB input"}
+MIXER = "hydra_matrix"
+OUTPUT_PCM = "hydra_out"
+# Loopback substreams 0 and 1 are taken (DSP fallback, DBA monitor tap); AES67 buses use 2+.
+AES67_FIRST_LOOPBACK_SUBDEVICE = 2
+# Global stages the per-bus stereo build also emits; the multichannel config adds them once.
+_GLOBAL_FILTERS = {"master_volume", "dsp_dither", "safety_mute"}
+
+
+def enabled(cfg: HydraConfig | None) -> bool:
+    return bool(cfg is not None and cfg.multichannel.enabled)
+
+
+@dataclass(frozen=True)
+class BusSlot:
+    bus: OutputBusConfig
+    channels: tuple[int, int]
+    loopback_subdevice: int | None = None  # AES67 buses only
+
+
+def bus_preset(cfg: HydraConfig, bus: OutputBusConfig) -> EQPreset | None:
+    if not bus.eq_enabled or not bus.eq_preset_id:
+        return None
+    return next((p for p in cfg.eq_presets if p.id == bus.eq_preset_id), None)
+
+
+def bus_has_fir(cfg: HydraConfig, bus: OutputBusConfig) -> bool:
+    p = bus_preset(cfg, bus)
+    return bool(p and (p.left_impulse_path or p.right_impulse_path))
+
+
+def fir_latency_ms(preset: EQPreset | None) -> float:
+    """Group delay of a linear-phase FIR (taps / 2 / rate). 0 when unknown or no FIR."""
+    if not preset or not (preset.left_impulse_path or preset.right_impulse_path):
+        return 0.0
+    if preset.impulse_taps <= 0 or preset.impulse_sample_rate <= 0:
+        return 0.0
+    return round(preset.impulse_taps / (2.0 * preset.impulse_sample_rate) * 1000.0, 4)
+
+
+def layout(cfg: HydraConfig) -> tuple[list[BusSlot], int]:
+    """Every bus's output channels, and the total channel count CamillaDSP plays."""
+    mc = cfg.multichannel
+    slots: list[BusSlot] = []
+    extra = 0
+    for bus in cfg.outputs:
+        if bus.transport == "aes67":
+            first = mc.device_channels + 2 * extra
+            slots.append(BusSlot(bus, (first, first + 1), AES67_FIRST_LOOPBACK_SUBDEVICE + extra))
+            extra += 1
+        else:
+            slots.append(BusSlot(bus, (bus.channel_offset, bus.channel_offset + 1)))
+    return slots, mc.device_channels + 2 * extra
+
+
+def routed_bus_ids(cfg: HydraConfig, input_id: str) -> list[str]:
+    known = {b.id for b in cfg.outputs}
+    return [b for b in cfg.multichannel.matrix.get(input_id, []) if b in known]
+
+
+def fixed_rate(cfg: HydraConfig) -> int | None:
+    """The output rate when the clock is pinned to one input, else None (follows the input)."""
+    mc = cfg.multichannel
+    if mc.clock_source == "input_a":
+        return int(mc.input_a_rate)
+    if mc.clock_source == "input_b":
+        return int(cfg.renderers.usb_input.sample_rate)
+    return None
+
+
+def problems(cfg: HydraConfig) -> list[str]:
+    """Settings that cannot be generated or played. Empty when the setup is usable.
+
+    Checked before multichannel settings are saved (the API answers 422 with these), and
+    again before a config is generated.
+    """
+    mc = cfg.multichannel
+    out: list[str] = []
+    if not mc.enabled:
+        return out
+    if not mc.device_id.strip() and any(b.transport == "local" for b in cfg.outputs):
+        out.append("Choose the multichannel output device.")
+    slots, _ = layout(cfg)
+    used: dict[int, str] = {}
+    for slot in slots:
+        b = slot.bus
+        if b.transport == "local":
+            if slot.channels[1] >= mc.device_channels:
+                out.append(f"{b.name}: channels {slot.channels[0] + 1}-{slot.channels[1] + 1} are beyond the device's {mc.device_channels} channels.")
+            for ch in slot.channels:
+                if ch in used:
+                    out.append(f"{b.name} and {used[ch]} both use channel {ch + 1}.")
+                used[ch] = b.name
+        else:
+            if not b.aes67_multicast_group:
+                out.append(f"{b.name}: set the AES67 multicast group of the remote node.")
+    groups = [(b.aes67_multicast_group, b.aes67_port) for b in cfg.outputs if b.transport == "aes67" and b.aes67_multicast_group]
+    if len(groups) != len(set(groups)):
+        out.append("Two AES67 buses use the same multicast group and port.")
+    dba_group = (cfg.dba.aes67_multicast_group, cfg.dba.aes67_port)
+    if cfg.dba.enabled and dba_group in groups:
+        out.append("An AES67 bus uses the DBA link's multicast group and port.")
+    if any(b.transport == "aes67" for b in cfg.outputs) and mc.clock_source == "follow_active":
+        out.append("AES67 buses need a fixed rate: set the clock source to Input A or Input B.")
+    fir_buses = [b for b in cfg.outputs if bus_has_fir(cfg, b)]
+    if len(fir_buses) > 1:
+        out.append(f"Only one bus can run FIR convolution ({', '.join(b.name for b in fir_buses)} have FIR presets).")
+    rate = fixed_rate(cfg)
+    for b in fir_buses:
+        p = bus_preset(cfg, b)
+        if rate is not None and p and p.impulse_sample_rate and p.impulse_sample_rate != rate:
+            out.append(f"{b.name}: the FIR preset is made for {p.impulse_sample_rate} Hz but the outputs run at {rate} Hz.")
+    known = {b.id for b in cfg.outputs}
+    for inp, ids in mc.matrix.items():
+        missing = [i for i in ids if i not in known]
+        if missing:
+            out.append(f"{INPUT_LABELS.get(inp, inp)} is routed to a bus that does not exist ({', '.join(missing)}).")
+    if not any(routed_bus_ids(cfg, i) for i in INPUTS):
+        out.append("Route at least one input to a bus.")
+    return out
+
+
+def _remap(stereo: dict, prefix: str, channels: tuple[int, int]) -> tuple[dict, list[dict]]:
+    filters = {f"{prefix}{name}": f for name, f in stereo["filters"].items() if name not in _GLOBAL_FILTERS}
+    steps = []
+    for step in stereo["pipeline"]:
+        names = [n for n in step.get("names", []) if n not in _GLOBAL_FILTERS]
+        if step.get("type") != "Filter" or not names:
+            continue
+        steps.append({"type": "Filter", "channels": [channels[c] for c in step["channels"]], "names": [f"{prefix}{n}" for n in names]})
+    return filters, steps
+
+
+def _target_rate(cfg: HydraConfig, input_id: str, capture_rate: int | None) -> int | None:
+    """None = follow the capture rate (alsa_cdsp fills it in per stream)."""
+    rate = fixed_rate(cfg)
+    if rate is not None:
+        return rate
+    for bus_id in routed_bus_ids(cfg, input_id):
+        bus = next(b for b in cfg.outputs if b.id == bus_id)
+        p = bus_preset(cfg, bus)
+        if bus_has_fir(cfg, bus) and p and p.impulse_sample_rate:
+            return int(p.impulse_sample_rate)
+    master = cfg.bus1.device
+    if master.resample_enabled:
+        return int(master.resample_rate)
+    return capture_rate
+
+
+def build_multichannel_camilladsp_config(
+    cfg: HydraConfig,
+    input_id: str = "input_a",
+    *,
+    capture_rate: int = 48000,
+    use_alsa_cdsp: bool = False,
+    capture_device: str = "hw:Loopback,1,0",
+    capture_format: str = "S32_LE",
+    bridge: bool = False,
+) -> dict:
+    """CamillaDSP config for the playing input.
+
+    use_alsa_cdsp: streaming sources through the alsa_cdsp plugin (Stdin capture, rate and
+    format filled in per stream). bridge: Input B captured straight from its ALSA device
+    (async resampling with rate adjust, as the stereo bridge does). Otherwise ALSA capture
+    from ``capture_device`` (the loopback fallback, or Input B relayed into the loopback).
+    """
+    if input_id not in INPUTS:
+        raise ValueError(f"unknown input {input_id!r}")
+    mc = cfg.multichannel
+    master_dev: AudioOutputConfig = cfg.bus1.device
+    master_vol = cfg.bus1.volume
+    slots, total = layout(cfg)
+    routed = routed_bus_ids(cfg, input_id)
+    target = _target_rate(cfg, input_id, None if use_alsa_cdsp else capture_rate)
+    playback_device = OUTPUT_PCM if any(s.loopback_subdevice is not None for s in slots) else mc.device_id
+
+    # ---------------------------------------------------------------- devices
+    if use_alsa_cdsp:
+        rate_val: int | str = target if target is not None else "$samplerate$"
+        devices: dict = {
+            "samplerate": rate_val,
+            "chunksize": _chunksize(rate_val),
+            "enable_rate_adjust": False,
+            "capture": {"type": "Stdin", "channels": "$channels$", "format": "$format$"},
+        }
+        if target is not None:
+            devices["resampler"] = {"type": "Synchronous"}
+            devices["capture_samplerate"] = "$samplerate$"
+    else:
+        rate_i = int(target if target is not None else capture_rate)
+        devices = {
+            "samplerate": rate_i,
+            "chunksize": _chunksize(rate_i),
+            "enable_rate_adjust": True,
+            "capture": {"type": "Alsa", "channels": 2, "device": capture_device, "format": capture_format},
+        }
+        profile = RESAMPLER_PROFILES.get(master_dev.resample_algorithm, RESAMPLER_PROFILES["SincVeryHigh"])
+        if bridge:
+            devices.update({"queuelimit": 4, "adjust_period": 10, "target_level": devices["chunksize"] * 2})
+            devices["resampler"] = {"type": "AsyncSinc", "profile": profile["profile"]}
+            devices["capture_samplerate"] = int(capture_rate)
+        elif rate_i != capture_rate:
+            devices["resampler"] = {"type": "AsyncSinc", "profile": profile["profile"]}
+            devices["capture_samplerate"] = int(capture_rate)
+    devices["playback"] = {"type": "Alsa", "channels": total, "device": playback_device, "format": mc.output_format}
+
+    # ---------------------------------------------------------------- mixer (routing grid)
+    mapping = []
+    for slot in slots:
+        if slot.bus.id not in routed:
+            continue  # channels left out of the mapping are silent
+        for src, dest in enumerate(slot.channels):
+            mapping.append({"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]})
+    mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2, "out": total}, "mapping": mapping}}
+
+    filters: dict = {}
+    pipeline: list[dict] = [{"type": "Mixer", "name": MIXER}]
+    every = list(range(total))
+
+    # USB speaker protection: the whole output stays muted until 0 dB pass-through is confirmed.
+    if master_vol.mode == "disabled" and not master_vol.usb_disabled_confirmed:
+        filters["safety_mute"] = {"type": "Gain", "parameters": {"gain": -80.0, "mute": True}}
+        pipeline.append({"type": "Filter", "channels": every, "names": ["safety_mute"]})
+
+    # ---------------------------------------------------------------- per bus
+    fir_bus = next((s for s in slots if s.bus.id in routed and bus_has_fir(cfg, s.bus)), None)
+    align_ms = fir_latency_ms(bus_preset(cfg, fir_bus.bus)) if fir_bus else 0.0
+    for slot in slots:
+        bus = slot.bus
+        if bus.id not in routed:
+            continue
+        prefix = f"{bus.id}_"
+        eq = RoomEQConfig.model_construct(enabled=bus.eq_enabled, active_preset_id=bus.eq_preset_id, presets=list(cfg.eq_presets))
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
+        f, steps = _remap(stereo, prefix, slot.channels)
+        filters.update(f)
+        pipeline.extend(steps)
+        ch = list(slot.channels)
+        if bus.trim_db < 0.0 or bus.muted or bus.polarity_inverted:
+            filters[f"{prefix}trim"] = {
+                "type": "Gain",
+                "parameters": {"gain": float(bus.trim_db), "inverted": bool(bus.polarity_inverted), "mute": bool(bus.muted)},
+            }
+            pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}trim"]})
+        delay = float(bus.delay_ms) + (align_ms if fir_bus is not None and bus.id != fir_bus.bus.id else 0.0)
+        if delay > 0.0:
+            filters[f"{prefix}delay"] = {"type": "Delay", "parameters": {"delay": round(delay, 4), "unit": "ms", "subsample": True}}
+            pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}delay"]})
+
+    # ---------------------------------------------------------------- master volume, dither
+    if master_vol.mode == "software":
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate)
+        filters["master_volume"] = stereo["filters"]["master_volume"]
+        pipeline.append({"type": "Filter", "channels": every, "names": ["master_volume"]})
+    bits = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_LE": 24}.get(mc.output_format)
+    if bits is not None:
+        filters["dsp_dither"] = {"type": "Dither", "parameters": {"type": "Flat", "bits": bits, "amplitude": 2.0}}
+        pipeline.append({"type": "Filter", "channels": every, "names": ["dsp_dither"]})
+
+    return {"devices": devices, "mixers": mixers, "filters": filters, "pipeline": pipeline}
+
+
+def _chunksize(rate: int | str) -> int | str:
+    if not isinstance(rate, int):
+        return "$chunksize$"
+    return 1024 if rate <= 48000 else (2048 if rate <= 96000 else 4096)
+
+
+# --------------------------------------------------------------------------- ALSA
+
+_CARD_RE = re.compile(r"^(?:plug)?hw:(?:CARD=)?([^,]+)")
+
+
+def device_card(device_id: str) -> str:
+    """ALSA card name or number of a device string ("hw:CARD=DigifaceUSB,DEV=0" -> "DigifaceUSB")."""
+    m = _CARD_RE.match(device_id.strip())
+    return m.group(1) if m else ""
+
+
+def render_output_pcm(cfg: HydraConfig) -> str:
+    """asound.conf section for ``hydra_out`` (only needed when AES67 buses exist).
+
+    A ``multi`` PCM: the multichannel device plus one loopback substream per AES67 bus. The
+    loopback must be clocked by the same card (snd-aloop ``timer_source``; see
+    ``loopback_timer_conf``), or the two drift apart and the output glitches.
+    """
+    slots, total = layout(cfg)
+    aes = [s for s in slots if s.loopback_subdevice is not None]
+    if not aes:
+        return ""
+    mc = cfg.multichannel
+    lines = [
+        f"pcm.{OUTPUT_PCM} {{",
+        "    type plug",
+        f'    slave.pcm "{OUTPUT_PCM}_multi"',
+        "}",
+        f"pcm.{OUTPUT_PCM}_multi {{",
+        "    type multi",
+        f'    slaves.dev.pcm "{mc.device_id}"',
+        f"    slaves.dev.channels {mc.device_channels}",
+    ]
+    for s in aes:
+        lines += [f'    slaves.{s.bus.id}.pcm "hw:Loopback,0,{s.loopback_subdevice}"', f"    slaves.{s.bus.id}.channels 2"]
+    for ch in range(mc.device_channels):
+        lines += [f"    bindings.{ch}.slave dev", f"    bindings.{ch}.channel {ch}"]
+    for s in aes:
+        for i, ch in enumerate(s.channels):
+            lines += [f"    bindings.{ch}.slave {s.bus.id}", f"    bindings.{ch}.channel {i}"]
+    lines.append("}")
+    assert total == mc.device_channels + 2 * len(aes)
+    return "\n".join(lines) + "\n"
+
+
+def loopback_timer_conf(cfg: HydraConfig) -> str:
+    """modprobe options that clock the ALSA loopback from the multichannel card."""
+    card = device_card(cfg.multichannel.device_id)
+    if not card:
+        return ""
+    return f"# Written by Hydra Sound (multichannel AES67 buses): clock the loopback from the output card.\noptions snd-aloop timer_source={card}\n"
+
+
+def aes67_targets(cfg: HydraConfig) -> list[dict]:
+    """One AES67 sender per AES67 bus: where it records and where it sends."""
+    if not enabled(cfg):
+        return []
+    rate = fixed_rate(cfg)
+    slots, _ = layout(cfg)
+    out = []
+    for s in slots:
+        b = s.bus
+        if s.loopback_subdevice is None or not b.aes67_multicast_group or rate is None:
+            continue
+        ipaddress.IPv4Address(b.aes67_multicast_group)
+        out.append(
+            {
+                "bus_id": b.id,
+                "capture_device": f"hw:Loopback,1,{s.loopback_subdevice}",
+                "multicast_group": b.aes67_multicast_group,
+                "port": b.aes67_port,
+                "stream_name": b.aes67_stream_name or f"Hydra Sound {b.name}",
+                "sample_rate": rate,
+                "encoding": cfg.multichannel.aes67_encoding,
+                "ptime_ms": cfg.multichannel.aes67_ptime_ms,
+            }
+        )
+    return out
+
+
+def summary(cfg: HydraConfig) -> dict:
+    """What the API and UI show: layout, routing and any problems."""
+    slots, total = layout(cfg)
+    return {
+        "enabled": cfg.multichannel.enabled,
+        "total_channels": total,
+        "fixed_rate": fixed_rate(cfg),
+        "buses": [
+            {
+                "id": s.bus.id,
+                "name": s.bus.name,
+                "transport": s.bus.transport,
+                "channels": [c + 1 for c in s.channels],
+                "loopback": f"hw:Loopback,0,{s.loopback_subdevice}" if s.loopback_subdevice is not None else None,
+                "fir": bus_has_fir(cfg, s.bus),
+                "fir_latency_ms": fir_latency_ms(bus_preset(cfg, s.bus)),
+                "inputs": [i for i in INPUTS if s.bus.id in routed_bus_ids(cfg, i)],
+            }
+            for s in slots
+        ],
+        "problems": problems(cfg),
+    }

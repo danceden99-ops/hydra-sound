@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 from app.audio.alsa import is_usb_audio_device
-from app.audio.camilladsp import CamillaDSPManager, has_alsa_cdsp
+from app.audio.camilladsp import CamillaDSPManager, has_alsa_cdsp, multichannel_config
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,8 @@ class AudioPipelineManager:
         volume_cfg: VolumeConfig,
         eq_cfg: RoomEQConfig | None = None,
     ) -> bool:
+        if multichannel_config() is not None:
+            return True  # the routing matrix always runs in CamillaDSP
         return bool(
             audio_cfg.resample_enabled
             or volume_cfg.mode == "software"
