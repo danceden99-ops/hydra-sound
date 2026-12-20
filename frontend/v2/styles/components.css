@@ -160,3 +160,16 @@ table.bands { border-collapse: collapse; margin: 10px 0; font-size: 0.85rem; } t
 table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.bands select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; width: 84px; }
 #block-eq-edit { margin-top: 12px; }
 #eq-name { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+
+/* settings search and generated fields */
+.searchbtn kbd { font: 0.7rem inherit; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 4px; color: var(--muted); }
+@media (max-width: 760px) { .searchbtn kbd { display: none; } }
+.search-overlay { position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.5); display: flex; justify-content: center; align-items: flex-start; padding-top: 12vh; }
+.search-overlay[hidden] { display: none; }
+.search-box { width: min(620px, 94vw); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5); }
+.search-box input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--accent); border-radius: 6px; padding: 10px; font: inherit; font-size: 1.05rem; }
+#search-results { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+#search-results li { padding: 7px 10px; border-radius: 6px; cursor: pointer; } #search-results li.sel { background: rgba(88, 166, 255, 0.18); }
+.field.flash { animation: flash 2.4s ease-out; border-radius: 6px; }
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); background: rgba(88, 166, 255, 0.12); } 100% { box-shadow: 0 0 0 0 transparent; } }
+.field.generated .field-label::after { content: "auto"; margin-left: 6px; font-size: 0.65rem; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }

@@ -12,6 +12,7 @@ from typing import Any, Literal
 from app.api import routes as classic
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
 from app.config import HydraConfig
+from app.settings_index import settings_index
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ValidationError
@@ -60,6 +61,12 @@ async def get_config_v2(request: Request) -> dict:
     data = _masked(cfg.model_dump())
     data["outputs"] = [bus_view(cfg, b, capture_rate=_default_rate(request, cfg, b.id)) for b in cfg.outputs]
     return data
+
+
+@router.get("/settings")
+async def get_settings_index(request: Request) -> dict:
+    """Every simple setting with its page and edit kind (settings search, generated forms)."""
+    return settings_index(request.app.state.config_store.get())
 
 
 @router.get("/outputs")

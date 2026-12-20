@@ -86,6 +86,7 @@ export const BLOCKS = {
       });
       const on = value(P("device.resample_enabled"));
       return block({
+        sections: ["outputs.bus1.device"],
         id: "resample",
         title: "Resampling",
         summary: BLOCKS.resample.summary(),
@@ -146,6 +147,7 @@ export const BLOCKS = {
       const mixerOpts = [...new Set([value(P("volume.hardware_mixer_name")), ...mixers].filter(Boolean))].map((m) => ({ value: m, label: m }));
       const usbDisabled = mode === "disabled" && /usb/i.test(dev?.device_type || "");
       return block({
+        sections: ["outputs.bus1.volume"],
         id: "volume",
         title: "Volume",
         summary: BLOCKS.volume.summary(),

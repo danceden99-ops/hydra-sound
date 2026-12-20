@@ -1,0 +1,270 @@
+"""Settings index for the v2 UI: every simple setting, where it lives, and how to edit it.
+
+Built from the config models' JSON Schema, so a field added to a model shows up in the v2
+settings search and as a generated form field without any frontend change. Each entry:
+
+    {"path": "renderers.slimproto.idle_close_seconds", "section": "renderers.slimproto",
+     "page": "configure/sources", "group": "Slimproto", "label": "Idle close seconds",
+     "kind": "int", "min": 1, "max": 600, "form": true, ...}
+
+``kind`` is one of bool, int, number, string, enum, secret. ``form: false`` marks a setting that
+has its own UI elsewhere (Wi-Fi card, OS tuning, interface switch...) and must not be generated;
+it is still searchable. Internal fields are left out entirely.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from pydantic import BaseModel
+
+from app.config import (
+    AES67Config,
+    AirPlayConfig,
+    AudioOutputConfig,
+    BluetoothConfig,
+    DLNAConfig,
+    GoogleCastConfig,
+    HomeAssistantConfig,
+    HydraConfig,
+    IRConfig,
+    NetworkConfig,
+    PTPConfig,
+    QobuzConfig,
+    RenderersConfig,
+    SlimprotoConfig,
+    SpotifyConfig,
+    SystemConfig,
+    USBInputConfig,
+    VBANConfig,
+    VolumeConfig,
+)
+from app.features import build_manifest
+
+
+@dataclass(frozen=True)
+class Section:
+    path: str  # config path prefix
+    model: type[BaseModel]
+    page: str
+    group: str  # heading shown in search results
+    feature: str  # manifest feature that must be available
+
+
+SECTIONS: tuple[Section, ...] = (
+    Section("renderers", RenderersConfig, "configure/sources", "Sources", "sources"),
+    Section("renderers.spotify", SpotifyConfig, "configure/sources", "Spotify Connect", "spotify"),
+    Section("renderers.qobuz", QobuzConfig, "configure/sources", "Qobuz Connect", "qobuz"),
+    Section("renderers.airplay", AirPlayConfig, "configure/sources", "AirPlay", "airplay"),
+    Section("renderers.dlna", DLNAConfig, "configure/sources", "DLNA / UPnP", "dlna"),
+    Section("renderers.slimproto", SlimprotoConfig, "configure/sources", "Slimproto", "slimproto"),
+    Section("renderers.googlecast", GoogleCastConfig, "configure/sources", "Google Cast", "googlecast"),
+    Section("renderers.bluetooth", BluetoothConfig, "configure/sources", "Bluetooth", "bluetooth"),
+    Section("renderers.vban", VBANConfig, "configure/sources", "VBAN", "vban"),
+    Section("renderers.aes67", AES67Config, "configure/sources", "AES67 receiver", "aes67"),
+    Section("renderers.usb_input", USBInputConfig, "configure/sources", "Line / USB input", "usb_input"),
+    Section("outputs.bus1.device", AudioOutputConfig, "configure/output", "Output device", "output_dsp"),
+    Section("outputs.bus1.volume", VolumeConfig, "configure/output", "Volume", "volume"),
+    Section("ptp", PTPConfig, "configure/network", "PTP clock", "network_sync"),
+    Section("network", NetworkConfig, "configure/network", "LAN", "network_sync"),
+    Section("ir", IRConfig, "configure/remote", "IR remote", "ir"),
+    Section("home_assistant", HomeAssistantConfig, "configure/remote", "Home Assistant", "home_assistant"),
+    Section("system", SystemConfig, "maintain/system", "System", "system"),
+)
+
+# Never listed: identifiers and values the box manages itself.
+INTERNAL = {
+    "renderers.usb_input.alsa_card_id",
+    "renderers.usb_input.usb_serial",
+    "outputs.bus1.device.alsa_card_id",
+    "outputs.bus1.device.usb_serial",
+    "outputs.bus1.device.bit_perfect",
+    "outputs.bus1.volume.current_volume",
+    "outputs.bus1.volume.muted",
+    "outputs.bus1.volume.usb_disabled_confirmed",
+    "system.node_uuid",
+    "system.ui_preference_chosen",
+    "system.install_profile",
+}
+INTERNAL_PATTERNS = (re.compile(r"^renderers\.[a-z_0-9]+\.device_name$"),)  # set from renderers.device_name
+
+# Searchable, but edited by their own UI (not generated as plain fields). Page overrides too.
+NO_FORM: dict[str, str | None] = {
+    "outputs.bus1.device.device_id": None,
+    "outputs.bus1.device.device_name": None,
+    "renderers.usb_input.device_id": None,
+    "renderers.usb_input.device_name": None,
+    "network.wifi_ssid": None,
+    "network.wifi_password": None,
+    "network.wifi_country": None,
+    "network.wifi_enabled": None,
+    "network.wifi_band": None,
+    "network.wifi_power_save": None,
+    "ptp.os_ptp_tuning_enabled": None,
+    "ptp.disable_wifi_bt_overlays": None,
+    "system.node_role": "configure/network",
+    "system.ui_preference": None,
+    "system.disable_wifi_bt": None,
+    "system.zram_enabled": None,
+    "system.headless_gpu_mem": None,
+    "system.logging_enabled": "maintain/logs",
+}
+# Labels (and help) matching the hand-written forms, so search finds what the page shows.
+# Fields not listed get a label generated from their name.
+LABELS: dict[str, tuple[str, str]] = {
+    "renderers.device_name": ("Advertised name", "The name AirPlay, Spotify, DLNA, Cast and Bluetooth show for this box."),
+    "renderers.lock_mode": ("When two sources play (lock policy)", ""),
+    "renderers.pause_timeout_seconds": ("Paused source keeps the output for", ""),
+    "renderers.spotify.auth_mode": ("Spotify sign-in", ""),
+    "renderers.spotify.normalisation": ("Spotify loudness normalisation", ""),
+    "renderers.qobuz.auth_mode": ("Qobuz sign-in", ""),
+    "renderers.airplay.version": ("AirPlay protocol", ""),
+    "renderers.slimproto.server": ("Slimproto server", "Lyrion / Music Assistant server, host or host:port."),
+    "renderers.slimproto.idle_close_seconds": ("Release the DAC after", ""),
+    "renderers.slimproto.debug_log": ("Slimproto verbose log", ""),
+    "renderers.bluetooth.auto_trust": ("Trust Bluetooth devices after pairing", ""),
+    "renderers.vban.sender_ip": ("VBAN: only accept from IP", ""),
+    "renderers.vban.latency_ms": ("VBAN jitter buffer", ""),
+    "renderers.aes67.sdp": ("AES67 stream description (SDP)", ""),
+    "renderers.aes67.latency_ms": ("AES67 jitter buffer", ""),
+    "renderers.aes67.ptp_synced": ("Lock AES67 playout to PTP", ""),
+    "renderers.usb_input.route_to_output": ("Play the input through this box's output", ""),
+    "renderers.usb_input.forward_aes67": ("Send the input to the network as AES67", ""),
+    "outputs.bus1.device.device_id": ("Output device (DAC)", ""),
+    "outputs.bus1.device.resample_enabled": ("Resampling", "Off keeps playback bit-perfect."),
+    "outputs.bus1.device.resample_rate": ("Resample rate", ""),
+    "outputs.bus1.device.resample_bit_depth": ("Resample bit depth", ""),
+    "outputs.bus1.device.resample_algorithm": ("Resampler algorithm", ""),
+    "outputs.bus1.device.dither_24bit_spdif": ("24-bit dither for S/PDIF and Toslink", ""),
+    "outputs.bus1.device.dsp_headroom_db": ("DSP headroom", ""),
+    "outputs.bus1.volume.mode": ("Volume control", "Disabled (0 dB), hardware mixer or software."),
+    "outputs.bus1.volume.curve": ("Volume curve", ""),
+    "outputs.bus1.volume.power_on_volume": ("Power-on volume", ""),
+    "outputs.bus1.volume.max_volume": ("Maximum volume", ""),
+    "outputs.bus1.volume.step_size": ("Volume step size", ""),
+    "outputs.bus1.volume.hardware_mixer_name": ("Hardware mixer name", ""),
+    "ptp.enabled": ("Run PTP", ""),
+    "ptp.interface": ("PTP network interface", ""),
+    "ptp.domain": ("PTP domain", ""),
+    "ptp.priority1": ("PTP priority 1", ""),
+    "ptp.disable_eee": ("Turn off Energy-Efficient Ethernet", ""),
+    "network.hostname": ("Host name", ""),
+    "network.mode": ("Address (DHCP or fixed)", ""),
+    "network.static_ip": ("Fixed IP address", ""),
+    "network.wifi_ssid": ("Wi-Fi network", ""),
+    "network.wifi_password": ("Wi-Fi password", ""),
+    "network.wifi_power_save": ("Wi-Fi power saving", ""),
+    "network.wifi_band": ("Wi-Fi band", ""),
+    "ir.mode": ("IR receiver", "Off, FLIRC USB receiver or GPIO receiver."),
+    "ir.gpio_pin": ("IR GPIO pin", ""),
+    "home_assistant.enabled": ("Push status to Home Assistant", ""),
+    "home_assistant.url": ("Home Assistant URL", ""),
+    "home_assistant.token": ("Home Assistant access token", ""),
+    "home_assistant.push_interval_s": ("Home Assistant push interval", ""),
+    "home_assistant.verify_ssl": ("Verify the Home Assistant TLS certificate", ""),
+    "system.github_repo": ("Software source (GitHub repository)", ""),
+    "system.logging_enabled": ("Keep a log file", ""),
+    "system.volatile_journal": ("Keep the system journal in RAM", "Spares the SD card; the journal is lost on reboot. Applies after a reboot."),
+    "system.node_role": ("Node role (standalone, master, rear slave)", ""),
+    "system.ui_preference": ("Interface (new or classic)", ""),
+    "system.disable_wifi_bt": ("Turn off Wi-Fi and Bluetooth", ""),
+    "system.zram_enabled": ("Compressed swap in RAM (zram)", ""),
+    "system.headless_gpu_mem": ("Minimal GPU memory", ""),
+}
+SECRET = re.compile(r"(^|_)(password|token)$")
+
+LABEL_FIXES = {
+    "Dsd": "DSD",
+    "Ip": "IP",
+    "Ssl": "SSL",
+    "Gpio": "GPIO",
+    "Flirc": "FLIRC",
+    "Ptp": "PTP",
+    "Aes67": "AES67",
+    "Dscp": "DSCP",
+    "Eee": "EEE",
+    "Hpf": "HPF",
+    "Sdp": "SDP",
+    "Sap": "SAP",
+    "Dns": "DNS",
+    "Db": "dB",
+    "Ms": "ms",
+    "Hz": "Hz",
+    "Spdif": "S/PDIF",
+    "Url": "URL",
+    "Sbc": "SBC",
+    "Xq": "XQ",
+    "Aptx": "aptX",
+    "Hd": "HD",
+    "Aac": "AAC",
+    "Gpu": "GPU",
+    "Zram": "zram",
+    "Wifi": "Wi-Fi",
+    "Bt": "Bluetooth",
+}
+
+
+def _label(name: str) -> str:
+    words = [LABEL_FIXES.get(w.capitalize(), w) for w in name.split("_")]
+    text = " ".join(words)
+    return text[0].upper() + text[1:] if text else name
+
+
+def _kind(path: str, prop: dict) -> dict | None:
+    """Edit kind for a JSON-Schema property, or None for anything not a plain value."""
+    if "enum" in prop:
+        return {"kind": "enum", "options": list(prop["enum"])}
+    types = prop.get("type")
+    if isinstance(types, list) or "anyOf" in prop or "$ref" in prop:
+        return None
+    if types == "boolean":
+        return {"kind": "bool"}
+    if types in ("integer", "number"):
+        out: dict = {"kind": "int" if types == "integer" else "number"}
+        for src, dst in (("minimum", "min"), ("maximum", "max"), ("exclusiveMinimum", "min"), ("exclusiveMaximum", "max")):
+            if src in prop:
+                out[dst] = prop[src]
+        return out
+    if types == "string":
+        return {"kind": "secret" if SECRET.search(path.rsplit(".", 1)[1]) else "string", **({"max_length": prop["maxLength"]} if "maxLength" in prop else {})}
+    return None
+
+
+def settings_index(cfg: HydraConfig) -> dict:
+    """Every setting available in this install profile, with its page and edit kind."""
+    manifest = build_manifest(cfg)
+    available = {f["id"] for f in manifest["features"] if f.get("available")}
+    fields: list[dict] = []
+    for sec in SECTIONS:
+        if sec.feature not in available:
+            continue
+        schema = sec.model.model_json_schema()
+        for name, prop in schema.get("properties", {}).items():
+            path = f"{sec.path}.{name}"
+            if path in INTERNAL or any(p.match(path) for p in INTERNAL_PATTERNS):
+                continue
+            kind = _kind(path, prop)
+            if kind is None:
+                continue  # nested sections, lists, dicts: they have their own sections or UI
+            label, help_text = LABELS.get(path, (_label(name), ""))
+            entry = {
+                "path": path,
+                "section": sec.path,
+                "page": sec.page,
+                "group": sec.group,
+                "label": label,
+                "help": help_text or prop.get("description", ""),
+                "form": path not in NO_FORM,
+                **kind,
+            }
+            if NO_FORM.get(path):
+                entry["page"] = NO_FORM[path]
+            fields.append(entry)
+    pages = [
+        {"id": p["id"], "label": p["label"], "mode": m["label"]}
+        for m in manifest["navigation"]
+        for p in m["pages"]
+        if p["available"]
+    ]
+    return {"fields": fields, "pages": pages}

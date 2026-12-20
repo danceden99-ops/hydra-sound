@@ -118,8 +118,9 @@ export function mount(root) {
   // ---- software source (Apply bar)
   function buildRepo(target = repo) {
     clear(target, block({
+      sections: ["system"],
       id: "repo",
-      title: "Software source",
+      title: "Software source and system",
       summary: value("system.github_repo") || "not set",
       basic: [text("@system.github_repo", "GitHub repository", { hint: "owner/name that Updates reads releases from. Empty turns release checks off." })],
     }));

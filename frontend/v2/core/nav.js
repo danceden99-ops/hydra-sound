@@ -9,7 +9,13 @@ export function visibleNav(manifest) {
 
 /** Route id ("listen/flow") from a location hash ("#/listen/flow"). */
 export function routeFromHash(hash) {
-  return (hash || "").replace(/^#\/?/, "").replace(/\/+$/, "");
+  return (hash || "").replace(/^#\/?/, "").split("?")[0].replace(/\/+$/, "");
+}
+
+/** The ?focus=<config path> part of a hash, if any (settings search). */
+export function focusFromHash(hash) {
+  const q = (hash || "").split("?")[1] || "";
+  return new URLSearchParams(q).get("focus") || "";
 }
 
 /** Resolve a route against the manifest: the page to show, or a fallback with a reason. */

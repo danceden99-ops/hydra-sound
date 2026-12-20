@@ -441,7 +441,7 @@ async def lifespan(app: FastAPI):
     log_handler.close()
 
 
-app = FastAPI(title="Hydra Sound", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Hydra Sound", version="6.0.0", lifespan=lifespan)  # fallback when git has no tag
 
 
 _FRONTEND_ASSET_SUFFIXES = (".html", ".js", ".mjs", ".css")
