@@ -20,6 +20,7 @@ const VIEWS = {
   "listen/flow": () => import("./views/listen/flow.js"),
   "listen/now-playing": () => import("./views/listen/now-playing.js"),
   "calibrate/plan": () => import("./views/calibrate/plan.js"),
+  "calibrate/dba": () => import("./views/calibrate/dba-wizard.js"),
   "calibrate/test-signals": () => import("./views/calibrate/test-signals.js"),
   "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),

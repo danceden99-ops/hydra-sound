@@ -3,13 +3,26 @@
 
 import { get, post } from "./api.js";
 import { clear, h, toast } from "./dom.js";
-import { state, subscribe } from "./store.js";
+import { emit, state, subscribe } from "./store.js";
 
 export const ledger = () => state.status?.calibration_ledger || [];
-export const getCalibration = () => get("/api/v2/calibration");
+
+/** Fresh calibration state; also updates the shell strip at once instead of on the next status frame. */
+export async function getCalibration() {
+  const data = await get("/api/v2/calibration");
+  if (state.status && JSON.stringify(state.status.calibration_ledger) !== JSON.stringify(data.ledger)) {
+    state.status = { ...state.status, calibration_ledger: data.ledger };
+    emit("status");
+  }
+  return data;
+}
 
 export async function restoreAll(keys) {
   const res = await post("/api/v2/calibration/restore", keys ? { keys } : {});
+  if (state.status && res.ledger) {
+    state.status = { ...state.status, calibration_ledger: res.ledger };
+    emit("status");
+  }
   const failed = (res.results || []).filter((r) => r.status === "failed");
   if (failed.length) toast(`Not restored: ${failed.map((r) => `${r.key} (${r.error})`).join("; ")}`, "error");
   else toast("Temporary settings restored");

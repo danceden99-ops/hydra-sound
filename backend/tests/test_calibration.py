@@ -293,3 +293,51 @@ def test_rear_delay_budget_adds_up() -> None:
     assert {t["id"]: t["source"] for t in b["terms"]} == {"transit": "configured", "front_fir": "automatic", "link_offset": "configured", "rear_dac": "configured"}
     cfg.dba.rear_delay_ms = 600.0
     assert any("limit" in w for w in cal.rear_delay_budget(cfg)["warnings"])
+
+
+# ------------------------------------------------------------------ DBA wizard: accept analysis
+
+REC = {
+    "rear_delay_ms": 16.2,
+    "absorption_trim_db": -2.5,
+    "polarity_inverted": True,
+    "lowpass_hz": 70.0,
+    "lowpass_slope": 24,
+    "subsonic_hpf_enabled": True,
+    "subsonic_hpf_hz": 22.0,
+    "peq_bands": [{"type": "Peaking", "freq": 41.0, "gain": -3.0, "q": 4.0}],
+}
+
+
+def test_accepting_an_analysis_applies_commits_and_marks(client) -> None:
+    _master(client)
+    before = _cfg(client)["dba"]
+    for key, value in (("dba.rear_delay_ms", 0), ("dba.absorption_trim_db", 0), ("dba.polarity_inverted", False)):
+        client.post("/api/v2/calibration/temp", json={"key": key, "value": value, "step": "dba/measure"})
+    res = client.post("/api/v2/calibration/dba/accept-analysis", json=REC)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True and "No rear node" in body["warning"]
+    d = _cfg(client)["dba"]
+    assert (d["rear_delay_ms"], d["absorption_trim_db"], d["polarity_inverted"], d["lowpass_hz"]) == (16.2, -2.5, True, 70.0)
+    assert d["enabled"] is True and d["peq_bands"][0]["freq"] == 41.0
+    assert d["aes67_multicast_group"] == before["aes67_multicast_group"], "other DBA settings are kept"
+    assert _cal(client)["ledger"] == [], "the measuring values are replaced, not restored later"
+    assert "dba_analysis_applied" in _cal(client)["marks"]
+
+
+def test_accepting_again_after_live_nulling_needs_confirmation(client) -> None:
+    _master(client)
+    assert client.post("/api/v2/calibration/dba/accept-analysis", json=REC).status_code == 200
+    _dba(client, rear_delay_ms=16.6)  # live null
+    assert _cal(client)["live_nulled_since_analysis"] is True
+    res = client.post("/api/v2/calibration/dba/accept-analysis", json=REC)
+    assert res.status_code == 409 and "live-nulled" in res.json()["detail"]
+    assert _cfg(client)["dba"]["rear_delay_ms"] == 16.6
+    res = client.post("/api/v2/calibration/dba/accept-analysis", json={**REC, "confirm_overwrite": True})
+    assert res.status_code == 200 and _cfg(client)["dba"]["rear_delay_ms"] == 16.2
+
+
+def test_only_a_master_accepts_an_analysis(client) -> None:
+    assert client.post("/api/v2/calibration/dba/accept-analysis", json=REC).status_code == 409
+    assert client.post("/api/v2/calibration/dba/accept-analysis", json={**REC, "lowpass_hz": 5}).status_code == 422
