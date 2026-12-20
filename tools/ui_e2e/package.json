@@ -1,0 +1,7 @@
+{
+  "name": "hydra-ui-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Headless-Chrome checks for the Hydra Sound web interfaces (smoke test in CI, e2e by hand).",
+  "dependencies": { "playwright-core": "^1.49.0" }
+}

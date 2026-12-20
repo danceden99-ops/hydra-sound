@@ -1,0 +1,129 @@
+// Maintain -> Logs & health: hardware, audio xruns, network speed test and the program log.
+
+import { get, post } from "../../core/api.js";
+import { actionButton, card, errText, every, facts, flat, fmtUptime } from "../../core/actions.js";
+import { clear, h, toast } from "../../core/dom.js";
+import { block, toggle } from "../../core/forms.js";
+import { rerender } from "../../core/render.js";
+import { subscribe, state } from "../../core/store.js";
+import { value } from "../../core/pending.js";
+
+export function mount(el) {
+  const stops = [];
+  const hw = h("div", { id: "slot-hw" });
+  const speed = h("div", { id: "slot-speed" });
+  const logs = h("div", { id: "slot-logs" });
+  const settings = h("div", { class: "blocks", id: "logs-settings" });
+  clear(el, h("h2", {}, "Logs & health"), h("div", { class: "blocks" }, hw, speed, settings, logs));
+
+  // ---------------------------------------------------------------- hardware
+  (async () => {
+    let info;
+    try {
+      info = await get("/api/system/hardware");
+    } catch (err) {
+      return clear(hw, card("hw", "This box", "unavailable", h("p", { class: "note warn" }, errText(err))));
+    }
+    clear(hw, card("hw", "This box", info.model,
+      facts([
+        ["Model", info.model], ["OS", info.os], ["Kernel", info.kernel], ["CPU cores", info.cpu_cores],
+        ["Memory", `${info.ram_total_gb} GB, ${info.ram_used_percent}% used`],
+        ["Storage", `${info.storage_used_gb} of ${info.storage_total_gb} GB used, ${info.storage_free_gb} GB free`],
+        ["Up for", fmtUptime(info.uptime_seconds)],
+      ]),
+      actionButton("Reset audio xrun counters", async () => {
+        await post("/api/diagnostics/xruns/reset");
+        toast("Xrun counters reset");
+      }, { id: "xrun-reset" })));
+  })();
+
+  // ---------------------------------------------------------------- speed test
+  const out = h("div", { class: "muted small", id: "speed-out", "aria-live": "polite" });
+  const bar = h("progress", { max: 100, value: 0, hidden: true, id: "speed-bar" });
+  let ifaceSel = h("select", { id: "speed-iface", "aria-label": "Network interface" });
+  let speedStop = null;
+  function pollSpeed() {
+    speedStop?.();
+    speedStop = every(async () => {
+      const st = await get("/api/system/speedtest/status");
+      bar.hidden = !st.running;
+      bar.value = st.progress || 0;
+      run.disabled = st.running;
+      if (st.running) out.textContent = st.message || st.phase;
+      else {
+        speedStop?.();
+        speedStop = null;
+        if (st.error) out.textContent = `Failed: ${st.error}`;
+        else if (st.result) out.textContent = flat(st.result, 14).join(" \u00b7 ");
+      }
+    }, 1500);
+  }
+  const run = actionButton("Run network test", async () => {
+    const res = await post("/api/system/speedtest", { interface: ifaceSel.value || null });
+    if (res.ok === false) throw new Error(res.error || "Could not start");
+    pollSpeed();
+  }, { id: "speed-run" });
+  stops.push(() => speedStop?.());
+  (async () => {
+    try {
+      const ifs = await get("/api/system/speedtest/interfaces");
+      ifaceSel = h("select", { id: "speed-iface", "aria-label": "Network interface" }, ifs.interfaces.map((i) => h("option", { value: i.name, selected: i.name === ifs.default }, `${i.name} (${i.type}${i.ip ? `, ${i.ip}` : ""})`)));
+    } catch {
+      /* the default interface is used */
+    }
+    clear(speed, card("speed", "Network test", "latency and throughput", h("p", { class: "muted small" }, "Checks the link this box plays over. Wi-Fi drop-outs show up here before they show up in the music."), h("div", { class: "buttons" }, ifaceSel, run), bar, out));
+    pollSpeed();
+  })();
+
+  // ---------------------------------------------------------------- log setting (Apply bar)
+  function buildSettings(target = settings) {
+    clear(target, block({
+      id: "logging",
+      title: "Program log",
+      summary: value("system.logging_enabled") ? "Kept in a file" : "Kept in memory only",
+      basic: [toggle("@system.logging_enabled", "Keep a log file", { hint: "Off keeps the log in memory only, which spares the SD card. Turn it on when you are chasing a problem." })],
+    }));
+  }
+  buildSettings();
+
+  // ---------------------------------------------------------------- log viewer
+  const box = h("pre", { class: "logbox tall", id: "log-box", tabindex: 0 }, "Loading\u2026");
+  const filter = h("input", { type: "search", id: "log-filter", placeholder: "Filter lines", "aria-label": "Filter log lines" });
+  const meta = h("span", { class: "muted small", id: "log-meta" });
+  let lines = [];
+  function paintLog() {
+    const f = filter.value.trim().toLowerCase();
+    const shown = f ? lines.filter((l) => l.toLowerCase().includes(f)) : lines;
+    const atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    box.textContent = shown.length ? shown.join("\n") : lines.length ? "No line matches the filter." : "The log is empty.";
+    if (atEnd) box.scrollTop = box.scrollHeight;
+    meta.textContent = `${shown.length} of ${lines.length} lines`;
+  }
+  filter.addEventListener("input", paintLog);
+  const auto = h("input", { type: "checkbox", id: "log-auto", checked: true });
+  stops.push(every(async () => {
+    if (!auto.checked) return;
+    const res = await get("/api/system/logs");
+    lines = res.lines || [];
+    paintLog();
+  }, 3000));
+  clear(logs, card("log", "Program log", "newest at the bottom",
+    h("div", { class: "buttons" }, filter,
+      h("label", { class: "inline" }, auto, " Follow"),
+      h("a", { class: "btn", id: "log-download", href: "/api/system/logs/download", download: "hydrasound.log" }, "Download (with diagnostics)"),
+      actionButton("Clear", async () => {
+        if (!window.confirm("Clear the program log?")) return;
+        await post("/api/system/logs/clear");
+        lines = [];
+        paintLog();
+      }, { id: "log-clear", kind: "btn-danger" })),
+    meta, box));
+
+  const off = subscribe((kind) => {
+    if (kind === "pending" || kind === "config") rerender(settings, buildSettings);
+  });
+  return () => {
+    stops.forEach((s) => s());
+    off();
+  };
+}

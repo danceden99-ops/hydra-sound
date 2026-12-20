@@ -8,6 +8,7 @@ import { block, info, number, select, text, toggle } from "../../core/forms.js";
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { featureAvailable, state, subscribe } from "../../core/store.js";
+import { mountPtpTuning, mountWifi } from "./wifi.js";
 
 const ROLES = [
   { value: "standalone", label: "Standalone (one box)" },
@@ -51,7 +52,6 @@ function ptpBlock() {
       number("@ptp.dscp_general", "DSCP, general messages", { min: 0, max: 63, advanced: true }),
       toggle("@ptp.disable_eee", "Turn off Energy-Efficient Ethernet", { advanced: true }),
     ],
-    notes: [h("p", { class: "muted small" }, "OS-level PTP tuning (kernel and Wi-Fi/Bluetooth overlays) stays in the classic interface for now.")],
   });
 }
 
@@ -96,7 +96,6 @@ function lanBlock() {
       static_ ? text("@network.dns", "DNS servers (comma separated)") : null,
     ],
     advanced: [text("@network.interface", "Interface", { advanced: true })],
-    notes: [h("p", { class: "muted small" }, "Wi-Fi settings are not in the new interface yet (Maintain, a later phase); use the classic interface.")],
   });
 }
 
@@ -130,7 +129,11 @@ export function mount(el) {
   const blocks = h("div", { class: "blocks", id: "net-blocks" });
   const strip = h("div", { class: "pathsummary", id: "net-strip" }, "Checking sync\u2026");
   const live = liveSection();
-  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live);
+  const tuning = h("div", { id: "net-tuning" });
+  const wifi = h("div", { id: "net-wifi" });
+  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live, h("div", { class: "blocks" }, tuning, wifi));
+  mountPtpTuning(tuning);
+  const stopWifi = mountWifi(wifi);
 
   let lastStatus = null;
   let nodesKey = "";
@@ -290,6 +293,7 @@ export function mount(el) {
   });
   return () => {
     clearInterval(timer);
+    stopWifi();
     off();
   };
 }
