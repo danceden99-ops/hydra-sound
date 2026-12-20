@@ -1,6 +1,6 @@
 # Hydra Sound DBA — REW Measurement, Alignment & Live Nulling Procedure
 
-> **UI references are for the v6 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals). The classic interface (`/classic/`) still has the same controls under the DBA and Room EQ tabs, but gets safety fixes only.
+> **UI references are for the v6 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals). (The classic interface was removed in v6.3.0.)
 
 This guide covers the complete workflow for calibrating a Rear Double Bass Array (DBA) in Hydra Sound (`v4.0.27+`):
 1. **Measuring** your Front array (Mains + Front Subs) and Rear DBA Sub(s) in REW (both with and without an Acoustic Timing Reference).

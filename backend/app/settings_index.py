@@ -84,6 +84,7 @@ INTERNAL = {
     "outputs.bus1.volume.muted",
     "outputs.bus1.volume.usb_disabled_confirmed",
     "system.node_uuid",
+    "system.ui_preference",  # unused since the classic interface was removed (kept for old config files)
     "system.ui_preference_chosen",
     "system.install_profile",
 }
@@ -104,7 +105,6 @@ NO_FORM: dict[str, str | None] = {
     "ptp.os_ptp_tuning_enabled": None,
     "ptp.disable_wifi_bt_overlays": None,
     "system.node_role": "configure/network",
-    "system.ui_preference": None,
     "system.disable_wifi_bt": None,
     "system.zram_enabled": None,
     "system.headless_gpu_mem": None,
@@ -169,7 +169,6 @@ LABELS: dict[str, tuple[str, str]] = {
     "system.logging_enabled": ("Keep a log file", ""),
     "system.volatile_journal": ("Keep the system journal in RAM", "Spares the SD card; the journal is lost on reboot. Applies after a reboot."),
     "system.node_role": ("Node role (standalone, master, rear slave)", ""),
-    "system.ui_preference": ("Interface (new or classic)", ""),
     "system.disable_wifi_bt": ("Turn off Wi-Fi and Bluetooth", ""),
     "system.zram_enabled": ("Compressed swap in RAM (zram)", ""),
     "system.headless_gpu_mem": ("Minimal GPU memory", ""),

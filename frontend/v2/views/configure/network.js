@@ -167,6 +167,7 @@ function dbaActions(role) {
         const res = await post("/api/dba/apply");
         toast(res.slave?.ok === false ? "Applied to the master; the slave did not accept it" : "DBA setup applied to the master and slave");
       }),
+      h("a", { class: "btn", id: "dba-package", href: "/api/dba/package", download: "hydrasound_dba_package.zip" }, "Download DBA filter package (ZIP)"),
       action("dba-clear", "Disable and clear DBA filters", "btn-danger", async () => {
         if (!window.confirm("Turn DBA off and delete the saved sweeps and filters? You can set it up again in the DBA wizard.")) return;
         await post("/api/dba/clear");

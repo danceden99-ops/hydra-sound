@@ -1,119 +1,19 @@
-// Maintain -> System. Phase 3a holds the Interface switch; the rest of System stays in the
-// classic interface until Phase 3c.
+// Maintain -> System: software source, OS options, SSH and power.
 
 import { get, post, put } from "../../core/api.js";
 import { actionButton, card, errText } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { block, text } from "../../core/forms.js";
 import { rerender } from "../../core/render.js";
-import { applyPending, revertPending } from "../../core/apply.js";
-import { hasPending, value } from "../../core/pending.js";
-import { getCalibration, ledger, ledgerItem, restoreAll } from "../../core/calibration.js";
-import { refreshConfig, state, subscribe } from "../../core/store.js";
-
-const COOKIE = "hydra_ui";
-const YEAR = 60 * 60 * 24 * 365;
-
-export function readDeviceChoice() {
-  const m = document.cookie.match(/(?:^|;\s*)hydra_ui=(new|classic)\b/);
-  return m ? m[1] : "follow";
-}
-
-export function writeDeviceChoice(choice) {
-  if (choice === "follow") document.cookie = `${COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
-  else document.cookie = `${COOKIE}=${choice}; Path=/; Max-Age=${YEAR}; SameSite=Lax`;
-}
-
-/** Ask what to do with unsaved edits before leaving the page. Resolves true to continue. */
-export async function settlePendingBeforeLeaving() {
-  let temp = ledger();
-  try {
-    temp = (await getCalibration()).ledger; // fresh: the status frame can be a second old
-  } catch {
-    /* fall back to the last status frame */
-  }
-  if (temp.length) {
-    const restore = window.confirm(
-      `A calibration still has settings temporarily changed:\n\n${temp.map((e) => "\u2022 " + ledgerItem(e)).join("\n")}\n\n` +
-        "OK = restore them now, then switch.\nCancel = switch anyway (the classic interface shows a banner until they are restored)."
-    );
-    if (restore) {
-      const res = await restoreAll();
-      if (!res.ok) return false;
-    }
-  }
-  if (!hasPending()) return true;
-  const apply = window.confirm("You have unapplied changes.\n\nOK = apply them now, then switch.\nCancel = choose again.");
-  if (apply) {
-    await applyPending();
-    return !hasPending();
-  }
-  const discard = window.confirm("Discard the unapplied changes and switch?\n\nOK = discard, Cancel = stay here.");
-  if (discard) revertPending();
-  return discard;
-}
+import { value } from "../../core/pending.js";
+import { subscribe } from "../../core/store.js";
 
 export function mount(root) {
-  const el = h("div", { id: "system-interface" });
   const repo = h("div", { class: "blocks", id: "system-repo" });
   const os = h("div", { id: "system-os" });
   const ssh = h("div", { id: "system-ssh" });
   const power = h("div", { id: "system-power" });
-  clear(root, h("h2", {}, "System"), el, h("div", { class: "blocks" }, repo, os, ssh, power));
-  const status = h("p", { class: "muted small", id: "ui-status", "aria-live": "polite" });
-
-  function render() {
-    const box = state.config?.system?.ui_preference || "classic";
-    const dev = readDeviceChoice();
-    const boxSel = h("select", { id: "ui-box" }, ["new", "classic"].map((v) => h("option", { value: v, selected: v === box }, v === "new" ? "New interface" : "Classic interface")));
-    const devSel = h(
-      "select",
-      { id: "ui-device" },
-      [["follow", "Follow the box default"], ["new", "New interface"], ["classic", "Classic interface"]].map(([v, l]) => h("option", { value: v, selected: v === dev }, l))
-    );
-
-    const saveBox = h("button", { class: "btn", id: "ui-save-box", type: "button" }, "Save box default");
-    saveBox.addEventListener("click", async () => {
-      try {
-        await put("/api/config/system", { ui_preference: boxSel.value });
-        await refreshConfig();
-        toast("Box default saved");
-      } catch (err) {
-        toast(`Could not save: ${err.message}`, "error");
-      }
-    });
-
-    const saveDev = h("button", { class: "btn btn-primary", id: "ui-save-device", type: "button" }, "Save and switch");
-    saveDev.addEventListener("click", async () => {
-      const choice = devSel.value;
-      const target = choice === "follow" ? (state.config?.system?.ui_preference === "new" ? "/v2/" : "/classic/") : choice === "new" ? "/v2/" : "/classic/";
-      if (!target.startsWith("/v2/") && !(await settlePendingBeforeLeaving())) return;
-      writeDeviceChoice(choice);
-      status.textContent = "Saved for this device.";
-      if (target !== "/v2/") location.href = target;
-    });
-
-    clear(
-      el,
-      h(
-        "section",
-        { class: "block" },
-        h("header", {}, h("h3", {}, "Interface"), h("span", { class: "summary" }, "Which web interface opens at the box address")),
-        h(
-          "div",
-          { class: "block-body" },
-          h("div", { class: "fields" },
-            h("label", { class: "field" }, h("span", { class: "field-label" }, "Box default (all devices)"), boxSel, saveBox),
-            h("label", { class: "field" }, h("span", { class: "field-label" }, "This device"), devSel, saveDev)
-          ),
-          h("p", { class: "muted small" }, "Both interfaces stay reachable at ", h("a", { href: "/classic/" }, "/classic/"), " and ", h("a", { href: "/v2/" }, "/v2/"), ". Switching checks for unapplied changes first."),
-          status
-        )
-      )
-    );
-  }
-
-  render();
+  clear(root, h("h2", {}, "System"), h("div", { class: "blocks" }, repo, os, ssh, power));
 
   // ---- software source (Apply bar)
   function buildRepo(target = repo) {
@@ -202,7 +102,6 @@ export function mount(root) {
       }, { id: "power-shutdown", kind: "btn-danger" }))));
 
   const off = subscribe((kind) => {
-    if (kind === "config" && !el.contains(document.activeElement)) render();
     if (kind === "pending" || kind === "config") rerender(repo, buildRepo);
   });
   return off;

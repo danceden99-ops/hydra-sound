@@ -11,10 +11,11 @@ import { value } from "../../core/pending.js";
 export function mount(el) {
   const stops = [];
   const hw = h("div", { id: "slot-hw" });
+  const dsp = h("div", { id: "slot-dsp" });
   const speed = h("div", { id: "slot-speed" });
   const logs = h("div", { id: "slot-logs" });
   const settings = h("div", { class: "blocks", id: "logs-settings" });
-  clear(el, h("h2", {}, "Logs & health"), h("div", { class: "blocks" }, hw, speed, settings, logs));
+  clear(el, h("h2", {}, "Logs & health"), h("div", { class: "blocks" }, hw, dsp, speed, settings, logs));
 
   // ---------------------------------------------------------------- hardware
   (async () => {
@@ -36,6 +37,32 @@ export function mount(el) {
         toast("Xrun counters reset");
       }, { id: "xrun-reset" })));
   })();
+
+  // ---------------------------------------------------------------- active DSP (CamillaDSP inspector)
+  const dspOut = h("div", { id: "cdsp-inspect-out" }, h("p", { class: "muted small" }, "Shows what CamillaDSP is running now: the mode, the pipeline and every loaded filter (Room EQ, DBA, volume, resampling)."));
+  const inspect = actionButton("Inspect active filters", async () => {
+    const r = await get("/api/audio/camilladsp/inspect");
+    if (r && r.ok === false) throw new Error(r.detail || "Could not inspect CamillaDSP");
+    const vol = r.volume_mode === "software" ? `software, ${r.volume_percent}%${r.volume_muted ? ", muted" : ""}` : r.volume_mode || "disabled";
+    const dev = r.devices || {};
+    const filters = r.filters || [];
+    clear(
+      dspOut,
+      facts([
+        ["Mode", r.dsp_active || r.dba_enabled ? "DSP active" : "Bit-perfect bypass (no filters)"],
+        ["CamillaDSP", `${r.running ? "running" : "stopped"}${r.source ? ` (${r.source})` : ""}`],
+        ["Room EQ", r.eq_active ? "on" : "off"],
+        ["DBA", r.dba_enabled ? "on" : "off"],
+        ["Volume", vol],
+        ["Resample", r.resample_enabled ? `${r.resample_rate} Hz / ${r.resample_bit_depth}-bit (${r.resample_algorithm})` : "off"],
+        dev.samplerate ? ["Pipeline", `${dev.samplerate} Hz, ${dev.playback_format || "?"} \u2192 ${dev.playback_device || "?"} (rate adjust ${dev.enable_rate_adjust ? "on" : "off"})`] : null,
+      ].filter(Boolean)),
+      filters.length
+        ? h("ul", { class: "filterlist", id: "cdsp-filters" }, filters.map((f) => h("li", {}, h("code", {}, f.name), ` [${f.type}] ${f.detail}`)))
+        : h("p", { class: "muted small", id: "cdsp-filters" }, "No filters loaded (clean pass-through).")
+    );
+  }, { id: "cdsp-inspect" });
+  clear(dsp, card("dsp", "Active DSP", "CamillaDSP", dspOut, inspect));
 
   // ---------------------------------------------------------------- speed test
   const out = h("div", { class: "muted small", id: "speed-out", "aria-live": "polite" });

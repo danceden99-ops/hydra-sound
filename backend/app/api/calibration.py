@@ -37,7 +37,7 @@ def get_store(state) -> cal.CalibrationStore:
 
 
 def ledger_for_status(state) -> list[dict]:
-    """Compact ledger for /ws/status (the classic UI's banner reads it there)."""
+    """Compact ledger for /ws/status (the v2 calibration strip reads it there)."""
     try:
         return cal.ledger_view(get_store(state).ledger())
     except Exception:  # the status feed must never fail because of this

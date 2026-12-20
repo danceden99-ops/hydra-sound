@@ -1,5 +1,5 @@
 // Thin fetch wrapper for the Hydra Sound API. Paths are absolute ("/api/...") because
-// the API is shared with the classic UI and is not served under /v2/.
+// the API is not served under /v2/.
 
 export class ApiError extends Error {
   constructor(status, detail) {
