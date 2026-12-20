@@ -965,6 +965,8 @@ async def update_system_config(payload: SystemConfig, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     updates = payload.model_dump(exclude_unset=True)
+    if "ui_preference" in updates:
+        updates["ui_preference_chosen"] = True
     if updates:
         cfg.system = cfg.system.model_copy(update=updates)
     state.config_store.save(cfg)

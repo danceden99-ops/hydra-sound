@@ -50,10 +50,11 @@ def _visible_pages(manifest: dict) -> list[str]:
 # ------------------------------------------------------------------ redirect
 
 
-def test_root_redirects_to_classic_by_default(client) -> None:
+def test_root_redirects_to_the_new_ui_by_default(client) -> None:
+    """Stage B (v6): the new interface is the default."""
     res = client.get("/")
     assert res.status_code == 307
-    assert res.headers["location"] == "/classic/"
+    assert res.headers["location"] == "/v2/"
     assert "no-store" in res.headers["cache-control"]
 
 
@@ -66,7 +67,7 @@ def test_cookie_overrides_box_preference(tmp_path, monkeypatch) -> None:
     with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "new"}}) as c:
         c.cookies.set("hydra_ui", "classic")
         assert c.get("/").headers["location"] == "/classic/"
-    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "classic"}}) as c:
+    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "classic", "ui_preference_chosen": True}}) as c:
         c.cookies.set("hydra_ui", "new")
         assert c.get("/").headers["location"] == "/v2/"
 
@@ -80,14 +81,15 @@ def test_invalid_cookie_is_ignored(tmp_path, monkeypatch) -> None:
 def test_index_html_redirects_like_root(client) -> None:
     res = client.get("/index.html")
     assert res.status_code == 307
-    assert res.headers["location"] == "/classic/"
+    assert res.headers["location"] == "/v2/"
 
 
 def test_ui_preference_round_trips_through_system_config(client) -> None:
-    assert client.get("/api/config").json()["system"]["ui_preference"] == "classic"
-    res = client.put("/api/config/system", json={"ui_preference": "new"})
+    assert client.get("/api/config").json()["system"]["ui_preference"] == "new"
+    res = client.put("/api/config/system", json={"ui_preference": "classic"})
     assert res.status_code == 200
-    assert client.get("/").headers["location"] == "/v2/"
+    assert client.get("/").headers["location"] == "/classic/"
+    assert client.get("/api/config").json()["system"]["ui_preference_chosen"] is True
     assert client.put("/api/config/system", json={"ui_preference": "sideways"}).status_code == 422
 
 
@@ -175,7 +177,7 @@ def test_api_responses_keep_default_caching(client) -> None:
 def test_manifest_full_profile(client) -> None:
     m = client.get("/api/ui/manifest").json()
     assert m["profile"] == "full"
-    assert m["ui_preference"] == "classic"
+    assert m["ui_preference"] == "new"
     assert len(_visible_pages(m)) == sum(len(mode.pages) for mode in NAVIGATION)
     feats = _features(m)
     assert feats["room_eq"]["available"] is True
@@ -329,3 +331,12 @@ def test_master_can_trim_slave_level(tmp_path, monkeypatch) -> None:
 def test_build_manifest_is_pure_function_of_config() -> None:
     cfg = HydraConfig.model_validate({"system": {"install_profile": "dba_slave"}})
     assert build_manifest(cfg) == build_manifest(cfg)
+
+
+def test_stage_b_moves_unchosen_boxes_once_and_keeps_explicit_choices(tmp_path, monkeypatch) -> None:
+    """A pre-v6 file stored the old default ("classic") without the chosen flag."""
+    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "classic"}}) as c:
+        assert c.get("/").headers["location"] == "/v2/"
+        c.put("/api/config/system", json={"ui_preference": "classic"})
+    with _client(tmp_path, monkeypatch) as c:  # same file, reloaded
+        assert c.get("/").headers["location"] == "/classic/"

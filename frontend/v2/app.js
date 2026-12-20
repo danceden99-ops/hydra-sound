@@ -21,6 +21,7 @@ const VIEWS = {
   "listen/now-playing": () => import("./views/listen/now-playing.js"),
   "calibrate/plan": () => import("./views/calibrate/plan.js"),
   "calibrate/dba": () => import("./views/calibrate/dba-wizard.js"),
+  "calibrate/room-eq": () => import("./views/calibrate/room-eq-wizard.js"),
   "calibrate/test-signals": () => import("./views/calibrate/test-signals.js"),
   "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),

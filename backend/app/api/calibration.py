@@ -268,6 +268,13 @@ async def mark(body: MarkRequest, request: Request) -> dict:
         store.unmark(body.event)
         return {"ok": True}
     cfg: HydraConfig = state.config_store.get()
+    if body.event == "fir_measured" and cfg.eq.enabled:
+        # Double-EQ guard: a FIR built from a measurement taken through the current Room EQ
+        # corrects the room *and* undoes the old EQ.
+        raise HTTPException(
+            status_code=409,
+            detail="Room EQ is on. Measure for a new FIR with Room EQ bypassed, or the new filter is built on top of the old one (double EQ).",
+        )
     snapshot = cal.dba_alignment(cfg) if body.event in ("dba_calibrated", "dba_analysis_applied", "fir_measured") else None
     if body.event in ("dba_calibrated", "dba_analysis_applied") and store.ledger():
         pending = [e for e in store.ledger() if e["key"].startswith("dba.")]

@@ -341,3 +341,11 @@ def test_accepting_again_after_live_nulling_needs_confirmation(client) -> None:
 def test_only_a_master_accepts_an_analysis(client) -> None:
     assert client.post("/api/v2/calibration/dba/accept-analysis", json=REC).status_code == 409
     assert client.post("/api/v2/calibration/dba/accept-analysis", json={**REC, "lowpass_hz": 5}).status_code == 422
+
+
+def test_marking_the_fir_measurement_is_refused_while_room_eq_is_on(client) -> None:
+    _eq_on(client)
+    res = client.post("/api/v2/calibration/mark", json={"event": "fir_measured"})
+    assert res.status_code == 409 and "double EQ" in res.json()["detail"]
+    client.post("/api/v2/calibration/temp", json={"key": "eq.bypass", "value": True, "step": "eq/measure"})
+    assert client.post("/api/v2/calibration/mark", json={"event": "fir_measured"}).status_code == 200
