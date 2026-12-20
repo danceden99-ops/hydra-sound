@@ -2,7 +2,7 @@
 // classic endpoints (one request per section). A batch endpoint can replace this later
 // without touching the views.
 
-import { ApiError, post, put } from "./api.js";
+import { ApiError, post } from "./api.js";
 import { clear, h, toast } from "./dom.js";
 import { BUS_PREFIX, clearPending, hasPending } from "./pending.js";
 import { bus, refreshConfig, state, subscribe } from "./store.js";
@@ -46,6 +46,7 @@ const ROOT_PREFIX = {
   network: "LAN",
   ir: "IR remote",
   home_assistant: "Home Assistant",
+  system: "System",
 };
 const FIELD_LABELS = {
   device_name: "advertised name",
@@ -102,7 +103,7 @@ const sectionOf = (path) => {
   }
   const root = path.split(".")[0];
   if (path === "system.node_role" || root === "ptp" || root === "dba") return "sync";
-  return root; // renderers | ir | network | home_assistant
+  return root; // renderers | system | ir | network | home_assistant
 };
 
 const isSecret = (path) => /(^|\.)(password|token)$/.test(path);
@@ -173,116 +174,115 @@ function collect() {
   return groups;
 }
 
-async function applyDevice(changes) {
-  const body = { ...bus().device, ...changes };
-  if ("resample_enabled" in changes) body.bit_perfect = !changes.resample_enabled;
-  const res = await put("/api/config/audio", body);
-  if (res.usb_safety_muted) {
+// Each builder returns the payload for one section of POST /api/v2/apply (the classic request
+// body for that section). Confirmations that need the user happen before anything is sent.
+const BUILDERS = {
+  device(changes) {
+    const body = { ...bus().device, ...changes };
+    if ("resample_enabled" in changes) body.bit_perfect = !changes.resample_enabled;
+    return body;
+  },
+  volume: (changes) => changes, // only the changed fields
+  eq(changes) {
+    const b = bus();
+    return {
+      enabled: "eq_enabled" in changes ? changes.eq_enabled : b.eq_enabled,
+      active_preset_id: "eq_preset_id" in changes ? changes.eq_preset_id : b.eq_preset_id,
+      presets: state.config.eq_presets,
+    };
+  },
+  renderers: () => merged("renderers"),
+  ir: () => merged("ir"),
+  network: () => merged("network"),
+  home_assistant() {
+    const ha = merged("home_assistant");
+    const token = state.pending.has("home_assistant.token") ? ha.token : ""; // blank keeps the saved token
+    return { ...ha, token };
+  },
+  sync() {
+    const body = {};
+    if (state.pending.has("system.node_role")) body.node_role = state.pending.get("system.node_role").value;
+    if (touches("ptp.")) body.ptp = merged("ptp");
+    if (touches("dba.")) body.dba = merged("dba");
+    return body;
+  },
+  system() {
+    const body = {};
+    for (const [path, entry] of state.pending) if (path.startsWith("system.") && path !== "system.node_role") body[path.slice(7)] = entry.value;
+    return body;
+  },
+};
+// Order is enforced by the server too; this only orders the confirmations and the list.
+const ORDER = ["device", "volume", "eq", "renderers", "sync", "system", "ir", "home_assistant", "network"];
+
+function confirmations(present) {
+  if (present.has("sync") && state.pending.has("system.node_role")) {
+    const role = state.pending.get("system.node_role").value;
+    if (!window.confirm(`Change this node's role to "${role}"?\n\nSources restart and PTP / AES67 sync is reconfigured. A paired slave may drop out briefly.`)) return false;
+  }
+  if (present.has("network")) {
+    if (
+      !window.confirm(
+        "NETWORK CHANGE\n\nApplying changes this box's LAN settings. If the address changes, this page will lose its " +
+          "connection and you will need to reopen it at the new address.\n\nApply now?"
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
+function afterApply(section, result) {
+  if (section === "device" && result?.usb_safety_muted) {
     const ok = window.confirm(
       "SPEAKER PROTECTION WARNING\n\nYou are routing to a USB DAC with Volume mode = Disabled " +
         "(0 dB pass-through, no maximum-volume limiter).\n\nOutput stays MUTED until you confirm.\n\n" +
         "Is this intentional, and is your downstream amp/DAC volume safe?"
     );
     if (ok) {
-      await post("/api/volume/confirm-usb-disabled");
-      toast("USB 0 dB pass-through confirmed");
+      post("/api/volume/confirm-usb-disabled").then(() => toast("USB 0 dB pass-through confirmed"));
     } else {
       toast("Output stays muted until USB 0 dB pass-through is confirmed", "error");
     }
   }
-}
-
-async function applyVolume(changes) {
-  const res = await put("/api/config/volume", changes);
-  if (res.fallback_to_software) toast(`Hardware volume unavailable (${res.hardware_error}); using software volume.`, "error");
-  if (res.usb_safety_muted) {
-    const ok = window.confirm("Volume is Disabled on a USB DAC: confirm 0 dB pass-through? Output stays muted until you do.");
-    if (ok) await post("/api/volume/confirm-usb-disabled");
+  if (section === "volume") {
+    if (result?.fallback_to_software) toast(`Hardware volume unavailable (${result.hardware_error}); using software volume.`, "error");
+    if (result?.usb_safety_muted && window.confirm("Volume is Disabled on a USB DAC: confirm 0 dB pass-through? Output stays muted until you do.")) {
+      post("/api/volume/confirm-usb-disabled");
+    }
   }
 }
 
-async function applyEq(changes) {
-  const b = bus();
-  await put("/api/eq", {
-    enabled: "eq_enabled" in changes ? changes.eq_enabled : b.eq_enabled,
-    active_preset_id: "eq_preset_id" in changes ? changes.eq_preset_id : b.eq_preset_id,
-    presets: state.config.eq_presets,
-  });
-}
-
-async function applyRenderers() {
-  await put("/api/config/renderers", merged("renderers"));
-}
-
-async function applyIr() {
-  await put("/api/config/ir", merged("ir"));
-}
-
-async function applyHomeAssistant() {
-  const ha = merged("home_assistant");
-  const token = state.pending.has("home_assistant.token") ? ha.token : ""; // blank keeps the saved token
-  await put("/api/system/home-assistant", { ...ha, token });
-}
-
-async function applyNetwork() {
-  const ok = window.confirm(
-    "NETWORK CHANGE\n\nApplying changes this box's LAN settings. If the address changes, this page will lose its " +
-      "connection and you will need to reopen it at the new address.\n\nApply now?"
-  );
-  if (!ok) throw new Error("cancelled");
-  const res = await put("/api/config/network", merged("network"));
-  if (res && res.ok === false) throw new Error("the network settings were saved but could not be applied");
-}
-
-async function applySync() {
-  const body = {};
-  if (state.pending.has("system.node_role")) {
-    const role = state.pending.get("system.node_role").value;
-    const ok = window.confirm(
-      `Change this node's role to "${role}"?\n\nSources restart and PTP / AES67 sync is reconfigured. A paired slave may drop out briefly.`
-    );
-    if (!ok) throw new Error("cancelled");
-    body.node_role = role;
-  }
-  if (touches("ptp.")) body.ptp = merged("ptp");
-  if (touches("dba.")) body.dba = merged("dba");
-  await put("/api/dba/config", body);
-}
-
-const APPLIERS = {
-  device: applyDevice,
-  volume: applyVolume,
-  eq: applyEq,
-  renderers: applyRenderers,
-  sync: applySync,
-  ir: applyIr,
-  home_assistant: applyHomeAssistant,
-  network: applyNetwork,
-};
-// Network goes last: if it drops the connection, everything else has already been applied.
-const ORDER = ["device", "volume", "eq", "renderers", "sync", "ir", "home_assistant", "network"];
 let busy = false;
 
 export async function applyPending() {
   if (busy || !hasPending()) return;
+  const groups = collect();
+  const present = new Set([...state.pending.keys()].map(sectionOf));
+  if (!confirmations(present)) return;
   busy = true;
   render();
-  const groups = collect();
+  const sections = ORDER.filter((s) => present.has(s)).map((s) => ({ section: s, payload: BUILDERS[s](groups[s]) }));
   const failed = [];
-  const present = new Set([...state.pending.keys()].map(sectionOf));
-  for (const section of ORDER) {
-    if (!present.has(section)) continue;
-    try {
-      await APPLIERS[section](groups[section]);
-      clearPending((path) => sectionOf(path) === section);
-    } catch (err) {
-      if (err.message !== "cancelled") failed.push(`${section}: ${err instanceof ApiError ? err.message : err.message || err}`);
+  try {
+    const res = await post("/api/v2/apply", { sections });
+    for (const r of res.results) {
+      if (r.status === "applied") {
+        clearPending((path) => sectionOf(path) === r.section);
+        afterApply(r.section, r.result);
+      } else if (r.status === "failed") failed.push(`${r.section}: ${r.error}`);
     }
+    const skipped = res.results.filter((r) => r.status === "skipped").map((r) => r.section);
+    if (skipped.length) failed.push(`not attempted: ${skipped.join(", ")}`);
+  } catch (err) {
+    if (err instanceof ApiError) failed.push(err.message);
+    else if (present.has("network")) failed.push("lost the connection while applying; if the network settings changed, reopen this page at the new address");
+    else failed.push(err.message || String(err));
   }
   try {
     await refreshConfig();
   } catch (err) {
-    failed.push(`refresh: ${err.message}`);
+    if (!present.has("network")) failed.push(`refresh: ${err.message}`);
   }
   busy = false;
   if (failed.length) toast(`Not applied: ${failed.join("; ")}`, "error");

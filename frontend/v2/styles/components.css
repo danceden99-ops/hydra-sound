@@ -103,3 +103,14 @@ div.node { cursor: default; }
 .trim { display: flex; flex-direction: column; gap: 10px; max-width: 520px; } .trim input[type="range"] { flex: 1; min-width: 0; height: 28px; } .trim input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; width: 90px; }
 .probe { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 0.8rem; overflow: auto; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+
+/* maintain */
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 12px; } .facts dt { color: var(--muted); } .facts dd { margin: 0; overflow-wrap: anywhere; }
+.modlist { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; } .modrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--border); } .modrow:last-child { border-bottom: 0; }
+.rowactions { display: flex; gap: 8px; flex-wrap: wrap; }
+a.btn { text-decoration: none; display: inline-block; }
+.logbox { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 260px; overflow: auto; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0 0; } .logbox.tall { max-height: 60vh; min-height: 220px; }
+.inline { display: inline-flex; align-items: center; gap: 6px; }
+.buttons select, .buttons input[type="text"], .buttons input[type="password"], .buttons input[type="search"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; font: inherit; max-width: 100%; }
+.block-body > .buttons, .block-body > .field { margin-top: 10px; } progress { width: 100%; max-width: 360px; }
+.blocks ~ .blocks, #net-blocks + #net-live:not(:empty) { margin-top: 12px; }

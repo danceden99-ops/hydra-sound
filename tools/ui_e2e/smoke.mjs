@@ -1,0 +1,68 @@
+// CI smoke test: both interfaces load without errors for one install profile, and every page the
+// v2 manifest offers renders. Usage: node smoke.mjs <base-url> <expected-profile>
+import { chromium } from "playwright-core";
+
+const [, , BASE = "http://localhost:8765", PROFILE = "full"] = process.argv;
+const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const problems = [];
+const fail = (msg) => problems.push(msg);
+
+async function open() {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
+  page.on("console", (m) => { if (m.type() === "error" && !/status of 404/.test(m.text())) errors.push(`console: ${m.text()}`); });
+  page.on("response", (r) => { if (r.status() >= 500) errors.push(`http ${r.status()} ${r.url()}`); });
+  return { ctx, page, errors };
+}
+
+const manifest = await (await fetch(`${BASE}/api/ui/manifest`)).json();
+if (manifest.profile !== PROFILE) fail(`manifest profile is ${manifest.profile}, expected ${PROFILE}`);
+
+// ---- classic UI
+{
+  const { ctx, page, errors } = await open();
+  await page.goto(`${BASE}/classic/`, { waitUntil: "networkidle" });
+  if (!(await page.title())) fail("classic: empty page title");
+  if ((await page.textContent("body")).trim().length < 200) fail("classic: page is nearly empty");
+  if (errors.length) fail(`classic: ${errors.join(" | ")}`);
+  await ctx.close();
+}
+
+// ---- v2 UI
+{
+  const { ctx, page, errors } = await open();
+  const pages = manifest.navigation.flatMap((m) => m.pages);
+  const shown = pages.filter((p) => p.available);
+  await page.goto(`${BASE}/v2/`);
+  await page.waitForFunction(() => document.querySelector("#conn")?.textContent === "live", null, { timeout: 15000 }).catch(() => fail("v2: websocket never went live"));
+  const links = await page.$$eval("#nav a", (a) => a.map((x) => x.getAttribute("href").slice(2)));
+  if (JSON.stringify(links) !== JSON.stringify(shown.map((p) => p.id))) fail(`v2: menu ${links.join(",")} differs from the manifest ${shown.map((p) => p.id).join(",")}`);
+  for (const p of shown) {
+    await page.goto(`${BASE}/v2/#/${p.id}`);
+    try {
+      await page.waitForFunction((id) => location.hash === `#/${id}` && document.querySelector("#view h2"), p.id, { timeout: 10000 });
+      await page.waitForTimeout(400); // let the page's first data requests land
+      const text = (await page.textContent("#view")) || "";
+      if (/Could not load/.test(text)) fail(`v2 ${p.id}: shows a load error`);
+    } catch {
+      fail(`v2 ${p.id}: did not render (hash is ${await page.evaluate(() => location.hash)})`);
+    }
+  }
+  const hidden = pages.find((p) => !p.available);
+  if (hidden) {
+    await page.goto(`${BASE}/v2/#/${hidden.id}`);
+    await page.waitForSelector("#route-note, .note", { timeout: 8000 }).catch(() => fail(`v2: hidden page ${hidden.id} gave no explanation`));
+    if (page.url().endsWith(`#/${hidden.id}`)) fail(`v2: hidden page ${hidden.id} was not redirected`);
+  }
+  if (errors.length) fail(`v2: ${errors.join(" | ")}`);
+  await ctx.close();
+}
+
+await browser.close();
+if (problems.length) {
+  console.error(`SMOKE FAILED (${PROFILE}):\n- ${problems.join("\n- ")}`);
+  process.exit(1);
+}
+console.log(`smoke ok (${PROFILE}): classic + ${manifest.navigation.flatMap((m) => m.pages).filter((p) => p.available).length} v2 pages`);

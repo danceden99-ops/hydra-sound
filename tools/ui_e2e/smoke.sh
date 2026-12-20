@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Starts the backend once per install profile on a scratch config and runs smoke.mjs against it.
+# Needs: python deps from backend/requirements.txt, Chrome, and `npm ci`/`npm i` in this folder.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+PORT="${PORT:-8791}"
+fail=0
+for profile in full dba_slave aes67_bridge; do
+  tmp="$(mktemp -d)"
+  printf '{"system": {"install_profile": "%s"}}' "$profile" > "$tmp/config.json"
+  (cd backend && HYDRA_CONFIG_PATH="$tmp/config.json" exec python -m uvicorn app.main:app --port "$PORT" >"$tmp/server.log" 2>&1) &
+  pid=$!
+  for _ in $(seq 1 60); do curl -fs "http://localhost:$PORT/api/ui/manifest" >/dev/null 2>&1 && break; sleep 1; done
+  if ! node tools/ui_e2e/smoke.mjs "http://localhost:$PORT" "$profile"; then
+    fail=1
+    echo "--- server log ($profile) ---"; tail -30 "$tmp/server.log"
+  fi
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  rm -rf "$tmp"
+done
+exit "$fail"

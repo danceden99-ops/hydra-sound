@@ -22,6 +22,9 @@ const VIEWS = {
   "configure/output": () => import("./views/configure/output.js"),
   "configure/network": () => import("./views/configure/network.js"),
   "configure/remote": () => import("./views/configure/remote.js"),
+  "maintain/updates": () => import("./views/maintain/updates.js"),
+  "maintain/backup": () => import("./views/maintain/backup.js"),
+  "maintain/logs": () => import("./views/maintain/logs.js"),
   "maintain/system": () => import("./views/maintain/system.js"),
 };
 

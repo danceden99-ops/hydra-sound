@@ -295,6 +295,125 @@ async function newPage(opts = {}) {
   await ctx.close();
 }
 
+// ---------- phase 3c: batch apply, Maintain pages, Wi-Fi / OS tuning cards
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 900 } });
+  const getCfg = async () => (await page.request.get(`${BASE}/api/v2/config`)).json();
+  const calls = [];
+  page.on("request", (r) => { if (r.method() !== "GET" && r.url().includes("/api/")) calls.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+
+  // ----- batch apply: two sections, one request
+  await page.goto(`${BASE}/v2/#/configure/sources`);
+  await page.waitForSelector("#block-src-slimproto");
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').fill("lms2.local");
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').press("Tab");
+  await page.click('nav a[href="#/configure/remote"]');
+  await page.waitForSelector("#block-ir");
+  await page.selectOption('#block-ir .field[data-path$="ir.mode"] select', "disabled");
+  calls.length = 0;
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("batch: two sections go in one request", calls.filter((c) => c === "POST /api/v2/apply").length === 1 && !calls.some((c) => c.startsWith("PUT /api/config/")), calls.join(", "));
+  let cfg = await getCfg();
+  ok("batch: both sections applied", cfg.renderers.slimproto.server === "lms2.local" && cfg.ir.mode === "disabled");
+
+  // ----- batch apply: a bad section applies nothing, valid edits stay pending
+  await page.goto(`${BASE}/v2/#/configure/sources`);
+  await page.waitForSelector("#block-src-slimproto");
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').fill("lms3.local");
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').press("Tab");
+  await page.selectOption("#add-source-select", "aes67");
+  await page.waitForSelector("#block-src-aes67");
+  await page.locator('#block-src-aes67 details.advanced > summary').click();
+  await page.locator('#block-src-aes67 .field[data-path$="aes67.multicast_group"] input').fill("300.1.1.1");
+  await page.locator('#block-src-aes67 .field[data-path$="aes67.multicast_group"] input').press("Tab");
+  await page.click("#apply-btn");
+  await page.waitForSelector(".toast-error");
+  cfg = await getCfg();
+  ok("batch: invalid section blocks the whole request", cfg.renderers.slimproto.server === "lms2.local", cfg.renderers.slimproto.server);
+  ok("batch: error names the section and field", /renderers/.test(await page.textContent(".toast-error")), await page.textContent(".toast-error"));
+  ok("batch: edits are still pending", (await page.textContent("#applybar")).includes("Slimproto") && !(await page.$eval("#applybar", (e) => e.hidden)));
+  await page.click("#applybar >> text=Revert");
+
+  // ----- Maintain -> Updates
+  await page.click('nav a[href="#/maintain/updates"]');
+  await page.waitForSelector("#block-app");
+  ok("updates: version shown", /5\./.test(await page.textContent("#block-app")), (await page.textContent("#block-app")).slice(0, 80));
+  ok("updates: release picker and install button", (await page.$("#release-select")) !== null && (await page.$("#install-release")) !== null);
+  await page.waitForSelector("#block-modules .modrow");
+  ok("updates: audio modules listed", (await page.$$("#block-modules .modrow")).length >= 3);
+  ok("updates: OS package and firmware cards", (await page.$("#os-update")) !== null && (await page.$("#block-fw")) !== null);
+
+  // ----- Maintain -> Backup
+  await page.click('nav a[href="#/maintain/backup"]');
+  await page.waitForSelector("#backup-create");
+  ok("backup: empty to begin with", /No backups/.test(await page.textContent("#backup-list")));
+  await page.click("#backup-create");
+  await page.waitForSelector("#backup-list .modrow");
+  const bname = await page.getAttribute("#backup-list .modrow", "data-backup");
+  ok("backup: saved backup is listed", /\.zip$/.test(bname || ""), bname);
+  const dl = await page.request.get(`${BASE}/api/system/backups/${encodeURIComponent(bname)}/download`);
+  ok("backup: download link serves a zip", dl.ok() && (dl.headers()["content-type"] || "").includes("zip"));
+  // restore clears unapplied edits
+  await page.click('nav a[href="#/configure/output"]');
+  await page.waitForSelector("#block-volume");
+  await page.locator('#block-volume .field[data-path$="power_on_volume"] input').fill("33");
+  await page.locator('#block-volume .field[data-path$="power_on_volume"] input').press("Tab");
+  ok("backup: an unapplied edit exists", !(await page.$eval("#applybar", (e) => e.hidden)));
+  await page.click('nav a[href="#/maintain/backup"]');
+  await page.waitForSelector("#backup-list .modrow");
+  await page.click('#backup-list .modrow button:has-text("Restore")');
+  await page.waitForFunction(() => /restored/i.test(document.querySelector("#backup-msg").textContent), null, { timeout: 15000 });
+  ok("backup: restore succeeds and drops stale pending edits", await page.$eval("#applybar", (e) => e.hidden));
+  await page.click('#backup-list .modrow button:has-text("Delete")');
+  await page.waitForFunction(() => /No backups/.test(document.querySelector("#backup-list").textContent));
+  ok("backup: delete removes it", true);
+
+  // ----- Maintain -> Logs & health
+  await page.click('nav a[href="#/maintain/logs"]');
+  await page.waitForSelector("#block-hw");
+  ok("health: hardware facts", /Memory/.test(await page.textContent("#block-hw")));
+  await page.waitForSelector("#speed-run");
+  ok("health: network test card", (await page.$("#speed-iface")) !== null);
+  await page.waitForFunction(() => /lines/.test(document.querySelector("#log-meta").textContent));
+  ok("logs: viewer loads", true, await page.textContent("#log-meta"));
+  await page.locator('#block-logging .field[data-path$="logging_enabled"] .slider').click();
+  ok("logs: logging toggle goes through the Apply bar", (await page.textContent("#applybar")).includes("logging enabled"));
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("logs: logging enabled applied (system section)", (await getCfg()).system.logging_enabled === true);
+  await page.locator('#block-logging .field[data-path$="logging_enabled"] .slider').click();
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  await page.fill("#log-filter", "zzz-no-such-line");
+  ok("logs: filter reports no match or empty", /No line matches|empty/.test(await page.textContent("#log-box")));
+
+  // ----- Maintain -> System
+  await page.click('nav a[href="#/maintain/system"]');
+  await page.waitForSelector("#block-repo");
+  await page.locator('#block-repo .field[data-path$="github_repo"] input').fill("example/other-repo");
+  await page.locator('#block-repo .field[data-path$="github_repo"] input').press("Tab");
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("system: repository saved through the Apply bar", (await getCfg()).system.github_repo === "example/other-repo");
+  await page.locator('#block-repo .field[data-path$="github_repo"] input').fill("danceden99-ops/hydra-sound");
+  await page.locator('#block-repo .field[data-path$="github_repo"] input').press("Tab");
+  await page.click("#apply-btn");
+  await page.waitForFunction(() => document.querySelector("#applybar").hidden);
+  ok("system: interface switch still there", (await page.$("#ui-box")) !== null);
+  await page.waitForSelector("#os-save");
+  ok("system: OS tuning, SSH and power cards", (await page.$("#block-ssh")) !== null && (await page.$("#power-reboot")) !== null && (await page.$("#os-disable_wifi_bt")) !== null);
+
+  // ----- Network page extras
+  await page.click('nav a[href="#/configure/network"]');
+  await page.waitForSelector("#block-wifi");
+  ok("network: Wi-Fi card present (no adapter here)", /no Wi-Fi adapter|Wi-Fi/.test(await page.textContent("#block-wifi")));
+  ok("network: PTP OS tuning card present", (await page.$("#ptp-os-apply")) !== null);
+  ok("no js errors (3c)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
+  await page.screenshot({ path: "/tmp/e2e/maintain_done.png" });
+  await ctx.close();
+}
+
 // ---------- phone
 {
   const { ctx, page, errors } = await newPage({ viewport: { width: 390, height: 780 }, isMobile: true });
