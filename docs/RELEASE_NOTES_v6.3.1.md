@@ -1,4 +1,4 @@
-# Hydra Sound v6.3.1
+# Hydra Sound v6.3.1 (released as part of v6.4.0)
 
 Detects, and logs as an error, when the rear DBA sub is being sent silence.
 
@@ -21,4 +21,4 @@ While the silence lasts, each error repeats every 5 minutes, so it stays in the 
 - **Fix:** that line (added in v6.2.0), the DBA wizard's link check and the Calibration plan's "AES67 RX" check looked for "RX" in the Slave's AES67 status, but a Slave reports `connected`. They showed the link as not receiving even when it was. They now accept `connected`.
 
 ## Upgrading
-Install **v6.3.1** from **Maintain → Updates**, Slave first, then the Master. Play music for a minute, then save both logs.
+Install **v6.4.0** from **Maintain → Updates**, Slave first, then the Master. Play music for a minute, then save both logs.

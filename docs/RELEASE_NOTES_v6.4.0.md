@@ -1,5 +1,7 @@
 # Hydra Sound v6.4.0
 
+This release also contains the silence detection on the DBA AES67 link prepared as v6.3.1, which was not tagged separately; see [RELEASE_NOTES_v6.3.1.md](RELEASE_NOTES_v6.3.1.md). In short: the Master and the Slave log an **ERROR** when the AES67 link carries only digital silence while music plays. The Master's rear-slave line shows `receiving silence` or the received peak level. The "slave receiving" checks now accept the `connected` status a real Slave reports.
+
 **Multichannel: 2 inputs, up to 4 output buses.** Off by default: with it off, nothing changes and the interface stays one input / one output. See [MULTICHANNEL.md](MULTICHANNEL.md).
 
 ## New
@@ -19,4 +21,4 @@
 The generated configs pass CamillaDSP 4.1.3's validator, and the settings, API and UI are tested. None of it has played through an RME Digiface or to a remote AES67 bus yet. The ALSA `multi` output used for AES67 buses depends on the loopback following the card's clock (`snd-aloop timer_source`, set by Hydra and active after a reboot). Watch for xruns there first.
 
 ## Upgrading
-Install **v6.4.0** from **Maintain → Updates**. Nothing changes until multichannel is turned on.
+Install **v6.4.0** from **Maintain → Updates**, Slave first, then the Master. Nothing changes until multichannel is turned on. Then play music for a few minutes and save both logs: they show whether the rear sub is being sent audio or silence.
