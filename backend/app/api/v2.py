@@ -7,6 +7,7 @@ change volume reset, USB safety mute, EQ live swap, renderer restarts...) is sha
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal
 
 from app.api import routes as classic
@@ -18,6 +19,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ValidationError
 
 router = APIRouter(prefix="/api/v2", tags=["v2"])
+logger = logging.getLogger(__name__)
 
 _MASK = "********"
 # Rear DBA configs are rendered at 96 kHz by the DBA endpoints; keep the view consistent.
@@ -155,7 +157,16 @@ async def apply_sections(body: ApplyRequest, request: Request) -> dict:
                     {"loc": ["body", item.section, *[str(p) for p in err["loc"]]], "msg": str(err["msg"]).removeprefix("Value error, ")}
                 )
     if problems:
+        # Field paths and messages only: never the submitted values (they can hold credentials).
+        logger.warning(
+            "v2 apply rejected, nothing applied: %s",
+            "; ".join(f"{'.'.join(str(p) for p in pr['loc'][1:])}: {pr['msg']}" for pr in problems),
+        )
         raise HTTPException(status_code=422, detail=problems)
+    logger.info(
+        "v2 apply: %s",
+        ", ".join(f"{i.section}[{','.join(sorted(i.payload))}]" for i in body.sections),
+    )
 
     results: list[dict] = []
     failed = False
@@ -174,8 +185,15 @@ async def apply_sections(body: ApplyRequest, request: Request) -> dict:
                 failed = True
         except HTTPException as exc:
             failed = True
+            logger.warning("v2 apply: section %s failed: %s", name, exc.detail)
             results.append({"section": name, "status": "failed", "error": str(exc.detail)})
         except Exception as exc:  # a handler bug must not hide what was already applied
             failed = True
+            logger.exception("v2 apply: section %s crashed", name)
             results.append({"section": name, "status": "failed", "error": f"{type(exc).__name__}: {exc}"})
+    logger.log(
+        logging.WARNING if failed else logging.INFO,
+        "v2 apply done: %s",
+        ", ".join(f"{r['section']}={r['status']}" for r in results),
+    )
     return {"ok": not failed, "results": results}

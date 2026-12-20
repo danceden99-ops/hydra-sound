@@ -18,6 +18,7 @@ by ``app.api.calibration`` through the existing endpoint handlers.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -28,6 +29,8 @@ from typing import Any
 
 from app.audio.dba_pipeline import SPEED_OF_SOUND_M_S, compute_rear_dba_delay_ms
 from app.config import HydraConfig
+
+logger = logging.getLogger(__name__)
 
 STATE_FILENAME = "calibration.json"
 REAR_DELAY_LIMIT_MS = 600.0
@@ -158,10 +161,21 @@ class CalibrationStore:
     def _load(self) -> dict:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError) as exc:
+            logger.warning("calibration state %s unreadable (%s); starting empty", self.path, exc)
             data = {}
         ledger = [e for e in data.get("ledger", []) if isinstance(e, dict) and isinstance(e.get("key"), str)]
         marks = {k: v for k, v in (data.get("marks") or {}).items() if k in PLAN_EVENTS and isinstance(v, dict)}
+        if ledger:
+            logger.warning(
+                "calibration state loaded with %d temporary setting(s) still pending: %s",
+                len(ledger),
+                ", ".join(e["key"] for e in ledger),
+            )
+        else:
+            logger.info("calibration state loaded: no pending temporary settings, %d plan mark(s)", len(marks))
         return {"ledger": ledger, "marks": marks}
 
     def _save(self) -> None:
@@ -172,6 +186,7 @@ class CalibrationStore:
                 json.dump(self._data, fh, indent=2)
             os.replace(tmp, self.path)
         except BaseException:
+            logger.exception("could not write calibration state %s", self.path)
             Path(tmp).unlink(missing_ok=True)
             raise
 
@@ -193,12 +208,23 @@ class CalibrationStore:
                 self._data["ledger"].append(existing)
             existing.update({"temp": temp, "step": step, "label": label, "manual": manual, "updated": _now()})
             self._save()
+            logger.info(
+                "ledger: %s %s -> %s (normal %s, step %r)",
+                "manual step" if manual else "temporary",
+                key,
+                temp,
+                existing["normal"],
+                step,
+            )
             return dict(existing)
 
     def drop(self, keys: list[str]) -> None:
         with self._lock:
+            gone = [e["key"] for e in self._data["ledger"] if e["key"] in set(keys)]
             self._data["ledger"] = [e for e in self._data["ledger"] if e["key"] not in set(keys)]
             self._save()
+            if gone:
+                logger.info("ledger: cleared %s (%d left)", ", ".join(gone), len(self._data["ledger"]))
 
     # ---- plan marks
     def marks(self) -> dict:
@@ -211,11 +237,13 @@ class CalibrationStore:
         with self._lock:
             self._data["marks"][event] = {"at": _now(), **({"snapshot": snapshot} if snapshot else {})}
             self._save()
+            logger.info("calibration plan: marked %s%s", event, f" {snapshot}" if snapshot else "")
 
     def unmark(self, event: str) -> None:
         with self._lock:
             self._data["marks"].pop(event, None)
             self._save()
+            logger.info("calibration plan: cleared %s", event)
 
 
 def store_for(config_path: Path) -> CalibrationStore:
