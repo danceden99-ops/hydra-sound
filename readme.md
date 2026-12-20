@@ -71,7 +71,7 @@ Open `http://hydrasound.local/`. Since v6.0.0 this is the new interface, organis
   - **Hardware:** Controls the ALSA hardware mixer (`amixer -M`) on USB DACs/HATs (e.g. XMOS UAC2), with live warning banner if no usable mixer exists.
   - **Software (32-bit+):** Real-time CamillaDSP WebSocket `Aux1` fader gain (`SetFaderVolume` / `SetFaderMute`).
   - Configurable **Logarithmic** or **Linear** curve, **Power-On Volume**, **Max Volume Limit**, and **Step Size**, with bidirectional volume sync to `go-librespot` (Spotify Connect) and `pibuz` (Qobuz Connect `external`/`locked` modes).
-- **Room & Speaker EQ (v2.0 — Off by Default):**
+- **Room & Speaker EQ (Off by Default):**
   - **Bit-Perfect Default:** Room EQ is **Off** on fresh installs and never engages CamillaDSP unless explicitly enabled in the Web GUI.
   - **Hybrid Web GUI:** Compact `Room EQ: [ Off ▾ ]` A/B switcher on the main dashboard plus a dedicated **Room EQ** tab with preset management, per-channel (`Both` / `Left` / `Right`) parametric Biquad editor (`Peaking`, `LowShelf`, `HighShelf`, `Lowpass`, `Highpass`), per-channel delay (`ms`), and a live `20 Hz – 20 kHz` frequency-response preview chart.
   - **REW Filter & Measurement Import + Auto-EQ:** Import REW CamillaDSP YAML or Filter `.txt` exports directly, or import REW `.txt`/`.frd` measurements to generate cut-biased, null-safe Biquad filters against **Harman In-Room** or **Flat** targets using variable octave smoothing (`1/12`, `1/6`, `1/3`).
