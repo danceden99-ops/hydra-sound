@@ -13,6 +13,7 @@ import threading
 import time
 
 import numpy as np
+from app.audio.signal_monitor import SignalMonitor
 from app.config import DBAConfig, PTPConfig
 
 logger = logging.getLogger(__name__)
@@ -151,6 +152,18 @@ class AES67Transmitter:
     """Captures post-FIR stereo monitor audio and streams PTP-stamped AES67 multicast."""
 
     def __init__(self) -> None:
+        # Set by main.py: returns e.g. "spotify is playing" when the master is playing, else "".
+        self.expect_audio = lambda: ""
+        self.signal = SignalMonitor(
+            "AES67 TX (DBA link)",
+            warn_after_s=10.0,
+            expect_audio=lambda: self.expect_audio(),
+            hint=(
+                "The sender records the Master's post-DSP audio from the ALSA loopback "
+                "(hw:Loopback,1,1); nothing is writing into hw:Loopback,0,1, so the rear DBA "
+                "slave receives silence."
+            ),
+        )
         self._lock = threading.Lock()
         self._running = False
         self._stop_event = threading.Event()
@@ -256,6 +269,7 @@ class AES67Transmitter:
             return False
 
         self._stop_event.clear()
+        self.signal.reset()
         with self._lock:
             self._sock = sock
             self._arecord_proc = proc
@@ -310,6 +324,7 @@ class AES67Transmitter:
                 if proc.poll() is not None:
                     break
                 continue
+            self.signal.feed(raw, in_sample_bytes)  # before encoding: TX dither is never silent
             payload = encode_pcm_to_aes67(raw, in_sample_bytes=in_sample_bytes, encoding=encoding)
             pkt = build_rtp_packet(
                 payload_type=96,
@@ -379,4 +394,5 @@ class AES67Transmitter:
                 "bytes_sent": self._bytes_sent,
                 "sdp": self._last_sdp,
                 "error": self._last_error,
+                "signal": self.signal.status() if self._running else None,
             }

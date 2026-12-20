@@ -2649,6 +2649,7 @@ async def dba_confidence_probe(
         "aes67": {
             "status": aes67_renderer.connection_status if aes67_renderer else "stopped",
             "detail": aes67_renderer.connection_detail if aes67_renderer else "",
+            "signal": aes67_renderer.signal_status() if aes67_renderer else None,
         },
     }
 

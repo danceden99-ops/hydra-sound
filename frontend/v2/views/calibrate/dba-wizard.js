@@ -9,6 +9,7 @@
 
 import { ApiError, get, post, put } from "../../core/api.js";
 import { budgetView } from "../../core/budget.js";
+import { aes67Receiving } from "../../core/dba-status.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { refreshConfig, state, subscribe } from "../../core/store.js";
@@ -98,7 +99,7 @@ export function mount(el) {
   function paintLink() {
     const sh = state.status?.slave_health || {};
     const tx = state.status?.aes67_tx || {};
-    const ok = sh.online && String(sh.ptp_lock_state).toUpperCase() === "SLAVE_LOCKED" && /RX/i.test(String(sh.aes67_status || ""));
+    const ok = sh.online && String(sh.ptp_lock_state).toUpperCase() === "SLAVE_LOCKED" && aes67Receiving(sh.aes67_status);
     link.className = `pathsummary ${ok && tx.running ? "good" : "warn-border"}`;
     link.textContent = cfgDba().paired_slave_ip
       ? `Rear node ${cfgDba().paired_slave_hostname || cfgDba().paired_slave_ip}: ${[sh.online ? "ONLINE" : "OFFLINE", sh.ptp_lock_state, sh.aes67_status].filter(Boolean).join(" \u00b7 ")} \u00b7 AES67 TX ${tx.running ? `ON (${tx.packets_sent} packets)` : "off"}`

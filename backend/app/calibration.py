@@ -70,6 +70,12 @@ RESTORE_ORDER = ("dba", "eq", "volume", "manual")
 PLAN_EVENTS = ("dba_calibrated", "dba_analysis_applied", "fir_measured", "fir_verified", "backup_saved")
 
 
+
+def aes67_receiving(status: object) -> bool:
+    """A slave's AES67 receiver reports "connected" while a stream arrives (older builds "RX ...")."""
+    text = str(status or "").strip().lower()
+    return text == "connected" or "rx" in text.split()
+
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
@@ -375,7 +381,7 @@ def build_plan(
     slave_ok = (
         bool(slave_health.get("online"))
         and str(slave_health.get("ptp_lock_state", "")).upper() == "SLAVE_LOCKED"
-        and "RX" in str(slave_health.get("aes67_status", "")).upper()
+        and aes67_receiving(slave_health.get("aes67_status"))
     )
     link_checks = [
         _check("role", "This box is the DBA master", cfg.system.node_role == "master"),

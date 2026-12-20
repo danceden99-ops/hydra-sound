@@ -125,6 +125,12 @@ async def lifespan(app: FastAPI):
     app.state.dba_discovery = dba_discovery
     app.state.slave_health = slave_health
     app.state.aes67_tx = aes67_tx
+
+    def _master_playing() -> str:
+        st = orchestrator.stream
+        return f"{st.active_source} is playing" if st.state == "playing" and st.active_source else ""
+
+    aes67_tx.expect_audio = _master_playing
     app.state.dba_last_analysis = None
     app.state.last_audio_health = None
 
