@@ -10,7 +10,7 @@ import { dbaStatusClass, dbaStatusText } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
 import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
-let selected = "source";
+let selected = null; // no panel until a block is clicked; clicking it again closes it
 
 // Who holds the output, and the rule for a second source ("Stream lock" box and its panel).
 const LOCK_POLICY = {
@@ -181,12 +181,13 @@ export function mount(el) {
   function renderPanel() {
     const stream = state.status?.stream || {};
     const parts = [];
-    if (selected === "source") {
+    if (selected === null) {
+      // nothing selected: the flow uses the whole page
+    } else if (selected === "source") {
       parts.push(
         h("h3", {}, "Source"),
-        h("p", {}, stream.active_source ? `${sourceName(stream.active_source)} is ${stream.state}.` : "Nothing is playing."),
-        stream.title ? h("p", {}, `${stream.title}${stream.artist ? ` \u2014 ${stream.artist}` : ""}`) : null,
-        h("p", { class: "muted small" }, "Source settings (renderers, lock policy, inputs) move to Configure \u2192 Sources in the next phase; use the ", h("a", { href: "/classic/" }, "classic interface"), " for them now.")
+        h("p", {}, "What is playing, with its artwork and the formats in and out, is on ", h("a", { href: "#/listen/now-playing" }, "Now playing"), "."),
+        h("p", {}, "Turn sources on or off, and choose what happens when a second one starts, under ", h("a", { href: "#/configure/sources" }, "Configure \u2192 Sources"), ".")
       );
     } else if (selected === "lock") {
       const lk = lockInfo();
@@ -218,13 +219,14 @@ export function mount(el) {
     } else {
       parts.push(h("p", {}, "Select a block."));
     }
+    panel.hidden = selected === null;
     const openAdv = new Set([...panel.querySelectorAll("details.advanced[open]")].map((d) => d.dataset.block));
     clear(panel, parts);
     for (const id of openAdv) panel.querySelector(`details.advanced[data-block="${id}"]`)?.setAttribute("open", "");
   }
 
   function select(id) {
-    selected = id;
+    selected = selected === id ? null : id;
     renderFlow();
     renderPanel();
   }
