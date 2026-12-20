@@ -5,6 +5,10 @@
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn-primary { background: var(--accent); color: #04121f; border-color: var(--accent); font-weight: 600; }
 .btn-danger { border-color: var(--danger); color: var(--danger); }
+.btnrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btnrow + .muted { margin-top: 6px; }
+.confidence { margin-top: 10px; } .confidence[hidden] { display: none; } .confidence ul { margin: 6px 0 0 18px; padding: 0; }
+.badge.verdict-good { border-color: var(--good); color: var(--good); } .badge.verdict-warn { border-color: #d29922; color: #d29922; } .badge.verdict-bad { border-color: var(--danger); color: var(--danger); }
 .badge { display: inline-block; font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .badge.bad { color: var(--danger); border-color: var(--danger); }
 .profile { font-size: 0.8rem; color: var(--muted); }
@@ -119,6 +123,7 @@ a.btn { text-decoration: none; display: inline-block; }
 /* calibration */
 .calib-strip { background: rgba(210, 153, 34, 0.15); border-bottom: 1px solid #d29922; padding: 8px 16px; font-size: 0.9rem; }
 .calib-strip[hidden] { display: none; }
+.usbsafety-strip { background: rgba(248, 81, 73, 0.14); border-bottom: 1px solid var(--danger); padding: 8px 16px; font-size: 0.9rem; } .usbsafety-strip[hidden] { display: none; } .usbsafety-strip .btn { margin-left: 8px; }
 .linkbtn { background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 0; text-decoration: underline; }
 .btn-sm { padding: 3px 10px; font-size: 0.85rem; }
 .ledger ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 6px; } .ledger li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -148,6 +153,7 @@ a.btn { text-decoration: none; display: inline-block; }
 .dba-chart { width: 100%; max-width: 680px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .dba-chart text { fill: var(--muted); font-size: 11px; text-anchor: middle; } .dba-chart line.grid { stroke: var(--border); stroke-width: 1; }
 .legend { display: flex; gap: 14px; font-size: 0.8rem; color: var(--muted); margin-top: 4px; } .legend i { display: inline-block; width: 12px; height: 3px; margin-right: 5px; vertical-align: middle; }
+.eq-chart line.grid.zero { stroke: var(--muted); } .eq-headroom { margin-left: auto; }
 .nullvals { display: flex; gap: 18px; font-size: 1.05rem; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
 figure { margin: 12px 0; }
 

@@ -2,6 +2,7 @@
 
 import { mountApplyBar } from "./core/apply.js";
 import { mountLedgerStrip } from "./core/calibration.js";
+import { mountUsbSafetyStrip } from "./core/usb-safety.js";
 import { get, getManifest } from "./core/api.js";
 import { focusField, mountSearch } from "./core/search.js";
 import { clear, h } from "./core/dom.js";
@@ -115,6 +116,7 @@ async function start() {
   profileEl.textContent = state.manifest.profile_label;
   mountApplyBar(document.getElementById("applybar"));
   mountLedgerStrip(document.getElementById("calib-strip"));
+  mountUsbSafetyStrip(document.getElementById("usb-safety-strip"));
   mountSearch(document.getElementById("search-btn"));
   window.addEventListener("hashchange", route);
   route();

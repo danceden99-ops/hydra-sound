@@ -242,7 +242,7 @@ function afterApply(section, result) {
     if (ok) {
       post("/api/volume/confirm-usb-disabled").then(() => toast("USB 0 dB pass-through confirmed"));
     } else {
-      toast("Output stays muted until USB 0 dB pass-through is confirmed", "error");
+      toast("Output stays muted. Use the red banner at the top of the page to confirm when ready.", "error");
     }
   }
   if (section === "volume") {
