@@ -175,3 +175,6 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); background: rgba(88, 166, 255, 0.12); } 100% { box-shadow: 0 0 0 0 transparent; } }
 .field.generated .field-label::after { content: "auto"; margin-left: 6px; font-size: 0.65rem; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 5px; }
 #dba-status { margin-top: 16px; }
+#dba-slave { margin-top: 4px; }
+#dba-slave.ok::before { content: "\25CF  "; color: var(--good); }
+#dba-slave.warn::before { content: "\25CF  "; color: #d29922; }
