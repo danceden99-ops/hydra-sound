@@ -12,12 +12,48 @@ import subprocess
 import threading
 import time
 
+import numpy as np
 from app.config import DBAConfig, PTPConfig
 
 logger = logging.getLogger(__name__)
 
 SAP_GROUP = "224.2.127.254"
 SAP_PORT = 9875
+
+_L24_MIN, _L24_MAX = -(1 << 23), (1 << 23) - 1
+_dither_local = threading.local()
+
+
+def _dither_rng() -> np.random.Generator:
+    """Per-thread generator: numpy generators are not safe to share between threads."""
+    rng = getattr(_dither_local, "rng", None)
+    if rng is None:
+        rng = _dither_local.rng = np.random.default_rng()
+    return rng
+
+
+def s32_to_l24_be(pcm_le: bytes, rng: np.random.Generator | None = None) -> bytes:
+    """S32_LE -> big-endian L24, rounding to 24 bits with TPDF dither.
+
+    Plain truncation of the low 8 bits is correlated with the signal (distortion on quiet
+    passages and fades). The sample is instead rounded to nearest after adding triangular dither
+    of +/-1 LSB (24-bit), which makes the error signal-independent noise at about -144 dBFS.
+    Audio that is already 24-bit (the low byte of every sample is zero) is passed through bit
+    exactly, with no dither, so digital silence stays digital silence.
+    """
+    x = np.frombuffer(pcm_le, dtype="<i4")
+    out = np.empty(x.size * 3, dtype=np.uint8)
+    if not (x & 0xFF).any():
+        v = x >> 8
+    else:
+        r = rng if rng is not None else _dither_rng()
+        # Sum of two uniform 0..255 draws, centred: triangular, +/-255 (= +/-1 LSB of 24 bit).
+        d = r.integers(0, 256, x.size) + r.integers(0, 256, x.size) - 255
+        v = np.clip((x.astype(np.int64) + d + 128) >> 8, _L24_MIN, _L24_MAX)
+    out[0::3] = (v >> 16) & 0xFF
+    out[1::3] = (v >> 8) & 0xFF
+    out[2::3] = v & 0xFF
+    return out.tobytes()
 
 
 def build_aes67_sdp(
@@ -81,7 +117,10 @@ def encode_pcm_to_aes67(
     in_sample_bytes: int = 3,
     encoding: str = "L24",
 ) -> bytes:
-    """Convert little-endian PCM (S16_LE / S24_3LE / S32_LE) to big-endian AES67 L16/L24."""
+    """Convert little-endian PCM (S16_LE / S24_3LE / S32_LE) to big-endian AES67 L16/L24.
+
+    S32_LE to L24 is dithered (see ``s32_to_l24_be``); every other conversion is bit exact.
+    """
     if encoding == "L16":
         if in_sample_bytes != 2:
             raise ValueError("L16 encoding expects 2-byte S16_LE input")
@@ -98,13 +137,7 @@ def encode_pcm_to_aes67(
         out[2::3] = pcm_le[0::3]
         return bytes(out)
     if in_sample_bytes == 4:
-        # S32_LE -> take top 24 bits (bytes 1, 2, 3) in big-endian order (3, 2, 1)
-        n_samples = len(pcm_le) // 4
-        out = bytearray(n_samples * 3)
-        out[0::3] = pcm_le[3::4]
-        out[1::3] = pcm_le[2::4]
-        out[2::3] = pcm_le[1::4]
-        return bytes(out)
+        return s32_to_l24_be(pcm_le[: len(pcm_le) // 4 * 4])
     raise ValueError(f"Unsupported input sample width: {in_sample_bytes}")
 
 
