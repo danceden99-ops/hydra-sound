@@ -6,6 +6,7 @@ import { ApiError, post } from "./api.js";
 import { clear, h, toast } from "./dom.js";
 import { BUS_PREFIX, clearPending, hasPending } from "./pending.js";
 import { bus, refreshConfig, state, subscribe } from "./store.js";
+import { describeDraft, MC_PATH } from "../views/configure/multichannel.js";
 
 const LABELS = {
   "device.device_id": "Output device",
@@ -93,6 +94,7 @@ function labelFor(path) {
     return `${SOURCE_NAMES[parts[1]] || parts[1]}: ${humanize(parts.slice(2).join(" "))}`;
   }
   if (path === "system.node_role") return "Node role";
+  if (path === MC_PATH) return "Multichannel routing";
   return `${ROOT_PREFIX[parts[0]] || parts[0]}: ${humanize(parts.slice(1).join(" "))}`;
 }
 
@@ -117,6 +119,9 @@ export function describe(path, entry) {
   if (isSecret(path)) {
     from = entry.base ? "set" : "not set";
     to = "changed";
+  } else if (path === MC_PATH) {
+    from = entry.base?.enabled ? "on" : "off";
+    to = describeDraft(entry.value);
   } else if (key === "sdp") {
     from = entry.base ? "set" : "none";
     to = entry.value ? "set" : "cleared";
@@ -140,6 +145,7 @@ export const IMPACT_TEXT = {
 export function impact(path) {
   if (!path.startsWith(BUS_PREFIX)) {
     const section = sectionOf(path);
+    if (section === "multichannel") return "restart";
     return section === "renderers" ? "source" : section === "sync" ? "sync" : section === "network" ? "network" : "live";
   }
   const key = sub(path);
@@ -191,6 +197,7 @@ const BUILDERS = {
       presets: state.config.eq_presets,
     };
   },
+  multichannel: () => state.pending.get(MC_PATH).value,
   renderers: () => merged("renderers"),
   ir: () => merged("ir"),
   network: () => merged("network"),
@@ -213,7 +220,7 @@ const BUILDERS = {
   },
 };
 // Order is enforced by the server too; this only orders the confirmations and the list.
-const ORDER = ["device", "volume", "eq", "renderers", "sync", "system", "ir", "home_assistant", "network"];
+const ORDER = ["device", "volume", "eq", "multichannel", "renderers", "sync", "system", "ir", "home_assistant", "network"];
 
 function confirmations(present) {
   if (present.has("sync") && state.pending.has("system.node_role")) {

@@ -185,3 +185,15 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 #dba-slave { margin-top: 4px; }
 #dba-slave.ok::before { content: "\25CF  "; color: var(--good); }
 #dba-slave.warn::before { content: "\25CF  "; color: #d29922; }
+/* multichannel */
+#block-multichannel h4 { margin: 16px 0 4px; font-size: 0.95rem; }
+.mcgrid { border-collapse: collapse; margin: 6px 0 4px; }
+.mcgrid th, .mcgrid td { border: 1px solid var(--border); padding: 6px 10px; text-align: center; font-size: 0.9rem; }
+.mcgrid tbody th { text-align: left; font-weight: 500; }
+.mcbuses { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.mcbus { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; }
+.mcbus-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.mcbus-name { font-weight: 600; flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font: inherit; }
+.mcproblems { margin: 8px 0; padding-left: 22px; }
+#mc-add-bus { margin-top: 10px; }
+#mc-layout { margin-top: 8px; }

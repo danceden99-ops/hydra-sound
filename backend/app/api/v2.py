@@ -11,8 +11,9 @@ import logging
 from typing import Any, Literal
 
 from app.api import routes as classic
+from app.audio import multichannel as mc_audio
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
-from app.config import HydraConfig
+from app.config import HydraConfig, MultichannelConfig, OutputBusConfig
 from app.settings_index import settings_index
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
@@ -103,9 +104,150 @@ async def get_output_yaml(
     return PlainTextResponse(header + text, media_type="text/yaml")
 
 
+# --------------------------------------------------------------------------- multichannel
+
+# Bus fields the multichannel settings own. Bus 1's Room EQ stays with the Room EQ settings, and
+# every bus's device / volume are left alone (Bus 1's are the master settings).
+_MC_BUS_FIELDS = (
+    "name", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted",
+    "aes67_multicast_group", "aes67_port", "aes67_stream_name",
+)
+_MC_EQ_FIELDS = ("eq_enabled", "eq_preset_id")
+
+
+class MultichannelBusUpdate(BaseModel):
+    id: str
+    name: str = "Bus"
+    eq_enabled: bool = False
+    eq_preset_id: str | None = None
+    transport: str = "local"
+    channel_offset: int = 0
+    trim_db: float = 0.0
+    delay_ms: float = 0.0
+    polarity_inverted: bool = False
+    muted: bool = False
+    aes67_multicast_group: str = ""
+    aes67_port: int = 5004
+    aes67_stream_name: str = ""
+
+
+class MultichannelUpdateRequest(BaseModel):
+    multichannel: MultichannelConfig
+    buses: list[MultichannelBusUpdate]
+
+
+def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> HydraConfig:
+    """The config with the multichannel settings applied, fully validated (422 on errors)."""
+    current = {b.id: b for b in cfg.outputs}
+    if not body.buses or body.buses[0].id != "bus1":
+        raise HTTPException(status_code=422, detail=["The bus list must start with bus1 (Main)."])
+    outputs = []
+    for upd in body.buses:
+        base = current.get(upd.id) or OutputBusConfig(id=upd.id, name=upd.name)
+        data = base.model_dump()
+        fields = _MC_BUS_FIELDS + (() if upd.id == "bus1" else _MC_EQ_FIELDS)
+        data.update({k: getattr(upd, k) for k in fields})
+        outputs.append(data)
+    data = cfg.model_dump()
+    data["outputs"] = outputs
+    data["multichannel"] = body.multichannel.model_dump()
+    try:
+        new = HydraConfig.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[f"{'.'.join(str(p) for p in e['loc'])}: {str(e['msg']).removeprefix('Value error, ')}" for e in exc.errors()],
+        ) from exc
+    found = mc_audio.problems(new)
+    if found:
+        raise HTTPException(status_code=422, detail=found)
+    return new
+
+
+async def update_multichannel_config(body: MultichannelUpdateRequest, request: Request) -> dict:
+    """Save the multichannel settings and rebuild the audio path (one restart of the output)."""
+    from app.main import sync_multichannel_runtime
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    was_on = cfg.multichannel.enabled
+    new = _merge_multichannel(cfg, body)
+    usb_in = state.orchestrator.renderers.get("usb_input")
+    input_b_live = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
+    if input_b_live:
+        await classic.toggle_usb_input_routing(classic.USBInputToggleRequest(active=False), request)
+    cfg.outputs = new.outputs
+    cfg.multichannel = new.multichannel
+    state.config_store.save(cfg)
+    logger.info(
+        "Multichannel %s: %d bus(es), clock %s, routing A->%s B->%s",
+        "on" if cfg.multichannel.enabled else "off",
+        len(cfg.outputs),
+        cfg.multichannel.clock_source,
+        ",".join(cfg.multichannel.matrix.get("input_a", [])) or "-",
+        ",".join(cfg.multichannel.matrix.get("input_b", [])) or "-",
+    )
+    state.orchestrator.start_enabled_renderers(cfg)
+    if cfg.volume.mode != "hardware":
+        await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
+    if input_b_live:
+        await classic.toggle_usb_input_routing(classic.USBInputToggleRequest(active=True), request)
+    clock = await sync_multichannel_runtime(state, cfg) if (cfg.multichannel.enabled or was_on) else {}
+    return {"ok": True, "multichannel": mc_audio.summary(cfg), "loopback_clock": clock}
+
+
+@router.get("/multichannel")
+async def get_multichannel(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    senders = getattr(state, "bus_senders", None)
+    return {
+        "settings": cfg.multichannel.model_dump(),
+        "buses": [b.model_dump(exclude={"device", "volume"}) for b in cfg.outputs],
+        "inputs": mc_audio.INPUT_LABELS,
+        "summary": mc_audio.summary(cfg),
+        "loopback_clock": getattr(state, "loopback_clock", {}),
+        "senders": senders.status() if senders else {},
+    }
+
+
+@router.post("/multichannel/check")
+async def check_multichannel(body: MultichannelUpdateRequest, request: Request) -> dict:
+    """Validate unsaved multichannel settings: the problems, and the layout they would give."""
+    cfg: HydraConfig = request.app.state.config_store.get()
+    try:
+        new = _merge_multichannel(cfg, body)
+    except HTTPException as exc:
+        return {"ok": False, "problems": exc.detail if isinstance(exc.detail, list) else [str(exc.detail)]}
+    return {"ok": True, "problems": [], "summary": mc_audio.summary(new)}
+
+
+@router.put("/multichannel")
+async def put_multichannel(body: MultichannelUpdateRequest, request: Request) -> dict:
+    return await update_multichannel_config(body, request)
+
+
+@router.get("/multichannel/camilladsp.yml", response_class=PlainTextResponse)
+async def get_multichannel_yaml(
+    request: Request,
+    input: Literal["input_a", "input_b"] = Query("input_a"),
+    rate: int = Query(48000, ge=8000, le=768000),
+) -> PlainTextResponse:
+    """The CamillaDSP config multichannel generates for one input (also when it is off, as a preview)."""
+    import yaml
+
+    cfg: HydraConfig = request.app.state.config_store.get()
+    data = mc_audio.build_multichannel_camilladsp_config(cfg, input, capture_rate=rate, bridge=input == "input_b", capture_device="hw:Loopback,1,0" if input == "input_a" else (cfg.renderers.usb_input.device_id or "hw:0,0"))
+    head = f"# Hydra Sound multichannel - {mc_audio.INPUT_LABELS[input]}, capture {rate} Hz ({'on' if cfg.multichannel.enabled else 'off: preview only'})\n"
+    probs = mc_audio.problems(cfg)
+    if probs:
+        head += "".join(f"# problem: {p}\n" for p in probs)
+    return PlainTextResponse(head + yaml.safe_dump(data, sort_keys=False), media_type="text/yaml")
+
+
 # --------------------------------------------------------------------------- batch apply
 
-SectionName = Literal["device", "volume", "eq", "renderers", "sync", "system", "ir", "home_assistant", "network"]
+SectionName = Literal["device", "volume", "eq", "multichannel", "renderers", "sync", "system", "ir", "home_assistant", "network"]
 
 # section -> (request model, classic handler). The order is the order they are applied in:
 # audio first, the network last so a dropped connection cannot strand the others.
@@ -113,6 +255,7 @@ _SECTIONS: dict[str, tuple[type[BaseModel], Any]] = {
     "device": (classic.AudioOutputConfig, classic.update_audio_config),
     "volume": (classic.VolumeConfig, classic.update_volume_config),
     "eq": (classic.RoomEQConfig, classic.update_eq_config),
+    "multichannel": (MultichannelUpdateRequest, update_multichannel_config),
     "renderers": (classic.RenderersConfig, classic.update_renderers_config),
     "sync": (classic.DBAConfigUpdateRequest, classic.update_dba_config),
     "system": (classic.SystemConfig, classic.update_system_config),

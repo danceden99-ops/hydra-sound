@@ -686,7 +686,7 @@ class USBInputRenderer(RendererAdapter):
             # Both route_to_output AND forward_aes67 enabled -> single arecord fan-out
             if needs_dsp:
                 orchestrator.pipeline.camilla.start(
-                    cfg.audio, cfg.volume, capture_rate=rate, eq_cfg=cfg.eq
+                    cfg.audio, cfg.volume, capture_rate=rate, eq_cfg=cfg.eq, input_id="input_b"
                 )
                 out_dev = LOOPBACK_PLAYBACK_DEVICE
                 mode = "relay_dsp"

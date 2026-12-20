@@ -1,0 +1,283 @@
+// Configure -> Output & DSP -> Multichannel (2 in / 4 out).
+//
+// Off by default: the block shows one switch and the page stays 1 in / 1 out. When on, it edits
+// the multichannel device, the clock, up to four output buses and the 2 x 4 routing grid.
+// Edits are one pending change ("multichannel": the whole draft) applied by the Apply bar
+// (section "multichannel" of POST /api/v2/apply); the draft is checked as you edit.
+
+import { get, post } from "../../core/api.js";
+import { cachedDevices, loadDevices } from "../../core/audio-info.js";
+import { clear, h } from "../../core/dom.js";
+import { help } from "../../core/forms.js";
+import { setValue } from "../../core/pending.js";
+import { state } from "../../core/store.js";
+
+export const MC_PATH = "multichannel";
+export const INPUTS = [
+  ["input_a", "A", "Streaming sources"],
+  ["input_b", "B", "Line / S/PDIF / USB input"],
+];
+const MAX_BUSES = 4;
+const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
+const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name"];
+
+/** The saved settings in the shape PUT /api/v2/multichannel takes. */
+export function savedDraft(cfg = state.config) {
+  return {
+    multichannel: structuredClone(cfg?.multichannel || { enabled: false, matrix: { input_a: ["bus1"], input_b: ["bus1"] } }),
+    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k]]))),
+  };
+}
+
+/** The draft being edited: the pending one, else the saved one. */
+export function currentDraft() {
+  const p = state.pending.get(MC_PATH);
+  return p ? structuredClone(p.value) : savedDraft();
+}
+
+/** One line for the Apply bar. */
+export function describeDraft(d) {
+  if (!d?.multichannel?.enabled) return "off (1 in / 1 out)";
+  const routed = (id) => (d.multichannel.matrix[id] || []).length;
+  return `on, ${d.buses.length} bus${d.buses.length === 1 ? "" : "es"}, A\u2192${routed("input_a")} B\u2192${routed("input_b")}`;
+}
+
+function commit(d) {
+  // Back to exactly what is saved: no pending change.
+  if (JSON.stringify(d) === JSON.stringify(savedDraft())) setValue(MC_PATH, state.config?.multichannel);
+  else setValue(MC_PATH, d);
+}
+
+function nextBusId(d) {
+  for (let i = 2; i <= MAX_BUSES; i++) if (!d.buses.some((b) => b.id === `bus${i}`)) return `bus${i}`;
+  return null;
+}
+
+function freePair(d) {
+  const used = new Set(d.buses.filter((b) => b.transport === "local").map((b) => b.channel_offset));
+  for (let o = 0; o + 1 < (d.multichannel.device_channels || 8); o += 2) if (!used.has(o)) return o;
+  return 0;
+}
+
+const field = (label, control, hint) => h("label", { class: "field" }, h("span", { class: "field-label" }, label, hint ? help(hint) : null), control);
+
+function input(type, valueNow, onChange, attrs = {}) {
+  const el = h("input", { type, value: valueNow ?? "", ...attrs });
+  el.addEventListener("change", () => onChange(type === "number" ? Number(el.value) : el.value));
+  return el;
+}
+
+function checkbox(checked, onChange, attrs = {}) {
+  const el = h("input", { type: "checkbox", checked: Boolean(checked), ...attrs });
+  el.addEventListener("change", () => onChange(el.checked));
+  return el;
+}
+
+function choose(options, current, onChange, attrs = {}) {
+  const el = h("select", attrs, options.map(([v, l]) => h("option", { value: String(v), selected: String(v) === String(current ?? "") }, l)));
+  el.addEventListener("change", () => onChange(el.value));
+  return el;
+}
+
+function busEditor(d, bus, edit) {
+  const set = (k, v) => edit((x) => { x.buses.find((b) => b.id === bus.id)[k] = v; });
+  const presets = state.config?.eq_presets || [];
+  const isMain = bus.id === "bus1";
+  const where =
+    bus.transport === "aes67"
+      ? [
+          field("Multicast group", input("text", bus.aes67_multicast_group, (v) => set("aes67_multicast_group", v.trim()), { placeholder: "239.69.30.1", "aria-label": `${bus.name} multicast group` }), "The remote Hydra node listens to this group (Configure \u2192 Sources \u2192 AES67 receiver on that box)."),
+          field("Port", input("number", bus.aes67_port, (v) => set("aes67_port", v), { min: 1024, max: 65535 })),
+          field("Stream name", input("text", bus.aes67_stream_name, (v) => set("aes67_stream_name", v), { maxlength: 40, placeholder: `Hydra Sound ${bus.name}` })),
+        ]
+      : [
+          field(
+            "Channels",
+            choose(
+              Array.from({ length: Math.max(1, Math.floor((d.multichannel.device_channels || 8) / 2)) }, (_, i) => [i * 2, `${i * 2 + 1}\u2013${i * 2 + 2}`]),
+              bus.channel_offset,
+              (v) => set("channel_offset", Number(v)),
+              { "aria-label": `${bus.name} channels`, dataset: { busChannels: bus.id } }
+            )
+          ),
+        ];
+  return h(
+    "div",
+    { class: "mcbus", dataset: { bus: bus.id } },
+    h(
+      "div",
+      { class: "mcbus-head" },
+      input("text", bus.name, (v) => set("name", v.trim() || bus.id), { maxlength: 40, "aria-label": "Bus name", class: "mcbus-name" }),
+      h("span", { class: "muted small" }, bus.id),
+      isMain ? null : h("button", { class: "btn btn-sm", type: "button", dataset: { removeBus: bus.id }, onclick: () => edit((x) => { x.buses = x.buses.filter((b) => b.id !== bus.id); for (const k of Object.keys(x.multichannel.matrix)) x.multichannel.matrix[k] = x.multichannel.matrix[k].filter((id) => id !== bus.id); }) }, "Remove")
+    ),
+    h(
+      "div",
+      { class: "fields" },
+      field("Goes to", choose([["local", "Channels on the multichannel device"], ["aes67", "Remote Hydra node (AES67)"]], bus.transport, (v) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.transport = v; if (v === "local") b.channel_offset = freePair(x); }), { dataset: { busTransport: bus.id } })),
+      ...where,
+      isMain
+        ? field("Room EQ", h("span", { class: "muted small" }, "Set in the Room EQ block above (Bus 1)."))
+        : field(
+            "Room EQ preset",
+            choose([["", "None"], ...presets.map((p) => [p.id, `${p.name}${p.left_impulse_path || p.right_impulse_path ? " (FIR)" : ""}`])], bus.eq_enabled ? bus.eq_preset_id : "", (v) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.eq_preset_id = v || null; b.eq_enabled = Boolean(v); }), { dataset: { busEq: bus.id } }),
+            "Only one bus can use a FIR preset; the others get matching delay automatically."
+          ),
+      field("Trim", h("span", { class: "with-unit" }, input("number", bus.trim_db, (v) => set("trim_db", Math.max(-40, Math.min(0, v || 0))), { min: -40, max: 0, step: 0.5 }), h("span", { class: "unit" }, "dB"))),
+      field("Delay", h("span", { class: "with-unit" }, input("number", bus.delay_ms, (v) => set("delay_ms", Math.max(0, Math.min(500, v || 0))), { min: 0, max: 500, step: 0.01 }), h("span", { class: "unit" }, "ms")), "Added to any FIR alignment delay."),
+      field("Polarity inverted", checkbox(bus.polarity_inverted, (v) => set("polarity_inverted", v))),
+      field("Muted", checkbox(bus.muted, (v) => set("muted", v)))
+    )
+  );
+}
+
+function routingGrid(d, edit) {
+  return h(
+    "table",
+    { class: "mcgrid", id: "mc-matrix" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Input \u2193 / Bus \u2192"), d.buses.map((b) => h("th", {}, b.name)))),
+    h(
+      "tbody",
+      {},
+      INPUTS.map(([id, letter, label]) =>
+        h(
+          "tr",
+          {},
+          h("th", {}, `${letter}: ${label}`),
+          d.buses.map((b) =>
+            h(
+              "td",
+              {},
+              checkbox((d.multichannel.matrix[id] || []).includes(b.id), (on) => edit((x) => { const list = x.multichannel.matrix[id] || []; x.multichannel.matrix[id] = on ? [...new Set([...list, b.id])] : list.filter((y) => y !== b.id); }), { "aria-label": `${label} to ${b.name}`, dataset: { route: `${id}:${b.id}` } })
+            )
+          )
+        )
+      )
+    )
+  );
+}
+
+export function mountMultichannel(host) {
+  let checkSeq = 0;
+  const problemsBox = h("div", { id: "mc-problems" });
+  const layoutBox = h("div", { id: "mc-layout", class: "muted small" });
+
+  async function check(d) {
+    const mine = ++checkSeq;
+    if (!d.multichannel.enabled) return clear(problemsBox), clear(layoutBox);
+    let r;
+    try {
+      r = await post("/api/v2/multichannel/check", d);
+    } catch {
+      return;
+    }
+    if (mine !== checkSeq) return;
+    clear(problemsBox, r.problems.length ? h("ul", { class: "note warn mcproblems" }, r.problems.map((p) => h("li", {}, p))) : null);
+    clear(
+      layoutBox,
+      r.summary
+        ? [
+            `${r.summary.total_channels} output channels${r.summary.fixed_rate ? ` at ${r.summary.fixed_rate / 1000} kHz` : " (rate follows the playing input)"}. `,
+            r.summary.buses.map((b) => `${b.name}: ${b.transport === "aes67" ? `AES67 via ${b.loopback}` : `ch ${b.channels.join("\u2013")}`}${b.fir ? `, FIR ${b.fir_latency_ms} ms` : ""}`).join(" \u00b7 "),
+          ]
+        : null
+    );
+  }
+
+  function edit(fn) {
+    const d = currentDraft();
+    fn(d);
+    commit(d);
+    render();
+  }
+
+  // Rebuilding replaces the controls; put focus back on the same control (Tab between fields).
+  function focusKey(el) {
+    if (!el || !host.contains(el)) return null;
+    if (el.id) return `#${CSS.escape(el.id)}`;
+    const attr = [...el.attributes].find((a) => a.name === "aria-label" || a.name.startsWith("data-"));
+    if (!attr) return null;
+    const bus = el.closest("[data-bus]")?.dataset.bus;
+    return `${bus ? `[data-bus="${bus}"] ` : ""}[${attr.name}="${CSS.escape(attr.value)}"]`;
+  }
+
+  function render() {
+    const key = focusKey(document.activeElement);
+    draw();
+    if (key) host.querySelector(key)?.focus();
+  }
+
+  function draw() {
+    const d = currentDraft();
+    const mc = d.multichannel;
+    const on = Boolean(mc.enabled);
+    const pending = state.pending.has(MC_PATH);
+    const toggleEl = h("span", { class: "switch" }, checkbox(on, (v) => edit((x) => { x.multichannel.enabled = v; }), { id: "mc-enabled" }), h("span", { class: "slider" }));
+    const head = h("header", {}, h("h3", {}, "Multichannel (2 in / 4 out)"), h("span", { class: "summary" }, describeDraft(d)));
+    const intro = h(
+      "div",
+      { class: "fields" },
+      h("label", { class: `field${pending ? " is-pending" : ""}` }, h("span", { class: "field-label" }, "Use multichannel routing", help("Route the streaming sources (Input A) and the line / S/PDIF / USB input (Input B) to up to four stereo output buses, each with its own Room EQ, trim, delay and polarity. One input plays at a time. Off keeps the normal single output.")), toggleEl)
+    );
+    if (!on) {
+      clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."))));
+      check(d);
+      return;
+    }
+    const devs = cachedDevices() || [];
+    const devOptions = [["", "\u2014 choose the multichannel interface \u2014"], ...devs.map((x) => [x.id, x.name || x.id])];
+    if (mc.device_id && !devs.some((x) => x.id === mc.device_id)) devOptions.splice(1, 0, [mc.device_id, mc.device_name || mc.device_id]);
+    const setMc = (k, v) => edit((x) => { x.multichannel[k] = v; });
+    const settings = h(
+      "div",
+      { class: "fields" },
+      field("Multichannel device", choose(devOptions, mc.device_id, (v) => edit((x) => { x.multichannel.device_id = v; x.multichannel.device_name = devs.find((y) => y.id === v)?.name || v; }), { id: "mc-device" }), "Local buses are channel pairs on this device, e.g. the RME Digiface USB in class-compliant mode."),
+      field("Device channels", input("number", mc.device_channels, (v) => setMc("device_channels", Math.max(2, Math.min(64, Math.round(v / 2) * 2 || 8))), { min: 2, max: 64, step: 2, id: "mc-channels" }), "How many channels the device opens with. On the RME Digiface it depends on the rate: ADAT carries 8 channels per port at 44.1/48 kHz and 4 at 88.2/96 kHz."),
+      field("Output format", choose([["S32_LE", "32-bit (S32_LE)"], ["S24_3_LE", "24-bit packed (S24_3_LE)"], ["S24_4_LE", "24-bit in 32 (S24_4_LE)"], ["S16_LE", "16-bit (S16_LE)"]], mc.output_format, (v) => setMc("output_format", v))),
+      field("Clock source", choose([["follow_active", "Follow the playing input"], ["input_a", "Input A (fixed rate)"], ["input_b", "Input B (fixed rate)"]], mc.clock_source, (v) => setMc("clock_source", v), { id: "mc-clock" }), "Fixed: the outputs always run at that input's rate and the other input is resampled. Needed for AES67 buses, and keeps an interface like the Digiface from switching rate and channel count."),
+      mc.clock_source === "input_a" ? field("Input A rate", choose(RATES.map((r) => [r, `${r / 1000} kHz`]), mc.input_a_rate, (v) => setMc("input_a_rate", Number(v)), { id: "mc-rate-a" })) : null,
+      mc.clock_source === "input_b" ? field("Input B rate", h("span", { class: "muted small" }, `${(state.config?.renderers?.usb_input?.sample_rate || 48000) / 1000} kHz (Configure \u2192 Sources \u2192 Line / S/PDIF / USB input)`)) : null
+    );
+    const add = d.buses.length < MAX_BUSES
+      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "" }); }) }, "+ Add output bus")
+      : null;
+    clear(
+      host,
+      h(
+        "section",
+        { class: "block", id: "block-multichannel" },
+        head,
+        h(
+          "div",
+          { class: "block-body" },
+          intro,
+          settings,
+          h("h4", {}, "Routing"),
+          h("p", { class: "muted small" }, "Which buses each input plays to. One input plays at a time (the stream lock decides which)."),
+          routingGrid(d, edit),
+          h("h4", {}, "Output buses"),
+          h("div", { class: "mcbuses" }, d.buses.map((b) => busEditor(d, b, edit))),
+          add,
+          layoutBox,
+          problemsBox,
+          h("p", { class: "muted small" }, "Bus 1's device, volume and resampling settings above act as the master settings: master volume, USB speaker protection and headroom apply to every bus.")
+        )
+      )
+    );
+    check(d);
+  }
+
+  loadDevices().then(render).catch(() => {});
+  render();
+  return render;
+}
+
+/** Signal-flow output node when multichannel is on. */
+export function flowOutputLine(cfg) {
+  const d = savedDraft(cfg);
+  return { line: `${d.buses.length} output bus${d.buses.length === 1 ? "" : "es"}`, detail: cfg.multichannel.device_name || cfg.multichannel.device_id || "" };
+}
+
+export async function multichannelYaml(inputId = "input_a") {
+  return get(`/api/v2/multichannel/camilladsp.yml?input=${inputId}`);
+}

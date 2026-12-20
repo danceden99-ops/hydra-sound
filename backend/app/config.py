@@ -488,13 +488,33 @@ _SECTION_ORDER = (
 )
 
 
+BusTransport = Literal["local", "aes67"]
+MULTICHANNEL_MAX_BUSES = 4
+MULTICHANNEL_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
+
+
+def _check_ipv4_multicast(v: str, what: str) -> str:
+    v = v.strip()
+    if not v:
+        return v
+    try:
+        addr = ipaddress.IPv4Address(v)
+    except ValueError as exc:
+        raise ValueError(f"{what} must be a valid IPv4 address") from exc
+    if not addr.is_multicast:
+        raise ValueError(f"{what} must be a multicast address (224.0.0.0/4)")
+    return v
+
+
 class OutputBusConfig(BaseModel):
     """One output bus: its device, volume settings and Room EQ selection.
 
-    Names follow docs/Hydra Sound Multichannel Enhancement Architecture.md so the
-    schema is designed once. Until the multichannel matrix work there is exactly one
-    bus, ``bus1`` ("Main"). The DSP chain is derived from these settings (see
-    ``app.audio.bus``), not stored, so it can never disagree with the generated YAML.
+    Names follow docs/Hydra Sound Multichannel Enhancement Architecture.md. Without
+    multichannel there is exactly one active bus, ``bus1`` ("Main"). With multichannel on
+    (``HydraConfig.multichannel``) up to four buses are used; ``bus1``'s device and volume
+    settings then act as the master settings (resampling, headroom, master volume) and the
+    per-bus fields below choose where the bus goes and how it is trimmed. The DSP chain is
+    derived from these settings (see ``app.audio.bus`` / ``app.audio.multichannel``).
     """
 
     id: str = "bus1"
@@ -504,6 +524,83 @@ class OutputBusConfig(BaseModel):
     eq_enabled: bool = False
     # References an entry in HydraConfig.eq_presets (the shared library).
     eq_preset_id: str | None = None
+    # ---- multichannel only (ignored while HydraConfig.multichannel.enabled is false)
+    # "local": a channel pair on the multichannel device; "aes67": a stereo AES67 stream to a
+    # remote Hydra node, which plays it (and may run its own processing, like the DBA slave).
+    transport: BusTransport = "local"
+    # First channel of the pair on the multichannel device (0, 2, 4, ...).
+    channel_offset: int = Field(default=0, ge=0, le=62)
+    trim_db: float = Field(default=0.0, ge=-40.0, le=0.0)
+    delay_ms: float = Field(default=0.0, ge=0.0, le=500.0)
+    polarity_inverted: bool = False
+    muted: bool = False
+    aes67_multicast_group: str = ""
+    aes67_port: int = Field(default=5004, ge=1024, le=65535)
+    aes67_stream_name: str = Field(default="", max_length=40)
+
+    @field_validator("aes67_multicast_group")
+    @classmethod
+    def _check_bus_group(cls, v: str) -> str:
+        return _check_ipv4_multicast(v, "AES67 multicast group")
+
+    @field_validator("channel_offset")
+    @classmethod
+    def _even_offset(cls, v: int) -> int:
+        if v % 2:
+            raise ValueError("the first channel of a stereo pair must be even (0, 2, 4, ...)")
+        return v
+
+
+MultichannelInput = Literal["input_a", "input_b"]
+ClockSource = Literal["follow_active", "input_a", "input_b"]
+
+
+class MultichannelConfig(BaseModel):
+    """2 stereo inputs / up to 4 stereo output buses (off by default: 1 in / 1 out).
+
+    Input A is the streaming sources (Spotify, Qobuz, AirPlay, ...); Input B is the
+    Line / S/PDIF / USB / Dante input. One input plays at a time (the normal stream lock);
+    ``matrix`` says which buses each input feeds.
+    """
+
+    enabled: bool = False
+    # The multichannel interface, e.g. "hw:CARD=DigifaceUSB,DEV=0" (RME Digiface USB in
+    # class-compliant mode). Local buses are channel pairs on it.
+    device_id: str = ""
+    device_name: str = ""
+    # Channels the device is opened with. On the RME Digiface this depends on the rate
+    # (ADAT carries 8 channels per port at 44.1/48 kHz, 4 at 88.2/96 kHz).
+    device_channels: int = Field(default=8, ge=2, le=64)
+    # CamillaDSP sample format names (S24_3_LE = packed 3 bytes, S24_4_LE = 24 bits in 4 bytes).
+    output_format: Literal["S16_LE", "S24_3_LE", "S24_4_LE", "S32_LE"] = "S32_LE"
+    # follow_active: the outputs run at the playing input's rate. input_a / input_b: the
+    # outputs always run at that input's rate and the other input is resampled to it
+    # (keeps an interface like the Digiface from switching rate and channel count).
+    clock_source: ClockSource = "follow_active"
+    # Fixed rate used for the streaming sources when clock_source is input_a. Input B's rate
+    # is renderers.usb_input.sample_rate.
+    input_a_rate: int = 96000
+    matrix: dict[str, list[str]] = Field(default_factory=lambda: {"input_a": ["bus1"], "input_b": ["bus1"]})
+    aes67_encoding: Literal["L16", "L24"] = "L24"
+    aes67_ptime_ms: float = Field(default=1.0, ge=0.25, le=4.0)
+
+    @field_validator("input_a_rate")
+    @classmethod
+    def _check_rate(cls, v: int) -> int:
+        if v not in MULTICHANNEL_RATES:
+            raise ValueError(f"rate must be one of {', '.join(str(r) for r in MULTICHANNEL_RATES)}")
+        return v
+
+    @field_validator("matrix")
+    @classmethod
+    def _check_matrix(cls, v: dict[str, list[str]]) -> dict[str, list[str]]:
+        bad = [k for k in v if k not in ("input_a", "input_b")]
+        if bad:
+            raise ValueError(f"unknown input(s) in matrix: {', '.join(bad)}")
+        out = {"input_a": [], "input_b": []}
+        for k, ids in v.items():
+            out[k] = list(dict.fromkeys(ids))  # keep order, drop repeats
+        return out
 
 
 class RoomEQView:
@@ -637,8 +734,9 @@ def is_legacy_config_dict(data: object) -> bool:
 
 class HydraConfig(BaseModel):
     config_version: int = CONFIG_VERSION
-    # Exactly one bus today (Bus 1, "Main"); the matrix work will allow more.
+    # Bus 1 ("Main") always; up to four buses with multichannel (see MultichannelConfig).
     outputs: list[OutputBusConfig] = Field(default_factory=lambda: [OutputBusConfig()])
+    multichannel: MultichannelConfig = Field(default_factory=MultichannelConfig)
     # Shared Room EQ / FIR preset library; a bus references one by id.
     eq_presets: list[EQPreset] = Field(default_factory=list)
     ir: IRConfig = Field(default_factory=IRConfig)
@@ -657,11 +755,15 @@ class HydraConfig(BaseModel):
 
     @field_validator("outputs")
     @classmethod
-    def _exactly_one_bus(cls, value: list[OutputBusConfig]) -> list[OutputBusConfig]:
-        if len(value) != 1:
-            raise ValueError("exactly one output bus is supported (Bus 1)")
+    def _bus_ids(cls, value: list[OutputBusConfig]) -> list[OutputBusConfig]:
+        if not 1 <= len(value) <= MULTICHANNEL_MAX_BUSES:
+            raise ValueError(f"between 1 and {MULTICHANNEL_MAX_BUSES} output buses are supported")
         if value[0].id != "bus1":
-            raise ValueError("the output bus id must be 'bus1'")
+            raise ValueError("the first output bus id must be 'bus1'")
+        ids = [b.id for b in value]
+        allowed = {f"bus{i}" for i in range(1, MULTICHANNEL_MAX_BUSES + 1)}
+        if len(set(ids)) != len(ids) or not set(ids) <= allowed:
+            raise ValueError("bus ids must be unique and one of bus1..bus4")
         return value
 
     @model_validator(mode="after")

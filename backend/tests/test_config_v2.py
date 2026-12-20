@@ -209,9 +209,15 @@ def test_classic_constructor_keywords_still_work() -> None:
     assert cfg.outputs[0].eq_enabled is True
 
 
-def test_only_one_bus_is_accepted() -> None:
+def test_bus_list_rules() -> None:
+    # Up to four buses (multichannel); bus1 first, unique ids bus1..bus4.
+    assert len(HydraConfig.model_validate({"outputs": [{"id": "bus1"}, {"id": "bus2"}]}).outputs) == 2
     with pytest.raises(ValueError):
-        HydraConfig.model_validate({"outputs": [{"id": "bus1"}, {"id": "bus2"}]})
+        HydraConfig.model_validate({"outputs": [{"id": f"bus{i}"} for i in range(1, 6)]})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"outputs": [{"id": "bus1"}, {"id": "bus1"}]})
+    with pytest.raises(ValueError):
+        HydraConfig.model_validate({"outputs": [{"id": "bus2"}]})
     with pytest.raises(ValueError):
         HydraConfig.model_validate({"outputs": [{"id": "main"}]})
     with pytest.raises(ValueError):

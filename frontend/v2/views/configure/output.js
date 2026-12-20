@@ -8,6 +8,7 @@ import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
+import { mountMultichannel } from "./multichannel.js";
 
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
 const BITS = [16, 24, 32];
@@ -202,7 +203,11 @@ export function mount(el) {
   const body = h("div", { class: "blocks" });
   const summary = h("div", { class: "pathsummary", id: "path-summary" });
   const yamlBox = h("div", { class: "yaml" });
-  clear(el, h("h2", {}, "Output & DSP"), summary, body, yamlBox);
+  const mcHost = h("div", { class: "blocks", id: "mc-host" });
+  clear(el, h("h2", {}, "Output & DSP"), summary, body, mcHost, yamlBox);
+  // Multichannel needs CamillaDSP and a real output; not offered on a rear slave or AES67 bridge.
+  const mcAvailable = () => featureAvailable("output_dsp") && featureAvailable("room_eq") && state.config?.system?.node_role !== "slave_dba";
+  const renderMc = mcAvailable() ? mountMultichannel(mcHost) : () => {};
   let yamlShown = false;
 
   function renderBlocks() {
@@ -234,7 +239,9 @@ export function mount(el) {
     const pre = h("pre", { class: "yamltext" }, "Loading\u2026");
     yamlBox.append(h("p", { class: "muted small" }, "Generated from the saved settings (pending changes are not included). While playback is bit-perfect, CamillaDSP is bypassed and this is not running."), pre);
     try {
-      pre.textContent = await get("/api/v2/outputs/bus1/camilladsp.yml");
+      pre.textContent = state.config?.multichannel?.enabled
+        ? await get("/api/v2/multichannel/camilladsp.yml?input=input_a")
+        : await get("/api/v2/outputs/bus1/camilladsp.yml");
     } catch (err) {
       pre.textContent = `Could not load: ${err.message}`;
     }
@@ -249,6 +256,7 @@ export function mount(el) {
     if (kind === "config" || kind === "pending") {
       renderBlocks();
       renderSummary();
+      if (!mcHost.contains(document.activeElement) || document.activeElement === document.body) renderMc();
       if (kind === "config" && yamlShown) renderYaml();
     } else if (kind === "status") {
       renderSummary();
