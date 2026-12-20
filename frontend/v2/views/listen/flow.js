@@ -6,7 +6,7 @@ import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { loadDevices } from "../../core/audio-info.js";
 import { get } from "../../core/api.js";
-import { dbaStatusClass, dbaStatusText } from "../../core/dba-status.js";
+import { dbaStatusClass, dbaStatusText, slaveLine } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
 import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
@@ -160,7 +160,12 @@ export function mount(el) {
     dbaBanner.hidden = !dbaNode() || !dbaStatus;
     if (dbaBanner.hidden) return;
     dbaBanner.className = `pathsummary ${dbaStatusClass(dbaStatus)}`;
-    dbaBanner.textContent = dbaStatusText(dbaStatus);
+    const sl = slaveLine(dbaStatus);
+    clear(
+      dbaBanner,
+      h("div", {}, dbaStatusText(dbaStatus)),
+      sl ? h("div", { id: "dba-slave", class: sl.ok ? "ok" : "warn" }, sl.text) : null,
+    );
   }
   let alive = true;
   async function pollDba() {

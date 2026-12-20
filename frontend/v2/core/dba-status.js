@@ -35,3 +35,22 @@ export function dbaStatusText(st, { extras = false } = {}) {
   }
   return text;
 }
+
+// Master only: one line about the paired rear slave, from the master's own heartbeat poll
+// (slave_health). Returns null when this node has no paired slave. `ok` is true only when the
+// slave answers, has PTP locked and reports AES67 receive.
+export function slaveLine(st) {
+  if (st?.node_role !== "master" || !st.dba?.paired_slave_ip) return null;
+  const sl = st.slave_health || {};
+  const name = st.dba.paired_slave_name || st.dba.paired_slave_ip;
+  if (!sl.online) {
+    return { ok: false, text: `Rear slave ${name} \u00b7 ${sl.status === "unpaired" ? "not reachable" : sl.status || "offline"}` };
+  }
+  const locked = String(sl.ptp_lock_state || "").toUpperCase() === "SLAVE_LOCKED";
+  const rx = /RX/i.test(sl.aes67_status || "");
+  const bits = [`Rear slave ${name} connected`, locked ? "in sync" : `PTP ${sl.ptp_lock_state || "unknown"}`];
+  if (sl.ptp_offset_ns !== null && sl.ptp_offset_ns !== undefined) bits.push(`offset ${Math.round(sl.ptp_offset_ns)} ns`);
+  bits.push(rx ? "receiving AES67" : `AES67 ${sl.aes67_status || "idle"}`);
+  if (sl.rtt_ms) bits.push(`${sl.rtt_ms} ms`);
+  return { ok: locked && rx, text: bits.join(" \u00b7 ") };
+}
