@@ -15,6 +15,10 @@ for profile in full dba_slave aes67_bridge; do
     fail=1
     echo "--- server log ($profile) ---"; tail -30 "$tmp/server.log"
   fi
+  if [ "$profile" = full ] && ! node tools/ui_e2e/parity.mjs "http://localhost:$PORT"; then
+    fail=1
+    echo "--- server log (parity) ---"; tail -30 "$tmp/server.log"
+  fi
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   rm -rf "$tmp"

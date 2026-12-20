@@ -81,7 +81,16 @@ export function mount(el) {
       );
     });
     modulesBox = h("ul", { class: "modlist" }, rows);
-    clear(modSlot, card("modules", "Audio modules", `${mods.filter((m) => m.update_available).length} update(s)`, modulesBox, modOut));
+    let vban = null;
+    try {
+      vban = await get("/api/modules/vban-upstream");
+    } catch {
+      vban = null; // the GitHub lookup is optional; no notice when it fails
+    }
+    const vbanNote = vban?.newer_available
+      ? h("p", { class: "note warn", id: "vban-upstream-note" }, `VBAN: upstream ${vban.repo} has a newer release (${vban.latest_version}) than the one Hydra's built-in VBAN receiver was reviewed against (${vban.reviewed_version}). Review the upstream changes for protocol updates \u2014 Upstream newer, review.`)
+      : null;
+    clear(modSlot, card("modules", "Audio modules", `${mods.filter((m) => m.update_available).length} update(s)`, modulesBox, vbanNote, modOut));
   }
   let modStop = null;
   function pollModule() {
@@ -135,10 +144,10 @@ export function mount(el) {
   pollOs();
 
   // ---------------------------------------------------------------- firmware
-  (async () => {
+  async function loadFirmware(refresh = false) {
     let fw;
     try {
-      fw = await get("/api/system/firmware");
+      fw = await get(`/api/system/firmware${refresh ? "?refresh=true" : ""}`);
     } catch (err) {
       clear(fwSlot, card("fw", "Raspberry Pi firmware", "unavailable", h("p", { class: "note warn" }, errText(err))));
       return;
@@ -148,12 +157,19 @@ export function mount(el) {
           if (!window.confirm("Install the Raspberry Pi bootloader firmware update?\n\nA reboot is needed afterwards.")) return;
           const res = await post("/api/system/firmware/update");
           toast(res.message || (res.ok === false ? res.error || "Failed" : "Firmware update staged; reboot to finish"), res.ok === false ? "error" : "info");
+          await loadFirmware(false);
         }, { id: "fw-update", kind: "btn-primary" })
       : null;
+    const recheck = actionButton("Check again", async () => {
+      await loadFirmware(true);
+      toast("Firmware version checked");
+    }, { id: "fw-recheck" });
     clear(fwSlot, card("fw", "Raspberry Pi firmware", fw.supported ? fw.status : "not available",
       fw.supported ? facts([["Model", fw.model], ["Installed", fw.current], ["Latest", fw.latest]]) : h("p", { class: "muted" }, fw.message || "Not supported on this device."),
-      upd));
-  })();
+      fw.reboot_required ? h("p", { class: "note warn" }, "A reboot is needed to finish the firmware update (Maintain \u2192 System \u2192 Power).") : null,
+      h("div", { class: "btnrow" }, upd, fw.supported ? recheck : null)));
+  }
+  loadFirmware();
 
   return () => stops.forEach((s) => s());
 }

@@ -130,6 +130,62 @@ function trimControl(onNudge) {
   return { el, set, focused: () => el.contains(document.activeElement) };
 }
 
+// DBA actions that act immediately (like the trim slider): the PTP/network confidence test, re-sending the
+// DBA setup to both boxes, clearing the DBA filters, and (on a rear slave) leaving slave mode.
+function dbaActions(role) {
+  const out = h("div", { class: "confidence", id: "dba-action-out", role: "status", hidden: true });
+  const say = (...kids) => {
+    clear(out, ...kids);
+    out.hidden = false;
+  };
+  const action = (id, label, cls, run) => {
+    const b = h("button", { class: `btn ${cls}`.trim(), type: "button", id }, label);
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        await run();
+      } catch (err) {
+        toast(`${label} failed: ${err instanceof ApiError ? err.message : err}`, "error");
+      }
+      b.disabled = false;
+    });
+    return b;
+  };
+  const buttons = [];
+  if (role === "master") {
+    buttons.push(
+      action("dba-confidence", "Run PTP confidence test", "", async () => {
+        say("Running the master \u2194 slave PTP and network test (10 probes)\u2026");
+        const res = await post("/api/dba/confidence-test", { samples: 10 });
+        const cls = res.verdict === "PASS" ? "good" : res.verdict === "WARN" ? "warn" : "bad";
+        say(
+          h("p", {}, h("span", { class: `badge verdict-${cls}`, id: "dba-verdict" }, `Confidence test: ${res.verdict}`), ` ${res.target_ip}:${res.target_port}`),
+          h("ul", {}, (res.checks || []).map((c) => h("li", {}, h("strong", {}, `[${c.status}] ${c.name}: `), c.detail)))
+        );
+      }),
+      action("dba-apply", "Apply DBA to master and slave", "btn-primary", async () => {
+        const res = await post("/api/dba/apply");
+        toast(res.slave?.ok === false ? "Applied to the master; the slave did not accept it" : "DBA setup applied to the master and slave");
+      }),
+      action("dba-clear", "Disable and clear DBA filters", "btn-danger", async () => {
+        if (!window.confirm("Turn DBA off and delete the saved sweeps and filters? You can set it up again in the DBA wizard.")) return;
+        await post("/api/dba/clear");
+        toast("DBA filters cleared");
+      })
+    );
+  } else {
+    buttons.push(
+      action("dba-exit-slave", "Exit slave mode (switch to full mode)", "btn-danger", async () => {
+        if (!window.confirm("Switch this box back to a full standalone player and restart Hydra Sound (about 3 seconds)?")) return;
+        await post("/api/dba/switch-full-mode");
+        toast("Switching to full mode. Restarting\u2026");
+        setTimeout(() => location.reload(), 3500);
+      })
+    );
+  }
+  return h("section", { class: "block", id: "block-net-actions" }, h("header", {}, h("h3", {}, "DBA actions"), h("span", { class: "summary" }, "act immediately")), h("div", { class: "block-body" }, h("div", { class: "btnrow" }, buttons), out));
+}
+
 export function mount(el) {
   const blocks = h("div", { class: "blocks", id: "net-blocks" });
   const strip = h("div", { class: "pathsummary", id: "net-strip" }, "Checking sync\u2026");
@@ -143,6 +199,7 @@ export function mount(el) {
   const stopWifi = mountWifi(wifi);
 
   let lastStatus = null;
+  let builtRole = null;
   let nodesKey = "";
   let trim = null;
   let busyScan = false;
@@ -185,8 +242,9 @@ export function mount(el) {
       return;
     }
     const dba = st.dba || {};
-    if (!live.querySelector("#slave-trim")) {
-      // build once
+    if (!live.querySelector("#slave-trim") || builtRole !== role) {
+      // build once (again if the saved role changed)
+      builtRole = role;
       trim = trimControl(async (v) => {
         try {
           await post("/api/dba/nudge", { absorption_trim_db: v });
@@ -200,8 +258,10 @@ export function mount(el) {
         h("section", { class: "block", id: "block-net-trim" }, h("header", {}, h("h3", {}, role === "master" ? "Slave rear trim" : "Rear trim"), h("span", { class: "summary" }, "applies immediately")),
           h("div", { class: "block-body" }, trim.el,
             h("p", { class: "muted small" }, role === "master" ? "Absorption trim of the rear slave, sent to it as you adjust. The rear delay and polarity are set in the DBA wizard." : "Absorption trim of this rear box. The master can adjust it too."))),
-        h("section", { class: "block", id: "block-net-pair" }, h("header", {}, h("h3", {}, role === "master" ? "Pairing" : "Master"), h("span", { class: "summary", id: "pair-summary" })), h("div", { class: "block-body", id: "pair-body" }))
+        h("section", { class: "block", id: "block-net-pair" }, h("header", {}, h("h3", {}, role === "master" ? "Pairing" : "Master"), h("span", { class: "summary", id: "pair-summary" })), h("div", { class: "block-body", id: "pair-body" })),
+        dbaActions(role)
       );
+      nodesKey = "";
     }
     if (trim && !trim.focused()) trim.set(Number(dba.absorption_trim_db ?? 0), false);
     // pairing body: rebuild only when its content changes

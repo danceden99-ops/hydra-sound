@@ -8,6 +8,7 @@ import { ApiError, api, post, put } from "../../core/api.js";
 import { budgetView } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { eqChart } from "../../core/eq-chart.js";
 import { refreshConfig, state } from "../../core/store.js";
 
 const STEPS = ["Path", "Measure", "Import", "Turn on", "Verify & save"];
@@ -95,6 +96,12 @@ function presetsTab(host, reload) {
 
 function bandEditor(preset, reload) {
   const bands = preset.bands.map((b) => ({ ...b }));
+  const chart = eqChart();
+  let previewTimer = 0;
+  const preview = () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => chart.update({ ...preset, bands }), 250);
+  };
   const name = h("input", { type: "text", id: "eq-edit-name", value: preset.name, "aria-label": "Preset name" });
   const table = h("tbody", {});
   const TYPES = ["Peaking", "LowShelf", "HighShelf", "Lowpass", "Highpass"];
@@ -102,22 +109,23 @@ function bandEditor(preset, reload) {
     clear(
       table,
       bands.map((b, i) => {
-        const num = (k, min, max, step) => h("input", { type: "number", min, max, step, value: b[k], "aria-label": k, onchange: (e) => { b[k] = Number(e.target.value); } });
+        const num = (k, min, max, step) => h("input", { type: "number", min, max, step, value: b[k], "aria-label": k, onchange: (e) => { b[k] = Number(e.target.value); preview(); } });
         return h(
           "tr",
           { dataset: { band: i } },
-          h("td", {}, h("input", { type: "checkbox", checked: b.enabled !== false, "aria-label": "enabled", onchange: (e) => { b.enabled = e.target.checked; } })),
-          h("td", {}, h("select", { "aria-label": "type", onchange: (e) => { b.type = e.target.value; } }, TYPES.map((t) => h("option", { value: t, selected: t === b.type }, t)))),
+          h("td", {}, h("input", { type: "checkbox", checked: b.enabled !== false, "aria-label": "enabled", onchange: (e) => { b.enabled = e.target.checked; preview(); } })),
+          h("td", {}, h("select", { "aria-label": "type", onchange: (e) => { b.type = e.target.value; preview(); } }, TYPES.map((t) => h("option", { value: t, selected: t === b.type }, t)))),
           h("td", {}, num("freq", 10, 24000, 1)),
           h("td", {}, num("gain", -24, 12, 0.1)),
           h("td", {}, num("q", 0.1, 25, 0.01)),
-          h("td", {}, h("select", { "aria-label": "channel", onchange: (e) => { b.channel = e.target.value; } }, ["both", "left", "right"].map((c) => h("option", { value: c, selected: c === (b.channel || "both") }, c)))),
-          h("td", {}, h("button", { class: "btn btn-sm", type: "button", onclick: () => { bands.splice(i, 1); paint(); } }, "Remove"))
+          h("td", {}, h("select", { "aria-label": "channel", onchange: (e) => { b.channel = e.target.value; preview(); } }, ["both", "left", "right"].map((c) => h("option", { value: c, selected: c === (b.channel || "both") }, c)))),
+          h("td", {}, h("button", { class: "btn btn-sm", type: "button", onclick: () => { bands.splice(i, 1); paint(); preview(); } }, "Remove"))
         );
       })
     );
   }
   paint();
+  chart.update({ ...preset, bands });
   return h(
     "section",
     { class: "block", id: "block-eq-edit" },
@@ -126,11 +134,12 @@ function bandEditor(preset, reload) {
       "div",
       { class: "block-body" },
       h("label", { class: "inline" }, "Name ", name),
+      chart.el,
       h("table", { class: "bands" }, h("thead", {}, h("tr", {}, ["On", "Type", "Hz", "dB", "Q", "Channel", ""].map((t) => h("th", {}, t)))), table),
       h(
         "div",
         { class: "buttons" },
-        h("button", { class: "btn", type: "button", id: "eq-add-band", onclick: () => { if (bands.length < 24) { bands.push({ type: "Peaking", freq: 100, gain: -3, q: 2, channel: "both", enabled: true }); paint(); } } }, "Add filter"),
+        h("button", { class: "btn", type: "button", id: "eq-add-band", onclick: () => { if (bands.length < 24) { bands.push({ type: "Peaking", freq: 100, gain: -3, q: 2, channel: "both", enabled: true }); paint(); preview(); } } }, "Add filter"),
         h("button", { class: "btn btn-primary", type: "button", id: "eq-save-preset", onclick: async () => {
           try {
             await post("/api/eq/presets", { ...preset, name: name.value.trim() || "Manual EQ", bands });
@@ -348,8 +357,12 @@ export function mount(el) {
         )
       );
     }
+    const chart = eqChart();
     return {
-      el: h("div", {}, h("p", {}, `${PATHS[saved.path][0]}: ${PATHS[saved.path][1]}`), h("label", { class: "inline" }, "Preset name ", nameIn), content, out, h("p", { class: "muted small" }, "Importing does not turn Room EQ on; the next step does, and adjusts the rear delay.")),
+      el: h("div", {}, h("p", {}, `${PATHS[saved.path][0]}: ${PATHS[saved.path][1]}`), h("label", { class: "inline" }, "Preset name ", nameIn), content, out, chart.el, h("p", { class: "muted small" }, "Importing does not turn Room EQ on; the next step does, and adjusts the rear delay.")),
+      paint() {
+        chart.update(presets().find((x) => x.id === saved.presetId));
+      },
       ready() {
         return [Boolean(saved.presetId && presets().some((p) => p.id === saved.presetId)), "Import the filters first."];
       },
@@ -361,6 +374,7 @@ export function mount(el) {
     const before = { rear: state.config?.dba?.rear_delay_ms, fir: state.config?.dba?.front_extra_latency_ms };
     const out = h("div", { id: "eq-on-out" });
     const budget = h("div", { id: "eq-budget" });
+    const chart = eqChart();
     const btn = h("button", { class: "btn btn-primary", type: "button", id: "eq-turn-on", onclick: () => act(async () => {
       const p = presets().find((x) => x.id === saved.presetId);
       if (!p) throw new Error("The imported preset is gone; import it again.");
@@ -374,9 +388,10 @@ export function mount(el) {
       toast(`${p.name} on`);
     }) }, "Turn the new preset on");
     return {
-      el: h("div", {}, h("p", {}, "Turning the preset on measures its latency. With a rear DBA, that latency is added to the rear delay and sent to the rear node, so the rear sub stays aligned."), btn, out, budget),
+      el: h("div", {}, h("p", {}, "Turning the preset on measures its latency. With a rear DBA, that latency is added to the rear delay and sent to the rear node, so the rear sub stays aligned."), btn, out, chart.el, budget),
       paint(d) {
         const p = presets().find((x) => x.id === saved.presetId);
+        chart.update(p);
         const on = bus().eq_enabled && bus().eq_preset_id === saved.presetId;
         btn.hidden = on;
         const dba = state.config?.dba || {};
@@ -401,9 +416,11 @@ export function mount(el) {
   function stepVerify() {
     const left = h("div", { id: "eq-verify-left" });
     const done = h("div", { id: "eq-verify-done" });
+    const chart = eqChart();
     return {
-      el: h("div", {}, h("p", {}, "Run one verification sweep for left and right with everything on (DBA on + FIR on), same mic position and volume. The target curve, the crossover blend and the bass decay should look clean."), left, done),
+      el: h("div", {}, h("p", {}, "Run one verification sweep for left and right with everything on (DBA on + FIR on), same mic position and volume. The target curve, the crossover blend and the bass decay should look clean."), chart.el, left, done),
       paint(d) {
+        chart.update(presets().find((x) => x.id === saved.presetId));
         const pending = d.ledger || [];
         const verified = stage(d, "fir").status === "done";
         clear(left, pending.length ? h("div", {}, h("h3", {}, "Put back"), ledgerList(pending, { onChange: refresh })) : null);
