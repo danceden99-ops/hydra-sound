@@ -256,3 +256,54 @@ def test_search_for_ffmpeg_can_be_cancelled(tmp_path):
     cancel = sender.threading.Event()
     cancel.set()
     assert sender.search_for_ffmpeg([(str(tmp_path), 3)], cancel=cancel) == ""
+
+
+# --- S32 -> L24 conversion on the Master's AES67 transmitter ---------------------------------
+
+
+def _l24_values(b: bytes) -> np.ndarray:
+    u = np.frombuffer(b, dtype=np.uint8).reshape(-1, 3).astype(np.int64)
+    v = (u[:, 0] << 16) | (u[:, 1] << 8) | u[:, 2]
+    return np.where(v >= 1 << 23, v - (1 << 24), v)
+
+
+def test_s32_to_l24_is_bit_exact_for_audio_that_is_already_24_bit():
+    from app.renderers.aes67_tx import encode_pcm_to_aes67
+
+    v24 = np.array([0, 1, -1, 123456, -123456, 8388607, -8388608], dtype=np.int64)
+    pcm = (v24 << 8).astype("<i4").tobytes()
+    assert (_l24_values(encode_pcm_to_aes67(pcm, in_sample_bytes=4, encoding="L24")) == v24).all()
+
+
+def test_s32_to_l24_dither_keeps_sub_lsb_information():
+    from app.renderers.aes67_tx import encode_pcm_to_aes67
+
+    # A constant half-LSB (24-bit) offset: truncation would turn it into exactly 0.
+    pcm = np.full(200_000, 128, dtype="<i4").tobytes()
+    v = _l24_values(encode_pcm_to_aes67(pcm, in_sample_bytes=4, encoding="L24"))
+    assert abs(v.mean() - 0.5) < 0.02
+    assert set(np.unique(v)) <= {-1, 0, 1, 2}  # noise stays within +/-1 LSB of the true value
+
+
+def test_s32_to_l24_error_is_small_and_never_wraps_at_full_scale():
+    from app.renderers.aes67_tx import encode_pcm_to_aes67
+
+    rng = np.random.default_rng(1)
+    x = rng.integers(-(1 << 31), 1 << 31, 50_000, dtype=np.int64)
+    x[:2] = [(1 << 31) - 1, -(1 << 31)]
+    v = _l24_values(encode_pcm_to_aes67(x.astype("<i4").tobytes(), in_sample_bytes=4, encoding="L24"))
+    # dither may nudge a full-scale sample by one step, but it must clip, never wrap
+    assert v[0] >= (1 << 23) - 2 and v[1] <= -(1 << 23) + 1 and v.min() >= -(1 << 23)
+    assert v.max() <= (1 << 23) - 1
+    assert np.abs(v - (x / 256.0)).max() <= 2.0
+
+
+def test_s32_to_l24_dither_is_independent_of_the_signal():
+    from app.renderers.aes67_tx import encode_pcm_to_aes67
+
+    # A slow quiet ramp: truncation error would be a sawtooth locked to the signal.
+    x = (np.arange(100_000) * 3 + 5).astype("<i4")
+    v = _l24_values(encode_pcm_to_aes67(x.tobytes(), in_sample_bytes=4, encoding="L24"))
+    err = v - x / 256.0
+    assert abs(err.mean()) < 0.02
+    assert abs(np.corrcoef(err, x)[0, 1]) < 0.02

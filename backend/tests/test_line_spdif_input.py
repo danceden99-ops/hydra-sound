@@ -57,8 +57,11 @@ def test_encode_pcm_for_aes67_all_widths() -> None:
     assert _encode_pcm_for_aes67(bytes([0x56, 0x34, 0x12]), 3, "L16") == bytes([0x12, 0x34])
     # S32_LE -> L16 (top 16 bits)
     assert _encode_pcm_for_aes67(bytes([0x78, 0x56, 0x34, 0x12]), 4, "L16") == bytes([0x12, 0x34])
-    # S32_LE -> L24 (top 24 bits)
-    assert _encode_pcm_for_aes67(bytes([0x78, 0x56, 0x34, 0x12]), 4, "L24") == bytes([0x12, 0x34, 0x56])
+    # S32_LE -> L24 (top 24 bits, rounded with TPDF dither: the lowest byte may round up)
+    out = _encode_pcm_for_aes67(bytes([0x78, 0x56, 0x34, 0x12]), 4, "L24")
+    assert out in (bytes([0x12, 0x34, 0x55]), bytes([0x12, 0x34, 0x56]), bytes([0x12, 0x34, 0x57]))
+    # 24-bit data in a 32-bit container passes through exactly
+    assert _encode_pcm_for_aes67(bytes([0x00, 0x56, 0x34, 0x12]), 4, "L24") == bytes([0x12, 0x34, 0x56])
 
 
 def test_input_priority_lock_preempts_strict_and_blocks_last_wins() -> None:
