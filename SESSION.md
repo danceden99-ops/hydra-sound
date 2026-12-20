@@ -1,11 +1,11 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-20  
-**Latest Release Tag:** `v6.0.1` (`3086b6b`)  
-**Latest `main` Commit:** `f72bdce` (`Merge pull request #16 … docs/readme-room-eq-heading`; docs-only after `v6.0.1`)
+**Latest Release Tag:** `v6.4.0` (commit `2ddc468f564c346d10cb124114147265682de46d`, PR #35 merge)  
+**Latest `main` Commit:** `2ddc468` (this docs update lands after it)
 
 > **Hardware status below was last verified on a real Master/Slave pair on `v4.0.18` (2026-12-17).**
-> Everything since (`v4.0.19` – `v6.0.1`) has been through CI (Ruff, ShellCheck, 3060 unit tests, headless-browser UI smoke test) but is **not yet confirmed on the real boxes**. `v6.0.0`'s own release notes say the new interface was not tested on a Pi with a rear DBA node, REW and a real FIR. Treat first contact with v6 on the hardware as a verification step.
+> Everything since (`v4.0.19` – `v6.4.0`) has been through CI (Ruff, ShellCheck, 3130 unit tests incl. real `camilladsp --check`, headless-browser UI smoke test) but is **not yet confirmed on the real boxes** beyond the v6.1.1 log review below. Multichannel, RME Digiface, AES67 buses, crossovers with real drivers and the silence detection have never run on hardware.
 
 ---
 
@@ -44,7 +44,7 @@ RAM at `v4.0.18`: Master `8062 MB` total / `7% used`; Slave `1918 MB` total / `1
 
 ---
 
-## Release History (`v4.0.9` – `v6.0.1`)
+## Release History (`v4.0.9` – `v6.4.0`)
 
 **v4.x (DBA bring-up and hardening)**
 - `v4.0.9`–`v4.0.11`: SBC system/RAM/ALSA log headers, dynamic `eth0`/`end0` selection and IPv4 curl downloads in install scripts, auto-resolved wired PTP interface.
@@ -76,11 +76,26 @@ RAM at `v4.0.18`: Master `8062 MB` total / `7% used`; Slave `1918 MB` total / `1
 - `v6.0.0`: new interface — **Listen / Configure / Calibrate / Maintain**, one Apply bar (`POST /api/v2/apply`), Ctrl K settings search, calibration plan, DBA wizard, Room EQ wizard, test signals, temporary-settings ledger with **Restore now**, rear-delay budget, Qobuz now-playing metadata. Classic UI stays at `/classic/` (safety fixes only, to be removed later). Rollback: install `v5.0.2` from Updates. See `docs/RELEASE_NOTES_v6.0.0.md`.
 - `v6.0.1`: calibration procedure docs published (links were 404); OS hard volume limit notice (`HYDRA_HARD_MAX_VOLUME`) in the new UI. See `docs/RELEASE_NOTES_v6.0.1.md`.
 
+**v6.1 – v6.4 (v2 UI becomes the only UI; multichannel)**
+- `v6.1.0` / `v6.1.1`: AES67 TX dither fix and click-drift rate matching (never on PTP-synced nodes, CPU guard), signal-flow page rework (settings panel below the flow, stream-lock text, DBA/PTP status banner). Notes: `docs/RELEASE_NOTES_v6.1.*.md`.
+- `v6.2.0`: v2 reaches classic parity (input controls, DBA actions, Room EQ preview chart, USB safety banner, update notices); Master's DBA banner shows slave connected/in sync; non-blocking release install (the Slave web server froze ~4.5 min during install before).
+- `v6.3.0`: **classic UI removed**. `/` and `/classic/*` redirect (308) to `/v2/`. Only `frontend/v2` exists.
+- `v6.4.0`: (a) AES67 silence detection: ERROR log when peak < -96 dBFS for 10 s (Master TX while playing) / 30 s (Slave RX), repeats every 300 s, INFO on recovery. (b) **Multichannel**: 2 inputs, up to 4 output buses, routing grid, local (`channel_offset` pairs) or AES67 per bus, per-bus trim/delay/polarity/mute, clock source `follow_active`/`input_a`/`input_b`; default GUI stays 1-in/1-out until `multichannel.enabled`. (c) **Active crossover** per bus (roles tweeter/midrange/woofer/subwoofer, LR 2-8 / Butterworth 1-8) with **tweeter protection**: joining a crossover forces mute; a tweeter needs an enabled HPF >= 500 Hz or its bus is dropped from the mixer; other crossover buses need some crossover filter; multichannel cannot be switched off while crossover roles exist (422); test signals with a crossover must go through CamillaDSP (409 otherwise) and log their routing, the test-signal UI shows a routing warning table. Design: `docs/MULTICHANNEL.md`, `docs/Hydra_Sound_Multichannel_Enhancement_Architecture.md`, `docs/RELEASE_NOTES_v6.4.0.md`.
+
 ---
 
-## Code Health (checked 2026-12-20 on `main` @ `f72bdce`)
+## Log Findings (v6.1.1 logs, before the v6.4.0 update)
 
-- `ruff check backend/app backend/tests` (pinned `0.16.9`): clean. ShellCheck on `scripts/`: clean.
-- `pytest backend/tests`: 3060 passed, 2 skipped.
-- One Pydantic 2.11 deprecation warning (`payload.model_fields` on an instance in `update_volume_config`); fixed in PR #17 (`type(payload).model_fields`).
-- The headless-Chrome UI smoke test (`tools/ui_e2e/smoke.sh`) runs in CI only.
+- Master clean (no real XRUNs). Slave audio clean after restart (only ~3 min of data).
+- Qobuz waits 10 s when the next track has a different rate (`drain deadline hit`), not fixed.
+- Slave idle uvicorn CPU ~117%, not investigated.
+- Unconfirmed whether the Slave applies the rear DBA filters (showed CamillaDSP not running / bit-perfect bypass). Check **Maintain -> Logs & health -> Active DSP** inspector.
+
+---
+
+## Code Health (checked 2026-12-20 on `main` @ `2ddc468`)
+
+- `ruff check backend/app backend/tests` (pinned `0.16.9`): clean. ShellCheck on `scripts/` and `tools/ui_e2e/smoke.sh`: clean.
+- `PYTHONPATH=backend CAMILLADSP_BIN=/path/to/camilladsp pytest backend/tests`: 3130 passed, 2 skipped. CI downloads CamillaDSP 4.1.3 and sets `CAMILLADSP_BIN`.
+- `tools/ui_e2e/smoke.sh`: runs in CI on all 3 profiles (full 14 pages, dba_slave 9, aes67_bridge 10) plus `parity.mjs`, `multichannel.mjs`, `crossover.mjs` on the full profile.
+- `ruff format` is not enforced; unformatted code on `main` is fine.
