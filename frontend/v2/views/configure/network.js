@@ -9,6 +9,7 @@ import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { featureAvailable, state, subscribe } from "../../core/store.js";
 import { mountPtpTuning, mountWifi } from "./wifi.js";
+import { budgetView } from "../../core/budget.js";
 
 const ROLES = [
   { value: "standalone", label: "Standalone (one box)" },
@@ -129,9 +130,11 @@ export function mount(el) {
   const blocks = h("div", { class: "blocks", id: "net-blocks" });
   const strip = h("div", { class: "pathsummary", id: "net-strip" }, "Checking sync\u2026");
   const live = liveSection();
+  const budgetHost = h("div", { id: "net-budget" });
+  let budgetKey = "";
   const tuning = h("div", { id: "net-tuning" });
   const wifi = h("div", { id: "net-wifi" });
-  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live, h("div", { class: "blocks" }, tuning, wifi));
+  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live, budgetHost, h("div", { class: "blocks" }, tuning, wifi));
   mountPtpTuning(tuning);
   const stopWifi = mountWifi(wifi);
 
@@ -266,7 +269,25 @@ export function mount(el) {
     }
   }
 
+  async function paintBudget() {
+    if (savedRole() !== "master" || !featureAvailable("dba")) {
+      budgetKey = "";
+      return clear(budgetHost);
+    }
+    let b = null;
+    try {
+      b = (await get("/api/v2/calibration")).budget;
+    } catch {
+      return;
+    }
+    const key = JSON.stringify(b);
+    if (key === budgetKey) return;
+    budgetKey = key;
+    clear(budgetHost, b ? h("section", { class: "block", id: "block-net-budget" }, h("header", {}, h("h3", {}, "Rear delay budget"), h("span", { class: "summary" }, `${b.rear_delay_ms.toFixed(2)} ms`)), h("div", { class: "block-body" }, budgetView(b))) : null);
+  }
+
   async function poll() {
+    paintBudget();
     try {
       lastStatus = await get("/api/dba/status");
     } catch {

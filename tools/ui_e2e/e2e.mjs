@@ -1,8 +1,8 @@
 // Headless-Chrome end-to-end check of the v2 UI against a real backend (manual; not in CI yet).
 //
 //   cd tools/ui_e2e && npm i playwright-core          # once
-//   cp backend/tests/fixtures/config_v1/room_eq_peq.json /tmp/e2e-config.json   # then set eq.enabled=false
-//   (cd backend && HYDRA_CONFIG_PATH=/tmp/e2e-config.json python -m uvicorn app.main:app --port 8765) &
+//   cp backend/tests/fixtures/config_v1/room_eq_peq.json /tmp/e2e-cfg/config.json   # then set eq.enabled=false
+//   (cd backend && HYDRA_CONFIG_PATH=/tmp/e2e-cfg/config.json python -m uvicorn app.main:app --port 8765) &
 //   CHROME=/usr/bin/google-chrome node tools/ui_e2e/e2e.mjs
 //
 // Start from a fresh scratch config every run (the checks toggle settings that are already changed after a run).
@@ -197,7 +197,7 @@ async function newPage(opts = {}) {
   await applyAndWait();
   cfg = await getCfg();
   ok("secret: v2 config masks the password", cfg.renderers.spotify.password === "********");
-  const savedPw = () => JSON.parse(readFileSync(process.env.HYDRA_CONFIG_PATH || "/tmp/e2e-config.json", "utf8")).renderers.spotify.password;
+  const savedPw = () => JSON.parse(readFileSync(process.env.HYDRA_CONFIG_PATH || "/tmp/e2e-cfg/config.json", "utf8")).renderers.spotify.password;
   ok("secret: the stored password is the typed one", savedPw() === "s3cret-pw");
   await page.reload();
   await page.waitForSelector("#block-src-spotify");
@@ -411,6 +411,99 @@ async function newPage(opts = {}) {
   ok("network: PTP OS tuning card present", (await page.$("#ptp-os-apply")) !== null);
   ok("no js errors (3c)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await page.screenshot({ path: "/tmp/e2e/maintain_done.png" });
+  await ctx.close();
+}
+
+// ---------- phase 4a: calibration plan, temporary-settings ledger, test signals, budget
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 900 } });
+  const api = async (method, path, data) => (await page.request.fetch(`${BASE}${path}`, { method, data })).json();
+  const getCfg = () => api("GET", "/api/v2/config");
+
+  // ----- plan on a standalone box
+  await page.goto(`${BASE}/v2/#/calibrate/plan`);
+  await page.waitForSelector("#stage-dba");
+  ok("plan: four stages", (await page.$$("#plan .stage")).length === 4);
+  ok("plan: DBA stage not used on a standalone box", (await page.getAttribute("#stage-dba .badge", "data-status")) === "skipped");
+  ok("plan: measure is the current stage", await page.$eval("#stage-measure", (e) => e.classList.contains("current")));
+  await page.click('#stage-measure [data-action="mark-measure"]');
+  await page.waitForFunction(() => document.querySelector("#stage-measure .badge")?.dataset.status === "done");
+  ok("plan: mark measurement done", true);
+  await page.click('#stage-backup [data-action="backup"]');
+  await page.waitForFunction(() => document.querySelector("#stage-backup .badge")?.dataset.status === "done", null, { timeout: 10000 });
+  ok("plan: saving a backup completes the backup stage", true);
+
+  // ----- ledger: v2 strip, plan list, classic banner, restore
+  await api("PUT", "/api/dba/config", { dba: { ...(await getCfg()).dba, polarity_inverted: true, absorption_trim_db: -3 } });
+  await api("POST", "/api/v2/calibration/temp", { key: "dba.polarity_inverted", value: false, step: "dba/measure" });
+  await api("POST", "/api/v2/calibration/temp", { key: "dba.absorption_trim_db", value: 0, step: "dba/measure" });
+  await api("POST", "/api/v2/calibration/manual", { key: "manual.right_main", label: "Right main amp input disconnected", step: "dba/measure" });
+  await page.waitForSelector("#calib-strip:not([hidden])");
+  ok("ledger: shell strip appears on every page", /3 settings are temporarily changed/.test(await page.textContent("#calib-strip")), await page.textContent("#calib-strip"));
+  await page.waitForSelector("#block-ledger");
+  ok("ledger: plan lists normal and temporary values", /Rear polarity inverted: normal now, normally inverted/.test(await page.textContent("#block-ledger")));
+  ok("ledger: backup stage says something is still changed", /3 item/.test(await page.textContent("#stage-backup")));
+  const classic = await ctx.newPage();
+  await classic.goto(`${BASE}/classic/`);
+  await classic.waitForSelector("#calib-banner:not([hidden])", { timeout: 10000 });
+  ok("classic: banner lists the temporary settings", /Rear absorption trim: \+0\.0 dB now, normally -3\.0 dB/.test(await classic.textContent("#calib-banner")), await classic.textContent("#calib-banner-list"));
+  await classic.click("#btn-calib-restore");
+  await classic.waitForFunction(() => /restored/i.test(document.querySelector("#calib-banner-msg").textContent));
+  let cfg = await getCfg();
+  ok("classic: Restore now puts rear values back", cfg.dba.polarity_inverted === true && cfg.dba.absorption_trim_db === -3);
+  ok("classic: manual step still listed", /Right main amp input disconnected/.test(await classic.textContent("#calib-banner-list")));
+  await page.waitForFunction(() => /1 setting is temporarily changed/.test(document.querySelector("#calib-strip").textContent));
+  ok("ledger: strip updates to the manual step only", (await page.$("#strip-restore")) === null);
+  await page.click('#block-ledger li[data-key="manual.right_main"] button');
+  await page.waitForSelector("#calib-strip[hidden]", { state: "attached" });
+  ok("ledger: Done clears the manual step; strip hides", true);
+  await classic.waitForSelector("#calib-banner[hidden]", { state: "attached", timeout: 10000 });
+  ok("classic: banner hides when nothing is left", true);
+  await classic.close();
+
+  // ----- Interface switch restores first
+  await api("POST", "/api/v2/calibration/temp", { key: "dba.polarity_inverted", value: false, step: "test" });
+  await page.click('nav a[href="#/maintain/system"]');
+  await page.waitForSelector("#ui-device");
+  await page.selectOption("#ui-device", "classic");
+  await page.click("#ui-save-device");
+  await page.waitForURL(/\/classic\/$/, { timeout: 10000 });
+  ok("interface switch: restores temporary settings before leaving", (await getCfg()).dba.polarity_inverted === true && (await api("GET", "/api/v2/calibration")).ledger.length === 0);
+  await ctx.clearCookies();
+
+  // ----- master: DBA stage checks and the rear-delay budget
+  await api("PUT", "/api/dba/config", { node_role: "master" });
+  await page.goto(`${BASE}/v2/#/calibrate/plan`);
+  await page.waitForSelector("#block-budget");
+  ok("plan (master): DBA stage is to do with link checks", (await page.getAttribute("#stage-dba .badge", "data-status")) === "todo" && (await page.$('#stage-dba [data-check="paired"].bad')) !== null);
+  const rows = await page.$$eval("#rear-delay-budget tr[data-term]", (r) => r.map((x) => x.dataset.term));
+  ok("budget: shows each term", rows.join(",") === "transit,front_fir,link_offset,rear_dac,adjustment", rows.join(","));
+  await page.goto(`${BASE}/v2/#/configure/network`);
+  await page.waitForSelector("#block-net-budget", { timeout: 10000 });
+  ok("network (master): budget block shown", true);
+  await page.screenshot({ path: "/tmp/e2e/plan_master.png", fullPage: true });
+  await api("PUT", "/api/dba/config", { node_role: "standalone" });
+
+  // ----- test signals (stand-in speaker-test/aplay on the server)
+  await page.goto(`${BASE}/v2/#/calibrate/test-signals`);
+  await page.waitForSelector("#tone-f1");
+  ok("tones: f1 from the room length", /28\.6 Hz/.test(await page.textContent("#tone-f1")), await page.textContent("#tone-f1"));
+  await page.click("#tone-f1");
+  await page.waitForFunction(() => /Playing: Sine 28\.6 Hz/.test(document.querySelector("#tone-now").textContent), null, { timeout: 8000 });
+  ok("tones: f1 plays", true);
+  await page.fill("#tone-freq", "57.2");
+  await page.click("#tone-custom");
+  await page.waitForFunction(() => /Sine 57\.2 Hz/.test(document.querySelector("#tone-now").textContent), null, { timeout: 8000 });
+  ok("tones: switching tones stops the old one and plays the new", true);
+  await page.click("#tone-stop");
+  await page.waitForFunction(() => /Nothing playing/.test(document.querySelector("#tone-now").textContent), null, { timeout: 8000 });
+  ok("tones: stop", true);
+  await page.fill("#pink-lo", "300");
+  await page.click("#pink-play");
+  await page.waitForSelector(".toast-error");
+  ok("tones: bad pink-noise band refused in the page", /Choose 15/.test(await page.textContent(".toast-error")));
+  ok("no js errors (4a)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
+  await page.screenshot({ path: "/tmp/e2e/test_signals.png" });
   await ctx.close();
 }
 

@@ -8,6 +8,7 @@ import { block, text } from "../../core/forms.js";
 import { rerender } from "../../core/render.js";
 import { applyPending, revertPending } from "../../core/apply.js";
 import { hasPending, value } from "../../core/pending.js";
+import { getCalibration, ledger, ledgerItem, restoreAll } from "../../core/calibration.js";
 import { refreshConfig, state, subscribe } from "../../core/store.js";
 
 const COOKIE = "hydra_ui";
@@ -25,6 +26,22 @@ export function writeDeviceChoice(choice) {
 
 /** Ask what to do with unsaved edits before leaving the page. Resolves true to continue. */
 export async function settlePendingBeforeLeaving() {
+  let temp = ledger();
+  try {
+    temp = (await getCalibration()).ledger; // fresh: the status frame can be a second old
+  } catch {
+    /* fall back to the last status frame */
+  }
+  if (temp.length) {
+    const restore = window.confirm(
+      `A calibration still has settings temporarily changed:\n\n${temp.map((e) => "\u2022 " + ledgerItem(e)).join("\n")}\n\n` +
+        "OK = restore them now, then switch.\nCancel = switch anyway (the classic interface shows a banner until they are restored)."
+    );
+    if (restore) {
+      const res = await restoreAll();
+      if (!res.ok) return false;
+    }
+  }
   if (!hasPending()) return true;
   const apply = window.confirm("You have unapplied changes.\n\nOK = apply them now, then switch.\nCancel = choose again.");
   if (apply) {

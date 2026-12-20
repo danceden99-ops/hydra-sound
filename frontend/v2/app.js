@@ -1,6 +1,7 @@
 // Hydra Sound UI v2: hash router, navigation from /api/ui/manifest, shared state, Apply bar.
 
 import { mountApplyBar } from "./core/apply.js";
+import { mountLedgerStrip } from "./core/calibration.js";
 import { getManifest } from "./core/api.js";
 import { clear, h } from "./core/dom.js";
 import { resolveRoute, routeFromHash, visibleNav } from "./core/nav.js";
@@ -18,6 +19,8 @@ const profileEl = document.getElementById("profile");
 const VIEWS = {
   "listen/flow": () => import("./views/listen/flow.js"),
   "listen/now-playing": () => import("./views/listen/now-playing.js"),
+  "calibrate/plan": () => import("./views/calibrate/plan.js"),
+  "calibrate/test-signals": () => import("./views/calibrate/test-signals.js"),
   "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),
   "configure/network": () => import("./views/configure/network.js"),
@@ -90,6 +93,7 @@ async function start() {
   emit("manifest");
   profileEl.textContent = state.manifest.profile_label;
   mountApplyBar(document.getElementById("applybar"));
+  mountLedgerStrip(document.getElementById("calib-strip"));
   window.addEventListener("hashchange", route);
   route();
   connectStatus({

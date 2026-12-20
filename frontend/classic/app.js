@@ -275,7 +275,52 @@ function renderNetworkSummary(netStatus, hostnameFallback = "hydrasound") {
   }
 }
 
+// Banner for settings a calibration (new interface) changed for a while. Safety addition: it
+// keeps a sub left out of phase or Room EQ left bypassed from going unnoticed in this UI.
+let calibBannerKey = "";
+function renderCalibBanner(entries) {
+  const banner = $("calib-banner");
+  if (!banner) return;
+  const list = Array.isArray(entries) ? entries : [];
+  const key = JSON.stringify(list.map((e) => [e.key, e.temp_text]));
+  if (key === calibBannerKey) return;
+  calibBannerKey = key;
+  banner.hidden = list.length === 0;
+  const ul = $("calib-banner-list");
+  ul.replaceChildren(
+    ...list.map((e) => {
+      const li = document.createElement("li");
+      li.textContent = e.manual
+        ? `${e.label} (undo this yourself)`
+        : `${e.label}: ${e.temp_text} now, normally ${e.normal_text}`;
+      return li;
+    })
+  );
+  $("btn-calib-restore").hidden = !list.some((e) => !e.manual);
+}
+
+$("btn-calib-restore")?.addEventListener("click", async () => {
+  const btn = $("btn-calib-restore");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/v2/calibration/restore", "POST", {});
+    const failed = (res.results || []).filter((r) => r.status === "failed");
+    const manual = (res.results || []).filter((r) => r.status === "manual");
+    $("calib-banner-msg").textContent = failed.length
+      ? `Could not restore: ${failed.map((r) => `${r.key} (${r.error})`).join("; ")}`
+      : manual.length
+        ? "Settings restored. Undo the listed physical steps, then confirm them in the calibration plan."
+        : "Settings restored.";
+    renderCalibBanner(res.ledger || []);
+  } catch (err) {
+    $("calib-banner-msg").textContent = `Could not restore: ${err.message || err}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 function updateLiveUI(data) {
+  renderCalibBanner(data.calibration_ledger);
   syncSlaveModeTabs(data);
   const { stream, volume, system, dsp_active } = data;
   if (data.network) {

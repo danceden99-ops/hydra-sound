@@ -13,6 +13,8 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.calibration import ledger_for_status
+from app.api.calibration import router as calibration_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.v2 import router as v2_router
 from app.audio.alsa import get_usb_device_identity
@@ -464,6 +466,7 @@ async def _no_cache_frontend(request, call_next):
 
 app.include_router(router)
 app.include_router(v2_router)
+app.include_router(calibration_router)
 
 
 @app.websocket("/ws/status")
@@ -501,6 +504,8 @@ async def ws_status(websocket: WebSocket) -> None:
                     "dba": cfg.dba.model_dump(),
                     "aes67_tx": state.aes67_tx.get_status(),
                     "slave_health": state.slave_health.get_status(),
+                    # Settings a calibration changed for a while (both UIs show a banner).
+                    "calibration_ledger": ledger_for_status(state),
                 }
             )
             await asyncio.sleep(1.0)
