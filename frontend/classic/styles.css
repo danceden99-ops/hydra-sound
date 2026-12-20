@@ -252,3 +252,6 @@ textarea.sdp-box {
   background: transparent;
   border-color: var(--border);
 }
+
+#try-new-ui { color: var(--accent, #58a6ff); text-decoration: none; font-weight: 600; }
+#try-new-ui:hover { text-decoration: underline; }

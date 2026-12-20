@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hydra Sound</title>
+  <link rel="stylesheet" href="styles/tokens.css" />
+  <link rel="stylesheet" href="styles/shell.css" />
+</head>
+<body>
+  <header class="topbar">
+    <span class="logo-dot"></span>
+    <h1>Hydra Sound</h1>
+    <span class="spacer"></span>
+    <span id="conn" class="conn conn-off" title="Live status connection">offline</span>
+  </header>
+  <div class="layout">
+    <nav id="nav" aria-label="Main"></nav>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <footer class="footnote">
+    Preview of the new interface &middot; <a href="/classic/">Open the classic interface</a>
+  </footer>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
