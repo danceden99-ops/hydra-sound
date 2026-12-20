@@ -26,6 +26,16 @@
   </header>
 
   <main class="container">
+    <!-- Shown while a calibration started in the new interface has settings temporarily changed. -->
+    <div id="calib-banner" class="card" hidden role="alert" style="border: 1px solid #d29922; background: rgba(210, 153, 34, 0.12); margin-bottom: 16px;">
+      <strong>Calibration in progress: some settings are temporarily changed.</strong>
+      <ul id="calib-banner-list" style="margin: 8px 0;"></ul>
+      <div class="row-actions">
+        <button class="btn btn-sm" id="btn-calib-restore">Restore now</button>
+        <a class="btn btn-sm btn-outline" href="/v2/#/calibrate/plan">Open the calibration plan</a>
+      </div>
+      <p class="hint" id="calib-banner-msg" style="margin: 6px 0 0;"></p>
+    </div>
     <div class="dashboard-top">
     <!-- Now Playing & Stream Status -->
     <section class="card now-playing">

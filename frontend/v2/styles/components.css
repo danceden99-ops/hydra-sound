@@ -114,3 +114,24 @@ a.btn { text-decoration: none; display: inline-block; }
 .buttons select, .buttons input[type="text"], .buttons input[type="password"], .buttons input[type="search"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 8px; font: inherit; max-width: 100%; }
 .block-body > .buttons, .block-body > .field { margin-top: 10px; } progress { width: 100%; max-width: 360px; }
 .blocks ~ .blocks, #net-blocks + #net-live:not(:empty) { margin-top: 12px; }
+
+/* calibration */
+.calib-strip { background: rgba(210, 153, 34, 0.15); border-bottom: 1px solid #d29922; padding: 8px 16px; font-size: 0.9rem; }
+.calib-strip[hidden] { display: none; }
+.linkbtn { background: none; border: 0; color: var(--accent); font: inherit; cursor: pointer; padding: 0; text-decoration: underline; }
+.btn-sm { padding: 3px 10px; font-size: 0.85rem; }
+.ledger ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 6px; } .ledger li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ledger-block { border-color: #d29922; }
+.stage.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.stage-skipped { opacity: 0.7; }
+.stage h3 small { font-weight: 400; }
+.badge.good { color: var(--good); border-color: var(--good); } .badge.warn { color: #d29922; border-color: #d29922; } .badge.muted { opacity: 0.7; }
+.checks { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; font-size: 0.9rem; }
+.check .mark { display: inline-block; width: 1.4em; font-weight: 700; } .check.ok .mark { color: var(--good); } .check.bad .mark { color: var(--danger); } .check.na .mark { color: var(--muted); }
+.budget table { border-collapse: collapse; width: 100%; max-width: 560px; font-size: 0.9rem; }
+.budget td { padding: 4px 8px; border-bottom: 1px solid var(--border); } .budget td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.budget tr.sub td, .budget tr.total td { font-weight: 600; } .budget tr.total td { border-bottom: 0; }
+.tag-configured { color: var(--muted); } .tag-automatic { color: var(--accent); border-color: var(--accent); } .tag-measured { color: var(--good); border-color: var(--good); }
+.nowrow { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; } .nowrow .pathsummary { flex: 1; margin: 0; }
+.buttons input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; width: 90px; }
+#net-live:not(:empty), #net-budget:not(:empty) { margin-top: 12px; }
