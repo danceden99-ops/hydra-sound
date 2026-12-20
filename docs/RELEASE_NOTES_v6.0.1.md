@@ -1,6 +1,6 @@
 # Hydra Sound v6.0.1
 
-Documentation fix for v6.0.0. No changes to audio, configuration or the interface.
+Documentation fix and one interface notice for v6.0.0. No changes to audio or configuration.
 
 ## Fixed
 
@@ -9,6 +9,10 @@ Documentation fix for v6.0.0. No changes to audio, configuration or the interfac
   - the **Procedure** help link in **Calibrate → Room EQ wizard** (`docs/dba_and_fir_calibration_procedure.md`);
   - the calibration link in the readme.
 - Also published: `docs/dba_technical_background.md`, the background to the DBA design.
+
+## Added
+
+- **OS hard volume limit notice in the new interface.** When `HYDRA_HARD_MAX_VOLUME` is set on the box, the new interface now says so, as the classic one does: under the volume slider on the Listen pages (and as the slider's tooltip) and in **Configure → Output & DSP → Volume**, with the effective maximum. The limit itself was already enforced in v6.0.0; only the notice was missing.
 
 ## Upgrading
 

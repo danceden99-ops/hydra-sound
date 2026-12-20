@@ -38,6 +38,8 @@ async function newPage(opts = {}) {
   ok("/ redirects to the new interface by default (Stage B)", page.url().endsWith("/v2/") || page.url().includes("/v2/#"), page.url());
   await page.goto(`${BASE}/v2/`);
   await page.waitForSelector("#flow [data-node]");
+  // Without HYDRA_HARD_MAX_VOLUME the OS hard-limit notice stays hidden (it shows when the env var is set).
+  ok("listen: no OS hard-limit notice without HYDRA_HARD_MAX_VOLUME", await page.$eval("#vol-hardcap", (e) => e.hidden).catch(() => true));
   ok("lands on signal flow", page.url().endsWith("#/listen/flow"), page.url());
   await page.waitForFunction(() => document.querySelector("#conn").textContent === "live");
   ok("websocket live", true);

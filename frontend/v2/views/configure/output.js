@@ -167,13 +167,28 @@ export const BLOCKS = {
             ? select("volume.hardware_mixer_name", "Hardware mixer name", mixerOpts, { advanced: true, disabled: mode !== "hardware" })
             : text("volume.hardware_mixer_name", "Hardware mixer name", { advanced: true, disabled: mode !== "hardware" }),
         ],
-        notes: usbDisabled
-          ? [h("p", { class: "note warn" }, "USB DAC with volume disabled: output is full-scale with no limiter. You will be asked to confirm before it unmutes.")]
-          : [],
+        notes: [
+          ...(usbDisabled
+            ? [h("p", { class: "note warn" }, "USB DAC with volume disabled: output is full-scale with no limiter. You will be asked to confirm before it unmutes.")]
+            : []),
+          ...hardCapNote(mode),
+        ],
       });
     },
   },
 };
+
+// OS-level cap from the HYDRA_HARD_MAX_VOLUME environment variable (same notice as the classic UI).
+function hardCapNote(mode) {
+  const hard = state.status?.hard_max_volume;
+  if (hard == null) return [];
+  const eff = state.status?.effective_max_volume ?? hard;
+  const text =
+    mode === "disabled"
+      ? `OS hard limit active: ${hard}%. It applies when volume control is Hardware or Software.`
+      : `OS hard limit active: ${hard}% (effective max: ${eff}%). Set by HYDRA_HARD_MAX_VOLUME on the box; a higher Maximum volume has no effect.`;
+  return [h("p", { class: "note", id: "vol-hardcap-note" }, text)];
+}
 
 function pathSummary() {
   const st = state.status;
@@ -225,6 +240,7 @@ export function mount(el) {
     }
   }
 
+  let lastCap = `${state.status?.hard_max_volume ?? ""}/${state.status?.effective_max_volume ?? ""}`;
   loadDevices().then(renderBlocks);
   renderBlocks();
   renderSummary();
@@ -234,7 +250,14 @@ export function mount(el) {
       renderBlocks();
       renderSummary();
       if (kind === "config" && yamlShown) renderYaml();
-    } else if (kind === "status") renderSummary();
+    } else if (kind === "status") {
+      renderSummary();
+      const cap = `${state.status?.hard_max_volume ?? ""}/${state.status?.effective_max_volume ?? ""}`;
+      if (cap !== lastCap) {
+        lastCap = cap;
+        renderBlocks();
+      }
+    }
   });
   return off;
 }
