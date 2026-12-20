@@ -307,7 +307,6 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
             cfg_path = Path(tmpdir) / "config.json"
             cfg = HydraConfig()
             cfg.system.node_role = "master"
-            cfg.system.minimal_slave_mode = False
             req = SimpleNamespace(
                 app=SimpleNamespace(
                     state=SimpleNamespace(
