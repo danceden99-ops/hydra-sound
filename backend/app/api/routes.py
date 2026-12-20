@@ -996,7 +996,9 @@ async def install_system_release(payload: InstallReleaseRequest, request: Reques
     repo = cfg.system.github_repo.strip()
     if not repo:
         raise HTTPException(status_code=400, detail="GitHub repository is not configured.")
-    res = install_github_release(repo, payload.tag, cfg.system.install_profile)
+    # git fetch/checkout can take minutes (2 x 180 s timeout); run it off the event loop so the API,
+    # DBA heartbeat and WebSocket keep answering while a release installs.
+    res = await asyncio.to_thread(install_github_release, repo, payload.tag, cfg.system.install_profile)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Install failed"))
 
