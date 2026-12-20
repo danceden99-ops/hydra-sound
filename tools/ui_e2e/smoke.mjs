@@ -1,5 +1,5 @@
-// CI smoke test: both interfaces load without errors for one install profile, and every page the
-// v2 manifest offers renders. Usage: node smoke.mjs <base-url> <expected-profile>
+// CI smoke test: the web interface loads without errors for one install profile, every page the
+// v2 manifest offers renders, and old /classic/ links land on it. Usage: node smoke.mjs <base-url> <expected-profile>
 import { chromium } from "playwright-core";
 
 const [, , BASE = "http://localhost:8765", PROFILE = "full"] = process.argv;
@@ -20,21 +20,13 @@ async function open() {
 const manifest = await (await fetch(`${BASE}/api/ui/manifest`)).json();
 if (manifest.profile !== PROFILE) fail(`manifest profile is ${manifest.profile}, expected ${PROFILE}`);
 
-// ---- classic UI
-{
-  const { ctx, page, errors } = await open();
-  await page.goto(`${BASE}/classic/`, { waitUntil: "networkidle" });
-  if (!(await page.title())) fail("classic: empty page title");
-  if ((await page.textContent("body")).trim().length < 200) fail("classic: page is nearly empty");
-  if (errors.length) fail(`classic: ${errors.join(" | ")}`);
-  await ctx.close();
-}
-
 // ---- v2 UI
 {
   const { ctx, page, errors } = await open();
   const pages = manifest.navigation.flatMap((m) => m.pages);
   const shown = pages.filter((p) => p.available);
+  await page.goto(`${BASE}/classic/`);
+  if (!page.url().endsWith("/v2/")) fail(`old /classic/ link did not redirect to /v2/ (got ${page.url()})`);
   await page.goto(`${BASE}/v2/`);
   await page.waitForFunction(() => document.querySelector("#conn")?.textContent === "live", null, { timeout: 15000 }).catch(() => fail("v2: websocket never went live"));
   const links = await page.$$eval("#nav a", (a) => a.map((x) => x.getAttribute("href").slice(2)));
@@ -65,4 +57,4 @@ if (problems.length) {
   console.error(`SMOKE FAILED (${PROFILE}):\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
-console.log(`smoke ok (${PROFILE}): classic + ${manifest.navigation.flatMap((m) => m.pages).filter((p) => p.available).length} v2 pages`);
+console.log(`smoke ok (${PROFILE}): ${manifest.navigation.flatMap((m) => m.pages).filter((p) => p.available).length} v2 pages`);

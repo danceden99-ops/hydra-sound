@@ -8,9 +8,7 @@ export function mount(el, page, note) {
     h(
       "div",
       { class: "placeholder" },
-      page ? "This page is not built yet. The same settings are available in the " : "Nothing is available in this install profile. ",
-      page ? h("a", { href: "/classic/" }, "classic interface") : null,
-      page ? "." : null
+      page ? "This page is not built yet." : "Nothing is available in this install profile."
     )
   );
   return () => {};

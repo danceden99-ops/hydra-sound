@@ -9,7 +9,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import psutil
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -451,7 +451,7 @@ def _is_frontend_path(path: str) -> bool:
     """True for the UI entry points and static assets (not /api or /ws)."""
     if path in ("/", "/index.html"):
         return True
-    if path.startswith(("/classic/", "/v2/")):
+    if path.startswith("/v2/"):
         return path.endswith("/") or path.endswith(_FRONTEND_ASSET_SUFFIXES)
     return False
 
@@ -514,22 +514,22 @@ async def ws_status(websocket: WebSocket) -> None:
 
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
-CLASSIC_DIR = FRONTEND_DIR / "classic"
 V2_DIR = FRONTEND_DIR / "v2"
 
 
 @app.get("/", include_in_schema=False)
 @app.get("/index.html", include_in_schema=False)
-async def ui_root(request: Request) -> RedirectResponse:
-    """Send the browser to the selected UI: this device's cookie, else the box default."""
-    choice = request.cookies.get("hydra_ui")
-    if choice not in ("new", "classic"):
-        choice = request.app.state.config_store.get().system.ui_preference
-    return RedirectResponse("/v2/" if choice == "new" else "/classic/", status_code=307)
+async def ui_root() -> RedirectResponse:
+    """The web interface lives under /v2/."""
+    return RedirectResponse("/v2/", status_code=307)
 
 
-# Both UIs are always reachable directly, whatever the preference.
-if CLASSIC_DIR.exists():
-    app.mount("/classic", StaticFiles(directory=str(CLASSIC_DIR), html=True), name="classic")
+# The classic interface was removed in v6.3.0; old bookmarks land on the v2 interface.
+@app.get("/classic", include_in_schema=False)
+@app.get("/classic/{rest:path}", include_in_schema=False)
+async def classic_retired(rest: str = "") -> RedirectResponse:
+    return RedirectResponse("/v2/", status_code=308)
+
+
 if V2_DIR.exists():
     app.mount("/v2", StaticFiles(directory=str(V2_DIR), html=True), name="v2")

@@ -58,23 +58,11 @@ def test_root_redirects_to_the_new_ui_by_default(client) -> None:
     assert "no-store" in res.headers["cache-control"]
 
 
-def test_root_follows_box_preference(tmp_path, monkeypatch) -> None:
-    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "new"}}) as c:
-        assert c.get("/").headers["location"] == "/v2/"
-
-
-def test_cookie_overrides_box_preference(tmp_path, monkeypatch) -> None:
-    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "new"}}) as c:
-        c.cookies.set("hydra_ui", "classic")
-        assert c.get("/").headers["location"] == "/classic/"
+def test_root_ignores_old_classic_preference_and_cookie(tmp_path, monkeypatch) -> None:
+    """The classic interface was removed (v6.3.0): a stored preference or cookie no longer matters."""
     with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "classic", "ui_preference_chosen": True}}) as c:
-        c.cookies.set("hydra_ui", "new")
         assert c.get("/").headers["location"] == "/v2/"
-
-
-def test_invalid_cookie_is_ignored(tmp_path, monkeypatch) -> None:
-    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "new"}}) as c:
-        c.cookies.set("hydra_ui", "bogus")
+        c.cookies.set("hydra_ui", "classic")
         assert c.get("/").headers["location"] == "/v2/"
 
 
@@ -84,33 +72,25 @@ def test_index_html_redirects_like_root(client) -> None:
     assert res.headers["location"] == "/v2/"
 
 
-def test_ui_preference_round_trips_through_system_config(client) -> None:
-    assert client.get("/api/config").json()["system"]["ui_preference"] == "new"
-    res = client.put("/api/config/system", json={"ui_preference": "classic"})
-    assert res.status_code == 200
-    assert client.get("/").headers["location"] == "/classic/"
-    assert client.get("/api/config").json()["system"]["ui_preference_chosen"] is True
+def test_old_ui_preference_values_still_load(client) -> None:
+    """Kept in config so older files and a rollback to v6.2.x keep working."""
+    assert client.put("/api/config/system", json={"ui_preference": "classic"}).status_code == 200
+    assert client.get("/").headers["location"] == "/v2/"
     assert client.put("/api/config/system", json={"ui_preference": "sideways"}).status_code == 422
 
 
 # ------------------------------------------------------------------ mounts
 
 
-def test_classic_ui_is_served_with_relative_assets(client) -> None:
-    page = client.get("/classic/")
-    assert page.status_code == 200
-    assert "Hydra Sound" in page.text
-    assert 'href="styles.css' in page.text and 'src="app.js' in page.text
-    assert 'href="/styles.css' not in page.text and 'src="/app.js' not in page.text
-    assert 'href="/v2/"' in page.text  # "Try the new interface"
-    assert client.get("/classic/app.js").status_code == 200
-    assert client.get("/classic/styles.css").status_code == 200
+@pytest.mark.parametrize("path", ["/classic", "/classic/", "/classic/app.js", "/classic/index.html"])
+def test_classic_urls_redirect_to_v2(client, path) -> None:
+    res = client.get(path)
+    assert res.status_code == 308
+    assert res.headers["location"] == "/v2/"
 
 
-def test_classic_without_trailing_slash_redirects(client) -> None:
-    res = client.get("/classic")
-    assert res.status_code in (307, 308)
-    assert res.headers["location"].endswith("/classic/")
+def test_classic_frontend_is_gone() -> None:
+    assert not (FRONTEND_DIR / "classic").exists()
 
 
 def test_old_root_asset_paths_are_gone(client) -> None:
@@ -122,7 +102,7 @@ def test_v2_shell_is_served(client) -> None:
     page = client.get("/v2/")
     assert page.status_code == 200
     assert 'type="module"' in page.text
-    assert 'href="/classic/"' in page.text
+    assert "/classic/" not in page.text
     for asset in (
         "app.js",
         "core/api.js",
@@ -162,7 +142,7 @@ def test_v2_html_references_only_existing_relative_files(client) -> None:
 
 
 def test_frontend_responses_are_not_cached(client) -> None:
-    for path in ("/classic/", "/classic/app.js", "/classic/styles.css", "/v2/", "/v2/app.js", "/v2/styles/tokens.css"):
+    for path in ("/v2/", "/v2/app.js", "/v2/styles/tokens.css"):
         res = client.get(path)
         assert "no-store" in res.headers.get("cache-control", ""), path
 
@@ -333,10 +313,3 @@ def test_build_manifest_is_pure_function_of_config() -> None:
     assert build_manifest(cfg) == build_manifest(cfg)
 
 
-def test_stage_b_moves_unchosen_boxes_once_and_keeps_explicit_choices(tmp_path, monkeypatch) -> None:
-    """A pre-v6 file stored the old default ("classic") without the chosen flag."""
-    with _client(tmp_path, monkeypatch, {"system": {"ui_preference": "classic"}}) as c:
-        assert c.get("/").headers["location"] == "/v2/"
-        c.put("/api/config/system", json={"ui_preference": "classic"})
-    with _client(tmp_path, monkeypatch) as c:  # same file, reloaded
-        assert c.get("/").headers["location"] == "/classic/"

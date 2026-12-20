@@ -6,7 +6,7 @@
 //   CHROME=/usr/bin/google-chrome node tools/ui_e2e/e2e.mjs
 //
 // Start from a fresh scratch config every run (the checks toggle settings that are already changed after a run).
-// It CHANGES the config it runs against (resampling, EQ, volume, interface preference): use a scratch
+// It CHANGES the config it runs against (resampling, EQ, volume, calibration): use a scratch
 // config, never a real box. Screenshots go to /tmp/e2e/.
 import { chromium } from "playwright-core";
 import { readFileSync } from "node:fs";
@@ -26,7 +26,7 @@ async function newPage(opts = {}) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => { if (m.type() === "error" && !/status of 404/.test(m.text())) errors.push(`console: ${m.text()}`); });
-  page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("/classic/") && !r.url().endsWith("/favicon.ico")) errors.push(`http ${r.status()} ${r.url()}`); });
+  page.on("response", (r) => { if (r.status() >= 400 && !r.url().endsWith("/favicon.ico")) errors.push(`http ${r.status()} ${r.url()}`); });
   page.on("dialog", (d) => d.accept());
   return { ctx, page, errors };
 }
@@ -65,8 +65,8 @@ async function newPage(opts = {}) {
   await page.waitForFunction(() => document.querySelector("#applybar").hidden);
   const cfg = await (await page.request.get(`${BASE}/api/v2/config`)).json();
   ok("applied to bus1 device", cfg.outputs[0].device.resample_enabled === true && cfg.outputs[0].device.resample_rate === 192000 && cfg.outputs[0].device.bit_perfect === false, JSON.stringify(cfg.outputs[0].device).slice(0, 120));
-  const classic = await (await page.request.get(`${BASE}/api/config`)).json();
-  ok("classic API sees the same change", classic.audio.resample_rate === 192000);
+  const v1 = await (await page.request.get(`${BASE}/api/config`)).json();
+  ok("v1 config API sees the same change", v1.audio.resample_rate === 192000);
 
   // volume advanced + restart tag
   await page.locator('#block-volume details.advanced summary').click();
@@ -119,46 +119,7 @@ async function newPage(opts = {}) {
   await page.waitForTimeout(600);
   ok("eq quick-select off", (await (await page.request.get(`${BASE}/api/v2/config`)).json()).outputs[0].eq_enabled === false);
 
-  // interface switch
-  await page.click('nav a[href="#/maintain/system"]');
-  await page.waitForSelector("#ui-device");
-  await page.selectOption("#ui-box", "new");
-  await page.click("#ui-save-box");
-  await page.waitForTimeout(500);
-  ok("box default saved", (await (await page.request.get(`${BASE}/api/config`)).json()).system.ui_preference === "new");
-  ok("explicit '/'-follow honours box default 'new'", true);
-  await page.selectOption("#ui-device", "classic");
-  await page.click("#ui-save-device");
-  await page.waitForURL("**/classic/");
-  ok("device choice classic -> navigates to /classic/", page.url().endsWith("/classic/"));
-  await page.goto(`${BASE}/`);
-  ok("cookie beats box default", page.url().endsWith("/classic/"), page.url());
-  await page.context().clearCookies();
-  await page.goto(`${BASE}/`);
-  ok("no cookie -> box default new", page.url().includes("/v2/"), page.url());
-  // classic has the link back
-  await page.goto(`${BASE}/classic/`);
-  ok("classic loads its assets", (await page.locator("#try-new-ui").count()) === 1 && (await page.$eval("#pipeline-badge", (e) => e.textContent.length)) > 0);
   ok("no js errors (desktop)", errors.length === 0, errors.join(" | "));
-  await ctx.close();
-}
-
-// ---------- unapplied-change guard on interface switch
-{
-  const { ctx, page } = await newPage({ viewport: { width: 1280, height: 800 } });
-  const dialogs = [];
-  page.removeAllListeners("dialog");
-  page.on("dialog", async (d) => { dialogs.push(d.message().slice(0, 30)); await d.dismiss(); });
-  await page.goto(`${BASE}/v2/#/configure/output`);
-  await page.waitForSelector("#block-volume");
-  await page.locator('#block-volume .field[data-path$="power_on_volume"] input').fill("20");
-  await page.locator('#block-volume .field[data-path$="power_on_volume"] input').press("Tab");
-  await page.click('nav a[href="#/maintain/system"]');
-  await page.selectOption("#ui-device", "classic");
-  await page.click("#ui-save-device");
-  await page.waitForTimeout(500);
-  ok("pending changes prompt before switching; cancel stays", dialogs.length === 2 && page.url().includes("/v2/"), dialogs.join(" / "));
-  ok("cookie not written when cancelled", !(await ctx.cookies()).some((c) => c.name === "hydra_ui"));
   await ctx.close();
 }
 
@@ -407,7 +368,6 @@ async function newPage(opts = {}) {
   await page.locator('#block-repo .field[data-path$="github_repo"] input').press("Tab");
   await page.click("#apply-btn");
   await page.waitForFunction(() => document.querySelector("#applybar").hidden);
-  ok("system: interface switch still there", (await page.$("#ui-box")) !== null);
   await page.waitForSelector("#os-save");
   ok("system: OS tuning, SSH and power cards", (await page.$("#block-ssh")) !== null && (await page.$("#power-reboot")) !== null && (await page.$("#os-disable_wifi_bt")) !== null);
 
@@ -440,7 +400,7 @@ async function newPage(opts = {}) {
   await page.waitForFunction(() => document.querySelector("#stage-backup .badge")?.dataset.status === "done", null, { timeout: 10000 });
   ok("plan: saving a backup completes the backup stage", true);
 
-  // ----- ledger: v2 strip, plan list, classic banner, restore
+  // ----- ledger: v2 strip, plan list, restore
   await api("PUT", "/api/dba/config", { dba: { ...(await getCfg()).dba, polarity_inverted: true, absorption_trim_db: -3 } });
   await api("POST", "/api/v2/calibration/temp", { key: "dba.polarity_inverted", value: false, step: "dba/measure" });
   await api("POST", "/api/v2/calibration/temp", { key: "dba.absorption_trim_db", value: 0, step: "dba/measure" });
@@ -450,37 +410,21 @@ async function newPage(opts = {}) {
   await page.waitForSelector("#block-ledger");
   ok("ledger: plan lists normal and temporary values", /Rear polarity inverted: normal now, normally inverted/.test(await page.textContent("#block-ledger")));
   ok("ledger: backup stage says something is still changed", /3 item/.test(await page.textContent("#stage-backup")));
-  const classic = await ctx.newPage();
-  await classic.goto(`${BASE}/classic/`);
-  await classic.waitForSelector("#calib-banner:not([hidden])", { timeout: 10000 });
-  ok("classic: banner lists the temporary settings", /Rear absorption trim: \+0\.0 dB now, normally -3\.0 dB/.test(await classic.textContent("#calib-banner")), await classic.textContent("#calib-banner-list"));
-  await classic.click("#btn-calib-restore");
-  await classic.waitForFunction(() => /restored/i.test(document.querySelector("#calib-banner-msg").textContent));
-  let cfg = await getCfg();
-  ok("classic: Restore now puts rear values back", cfg.dba.polarity_inverted === true && cfg.dba.absorption_trim_db === -3);
-  ok("classic: manual step still listed", /Right main amp input disconnected/.test(await classic.textContent("#calib-banner-list")));
+  await page.click("#strip-restore");
+  let cfg;
+  await page.waitForFunction(() => /1 setting is temporarily changed/.test(document.querySelector("#calib-strip").textContent));
+  cfg = await getCfg();
+  ok("ledger: Restore now puts rear values back", cfg.dba.polarity_inverted === true && cfg.dba.absorption_trim_db === -3);
   await page.waitForFunction(() => /1 setting is temporarily changed/.test(document.querySelector("#calib-strip").textContent));
   ok("ledger: strip updates to the manual step only", (await page.$("#strip-restore")) === null);
   await page.click('#block-ledger li[data-key="manual.right_main"] button');
   await page.waitForSelector("#calib-strip[hidden]", { state: "attached" });
   ok("ledger: Done clears the manual step; strip hides", true);
-  await classic.waitForSelector("#calib-banner[hidden]", { state: "attached", timeout: 10000 });
-  ok("classic: banner hides when nothing is left", true);
-  await classic.close();
-
-  // ----- Interface switch restores first
-  await api("POST", "/api/v2/calibration/temp", { key: "dba.polarity_inverted", value: false, step: "test" });
-  await page.click('nav a[href="#/maintain/system"]');
-  await page.waitForSelector("#ui-device");
-  await page.selectOption("#ui-device", "classic");
-  await page.click("#ui-save-device");
-  await page.waitForURL(/\/classic\/$/, { timeout: 10000 });
-  ok("interface switch: restores temporary settings before leaving", (await getCfg()).dba.polarity_inverted === true && (await api("GET", "/api/v2/calibration")).ledger.length === 0);
-  await ctx.clearCookies();
 
   // ----- master: DBA stage checks and the rear-delay budget
   await api("PUT", "/api/dba/config", { node_role: "master" });
   await page.goto(`${BASE}/v2/#/calibrate/plan`);
+  await page.reload(); // the role changed behind the page's back; load the new config
   await page.waitForSelector("#block-budget");
   ok("plan (master): DBA stage is to do with link checks", (await page.getAttribute("#stage-dba .badge", "data-status")) === "todo" && (await page.$('#stage-dba [data-check="paired"].bad')) !== null);
   const rows = await page.$$eval("#rear-delay-budget tr[data-term]", (r) => r.map((x) => x.dataset.term));
@@ -744,12 +688,10 @@ async function newPage(opts = {}) {
   await page.waitForFunction((id) => !document.querySelector(`#eq-presets li[data-preset="${id}"]`), manual.id, { timeout: 8000 });
   ok("presets: delete", !(await getCfg()).eq_presets.some((p) => p.name === "E2E Manual"));
 
-  // DBA wizard help, classic notice, output page link
+  // DBA wizard help, output page link
   await page.goto(`${BASE}/v2/#/calibrate/dba`);
   await page.waitForSelector("#dba-help a");
   ok("dba wizard: help links to the procedure part", /dba_live_nulling_procedure\.md#part-/.test(await page.getAttribute("#dba-help a", "href")));
-  await page.goto(`${BASE}/classic/`);
-  ok("classic: retirement notice and link", (await page.$("#classic-retire")) !== null && /Use the new interface/.test(await page.textContent("#try-new-ui")));
   await page.screenshot({ path: "/tmp/e2e/room_eq.png" });
   ok("no js errors (4c)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await api("PUT", "/api/dba/config", { node_role: "standalone" });

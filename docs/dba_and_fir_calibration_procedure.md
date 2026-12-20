@@ -1,6 +1,6 @@
 # Hydra Sound — DBA & FIR Calibration Order of Operations
 
-> **UI references are for the v6 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals). The classic interface (`/classic/`) still has the same controls under the DBA and Room EQ tabs, but gets safety fixes only.
+> **UI references are for the v6 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals). (The classic interface was removed in v6.3.0.)
 
 When running both **Rear DBA** and **Front Room EQ (DecayCore FIR)** in Hydra Sound (`v4.0.27+`), **always calibrate DBA first, then measure with DBA active (and Room EQ bypassed) to generate your FIR `.wav` impulses.**
 

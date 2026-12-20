@@ -331,11 +331,9 @@ class SystemConfig(BaseModel):
     volatile_journal: bool = True
     node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
     install_profile: InstallProfile = "full"
-    # Which web UI "/" redirects to unless this device has a hydra_ui cookie.
+    # Unused since v6.3.0 removed the classic interface ("/" always opens /v2/). Kept so older
+    # config files load and a rollback to v6.2.x still finds its setting.
     ui_preference: UiPreference = "new"
-    # True once someone picks the box default explicitly (Maintain -> System -> Interface).
-    # Files written before v6 stored the old default ("classic") without this flag; they move to
-    # the new interface once on load (Stage B), while an explicit choice is kept from then on.
     ui_preference_chosen: bool = False
     node_uuid: str = ""
     disable_wifi_bt: bool = False

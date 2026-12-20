@@ -8,7 +8,7 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 ## Immediate Next Checks / User Testing
 
 1. **First contact with v6 on the real hardware (highest priority).**
-   - Update the Slave first, then the Master, to `v6.0.1` (Maintain → Updates; classic: System → Releases). Rollback target is `v5.0.2`.
+   - Update the Slave first, then the Master, to `v6.0.1` (Maintain → Updates). Rollback target is `v5.0.2`.
    - Confirm the config migrated cleanly (format 2, `config.json.v1.bak` kept, `calibration.json` created) and that the DBA values in `SESSION.md` (delay, trim, polarity, LPF, HPF, PEQ) are unchanged.
    - Run the **Calibrate → DBA wizard** link check, then the confidence test. Expect `SLAVE_LOCKED` and `verdict=WARN` (software PTP on the ODROID-C2). v6.0.0 was **not** tested against a real rear DBA node, REW or FIR, so report anything odd with the log download from **Maintain → Logs & health**.
    - Check the temporary-settings ledger returns to empty after a calibration (no stuck **Restore now** banner).

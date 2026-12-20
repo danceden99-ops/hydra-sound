@@ -44,7 +44,7 @@ jobs:
         run: PYTHONPATH=backend pytest backend/tests -v
 
   ui-smoke:
-    # Loads the classic and the v2 web interface in headless Chrome for every install profile and
+    # Loads the v2 web interface in headless Chrome for every install profile and
     # fails on JavaScript errors, server errors, or a menu that disagrees with /api/ui/manifest.
     runs-on: ubuntu-latest
     steps:
@@ -63,5 +63,5 @@ jobs:
           node-version: "20"
       - name: Install the browser driver
         run: npm install --prefix tools/ui_e2e
-      - name: Smoke test both interfaces on all profiles
+      - name: Smoke test the web interface on all profiles
         run: CHROME=/usr/bin/google-chrome tools/ui_e2e/smoke.sh

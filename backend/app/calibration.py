@@ -4,8 +4,8 @@ Calibration wizards change settings for a while and must put them back: rear del
 0 dB and normal polarity for the rear-only sweep, Room EQ bypassed while measuring, one fixed
 measurement volume, and physical steps only the user can undo (muting the fronts, disconnecting
 an amplifier input). The ledger records every such change with its *normal* value and the step
-that made it, so the change can be restored even if the user closes the page, opens the classic
-UI or the box restarts.
+that made it, so the change can be restored even if the user closes the page, reloads it
+or the box restarts.
 
 The plan follows ``dba_and_fir_calibration_procedure.md``: (1) DBA with Room EQ bypassed,
 (2) measure for the FIR with DBA on and Room EQ bypassed, (3) load the FIR and verify,

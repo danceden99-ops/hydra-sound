@@ -1,5 +1,6 @@
 import { chromium } from "playwright-core";
-// v2 classic-parity features (input controls, DBA actions, Room EQ preview, USB safety banner, updates notices)
+// v2 features ported from the retired classic interface (input controls, DBA actions and filter package,
+// Room EQ preview, USB safety banner, CamillaDSP inspector, update notices)
 // against a live backend with a few API responses mocked. Usage: node parity.mjs <base-url>
 const BASE = process.argv[2] || "http://localhost:8765";
 const b = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
@@ -18,6 +19,7 @@ await p.route("**/api/dba/clear", r => { posts.push(["clear"]); r.fulfill({ json
 await p.route("**/api/dba/apply", r => { posts.push(["apply"]); r.fulfill({ json: { ok: true, slave: { ok: true } } }); });
 await p.route("**/api/v2/config", async r => { const res = await r.fetch(); const j = await res.json(); j.system.node_role = "master"; r.fulfill({ response: res, json: j }); });
 await p.route("**/api/dba/status", r => r.fulfill({ json: { node_role: "master", ptp: { status: { lock_state: "MASTER_GM", running: true } }, dba: { paired_slave_ip: "192.168.121.112", absorption_trim_db: 0 }, slave_health: { online: true }, discovered_nodes: [] } }));
+await p.route("**/api/audio/camilladsp/inspect", r => r.fulfill({ json: { ok: true, running: true, source: "alsa_cdsp", dsp_active: true, dba_enabled: true, eq_active: false, volume_mode: "software", volume_percent: 40, volume_muted: false, resample_enabled: false, devices: { samplerate: 96000, playback_format: "S32LE", playback_device: "hw:2,0", enable_rate_adjust: false }, filters: [{ name: "dba_delay", type: "Delay", detail: "105.45 ms" }, { name: "dba_lpf", type: "BiquadCombo", detail: "LR4 lowpass 50 Hz" }] } }));
 await p.route("**/api/modules/vban-upstream", r => r.fulfill({ json: { newer_available: true, repo: "quiniouben/vban", latest_version: "v9.9", reviewed_version: "v1.0" } }));
 await p.route("**/api/system/firmware**", r => { if (r.request().url().includes("refresh=true")) fwRefresh++; r.fulfill({ json: { supported: true, status: "up to date", model: "Pi 5", current: "a", latest: "a", update_available: false } }); });
 
@@ -36,6 +38,7 @@ await p.click("#usb-in-refresh");
 await p.goto(`${BASE}/v2/#/configure/network`); await p.waitForSelector("#dba-confidence", { timeout: 15000 });
 await p.click("#dba-confidence"); await p.waitForSelector("#dba-verdict");
 expect(/PASS/.test(await p.innerText("#dba-action-out")), "dba: confidence verdict shown");
+expect((await p.getAttribute("#dba-package", "href")) === "/api/dba/package", "dba: filter package download link");
 await p.click("#dba-apply"); await p.click("#dba-clear"); await p.waitForTimeout(300);
 expect(["conf", "apply", "clear"].every(k => posts.some(x => x[0] === k)), "dba: confidence/apply/clear all posted");
 // 3 room eq
@@ -46,7 +49,11 @@ expect((await p.$$eval("#eq-preview polyline", e => e.length)) >= 2, "room eq: p
 await p.goto(`${BASE}/v2/#/listen/flow`); await p.waitForSelector("#conn");
 await p.evaluate(async () => { const s = await import("/v2/core/store.js"); s.setStatus({ ...(s.state.status || {}), usb_safety_muted: true }); });
 await p.waitForSelector("#usb-safety-confirm", { timeout: 3000 });
-// 5 updates
+// 5 logs & health: CamillaDSP inspector
+await p.goto(`${BASE}/v2/#/maintain/logs`); await p.waitForSelector("#cdsp-inspect");
+await p.click("#cdsp-inspect"); await p.waitForSelector("#cdsp-filters li", { timeout: 8000 }).catch(() => null);
+expect(/105\.45 ms/.test(await p.textContent("#cdsp-inspect-out")) && /DSP active/.test(await p.textContent("#cdsp-inspect-out")), "logs: CamillaDSP inspector lists the loaded filters");
+// 6 updates
 await p.goto(`${BASE}/v2/#/maintain/updates`); await p.waitForSelector("#fw-recheck", { timeout: 10000 });
 expect(await p.waitForSelector("#vban-upstream-note", { timeout: 20000 }).catch(() => null), "updates: VBAN upstream-newer notice");
 await p.click("#fw-recheck"); await p.waitForTimeout(500);
