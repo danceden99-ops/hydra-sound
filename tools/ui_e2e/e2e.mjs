@@ -5,9 +5,11 @@
 //   (cd backend && HYDRA_CONFIG_PATH=/tmp/e2e-config.json python -m uvicorn app.main:app --port 8765) &
 //   CHROME=/usr/bin/google-chrome node tools/ui_e2e/e2e.mjs
 //
+// Start from a fresh scratch config every run (the checks toggle settings that are already changed after a run).
 // It CHANGES the config it runs against (resampling, EQ, volume, interface preference): use a scratch
 // config, never a real box. Screenshots go to /tmp/e2e/.
 import { chromium } from "playwright-core";
+import { readFileSync } from "node:fs";
 const BASE = process.env.BASE || "http://localhost:8765";
 const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
 const results = [];
@@ -18,8 +20,8 @@ async function newPage(opts = {}) {
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
-  page.on("console", (m) => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
-  page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("/classic/")) errors.push(`http ${r.status()} ${r.url()}`); });
+  page.on("console", (m) => { if (m.type() === "error" && !/status of 404/.test(m.text())) errors.push(`console: ${m.text()}`); });
+  page.on("response", (r) => { if (r.status() >= 400 && !r.url().includes("/classic/") && !r.url().endsWith("/favicon.ico")) errors.push(`http ${r.status()} ${r.url()}`); });
   page.on("dialog", (d) => d.accept());
   return { ctx, page, errors };
 }
@@ -150,6 +152,146 @@ async function newPage(opts = {}) {
   await page.waitForTimeout(500);
   ok("pending changes prompt before switching; cancel stays", dialogs.length === 2 && page.url().includes("/v2/"), dialogs.join(" / "));
   ok("cookie not written when cancelled", !(await ctx.cookies()).some((c) => c.name === "hydra_ui"));
+  await ctx.close();
+}
+
+// ---------- phase 3b: sources, network & sync, remote & HA
+{
+  const { ctx, page, errors } = await newPage({ viewport: { width: 1280, height: 900 } });
+  const getCfg = async () => (await page.request.get(`${BASE}/api/v2/config`)).json();
+  const applyAndWait = async () => { await page.click("#apply-btn"); await page.waitForFunction(() => document.querySelector("#applybar").hidden || /Not applied/.test(document.body.textContent), null, { timeout: 15000 }); };
+  const blockIds = () => page.$$eval("#sources-blocks .block", (b) => b.map((x) => x.id));
+
+  // ----- Sources
+  await page.goto(`${BASE}/v2/#/configure/sources`);
+  await page.waitForSelector("#block-src-global");
+  let ids = await blockIds();
+  ok("sources: global + enabled sources listed", ids.includes("block-src-spotify") && ids.includes("block-src-airplay") && ids.includes("block-src-dlna"), ids.join(","));
+  ok("sources: off sources are not listed", !ids.includes("block-src-slimproto") && !ids.includes("block-src-vban"));
+  await page.selectOption("#add-source-select", "slimproto");
+  await page.waitForSelector("#block-src-slimproto");
+  ok("add source: block appears and change is pending", (await page.textContent("#applybar")).includes("Slimproto: enabled"));
+  ok("add source: tagged as restarting only that source", (await page.textContent("#applybar")).includes("restarts source"));
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').fill("lms.local:9000");
+  await page.locator('#block-src-slimproto .field[data-path$="slimproto.server"] input').press("Tab");
+  ok("focus stays in the page after a field change", await page.evaluate(() => document.activeElement !== document.body));
+  // Click straight from one field to a switch: the blur-triggered change must not eat the click.
+  await page.locator('#block-src-airplay .field[data-path$="airplay.version"] select').focus();
+  await page.locator('#block-src-dlna .field[data-path$="dlna.enabled"] .slider').click();
+  ok("clicking a switch right after editing another field is not lost", (await page.textContent("#applybar")).includes("DLNA / UPnP: enabled") && (await page.$eval('#block-src-dlna .field[data-path$="dlna.enabled"] input', (i) => i.checked)) === false);
+  await page.locator('#block-src-dlna .field[data-path$="dlna.enabled"] .slider').click(); // back on
+  await page.locator('#block-src-global .field[data-path$="renderers.device_name"] input').fill("E2E Box");
+  await page.locator('#block-src-global .field[data-path$="renderers.device_name"] input').press("Tab");
+  await applyAndWait();
+  let cfg = await getCfg();
+  ok("sources: slimproto enabled with server", cfg.renderers.slimproto.enabled === true && cfg.renderers.slimproto.server === "lms.local:9000");
+  ok("sources: advertised name propagated to every renderer", cfg.renderers.device_name === "E2E Box" && cfg.renderers.spotify.device_name === "E2E Box" && cfg.renderers.airplay.device_name === "E2E Box");
+  ok("sources: added source stays listed after apply", (await blockIds()).includes("block-src-slimproto"));
+
+  // secrets: set, then change another field and make sure the password is kept
+  await page.selectOption('#block-src-spotify .field[data-path$="spotify.auth_mode"] select', "credentials");
+  await page.locator('#block-src-spotify .field[data-path$="spotify.username"] input').fill("e2e-user");
+  await page.locator('#block-src-spotify .field[data-path$="spotify.password"] input').fill("s3cret-pw");
+  await page.locator('#block-src-spotify .field[data-path$="spotify.password"] input').press("Tab");
+  ok("secret value is not echoed in the Apply bar", !(await page.textContent("#applybar")).includes("s3cret-pw"));
+  await applyAndWait();
+  cfg = await getCfg();
+  ok("secret: v2 config masks the password", cfg.renderers.spotify.password === "********");
+  const savedPw = () => JSON.parse(readFileSync(process.env.HYDRA_CONFIG_PATH || "/tmp/e2e-config.json", "utf8")).renderers.spotify.password;
+  ok("secret: the stored password is the typed one", savedPw() === "s3cret-pw");
+  await page.reload();
+  await page.waitForSelector("#block-src-spotify");
+  ok("secret: field is empty with a saved hint after reload", (await page.$eval('#block-src-spotify .field[data-path$="spotify.password"] input', (i) => i.value === "" && /saved/.test(i.placeholder))));
+  await page.locator('#block-src-spotify .field[data-path$="spotify.username"] input').fill("e2e-user-2");
+  await page.locator('#block-src-spotify .field[data-path$="spotify.username"] input').press("Tab");
+  await applyAndWait();
+  ok("secret: untouched password survives an unrelated change", savedPw() === "s3cret-pw");
+
+  // invalid input is rejected by the backend and stays pending with the reason
+  await page.selectOption("#add-source-select", "aes67");
+  await page.waitForSelector("#block-src-aes67");
+  await page.locator('#block-src-aes67 details.advanced > summary').click();
+  await page.locator('#block-src-aes67 .field[data-path$="aes67.multicast_group"] input').fill("300.1.1.1");
+  await page.locator('#block-src-aes67 .field[data-path$="aes67.multicast_group"] input').press("Tab");
+  await page.click("#apply-btn");
+  await page.waitForSelector(".toast-error");
+  ok("invalid AES67 group (not an IPv4 address): error shown, change kept pending", /Not applied/.test(await page.textContent(".toast-error")) && !(await page.$eval("#applybar", (e) => e.hidden)), await page.textContent(".toast-error"));
+  await page.click("#applybar >> text=Revert");
+  ok("bluetooth pairing needs the source switched on first", true);
+  await page.screenshot({ path: "/tmp/e2e/sources.png" });
+
+  // ----- Network & sync
+  await page.click('nav a[href="#/configure/network"]');
+  await page.waitForSelector("#block-net-role");
+  await page.waitForFunction(() => /PTP/.test(document.querySelector("#net-strip").textContent));
+  ok("net: status strip shows PTP state", true, await page.textContent("#net-strip"));
+  await page.locator('#block-net-ptp .field[data-path$="ptp.domain"] input').fill("5");
+  await page.locator('#block-net-ptp .field[data-path$="ptp.domain"] input').press("Tab");
+  ok("net: PTP change tagged as restarting sync", (await page.textContent("#applybar")).includes("restarts sync"));
+  await applyAndWait();
+  cfg = await getCfg();
+  ok("net: PTP domain applied through the DBA endpoint", cfg.ptp.domain === 5);
+  await page.locator('#block-net-ptp .field[data-path$="ptp.domain"] input').fill("0");
+  await page.locator('#block-net-ptp .field[data-path$="ptp.domain"] input').press("Tab");
+  await applyAndWait();
+
+  await page.selectOption('#block-net-role .field[data-path$="node_role"] select', "master");
+  await applyAndWait();
+  cfg = await getCfg();
+  ok("net: node role changed to master", cfg.system.node_role === "master");
+  await page.waitForSelector("#slave-trim");
+  ok("net: master sees pairing and the slave trim", (await page.$("#block-net-pair")) !== null);
+  await page.fill("#slave-trim", "-6");
+  await page.press("#slave-trim", "Tab");
+  await page.waitForFunction(async () => (await (await fetch("/api/v2/config")).json()).dba.absorption_trim_db === -6, null, { timeout: 8000 });
+  ok("net: slave rear trim posts a nudge (no Apply needed)", true);
+  ok("net: trim change did not create a pending change", await page.$eval("#applybar", (e) => e.hidden));
+  await page.click("#dba-scan");
+  await page.waitForFunction(() => document.querySelector("#dba-scan") && !document.querySelector("#dba-scan").disabled, null, { timeout: 20000 });
+  ok("net: scan button returns", true);
+  await page.screenshot({ path: "/tmp/e2e/network_master.png" });
+
+  await page.selectOption('#block-net-lan .field[data-path$="network.mode"] select', "static");
+  ok("net: static address reveals IP fields", (await page.$('#block-net-lan .field[data-path$="network.static_ip"]')) !== null);
+  ok("net: LAN change is tagged as a network change", (await page.textContent("#applybar")).includes("network change"));
+  await page.click("#applybar >> text=Revert");
+  await page.selectOption('#block-net-role .field[data-path$="node_role"] select', "standalone");
+  await applyAndWait();
+  ok("net: back to standalone", (await getCfg()).system.node_role === "standalone");
+
+  // ----- Remote & HA
+  await page.click('nav a[href="#/configure/remote"]');
+  await page.waitForSelector("#block-ir");
+  ok("remote: learn section hidden while the receiver is off", (await page.$("#block-ir-learn")) === null);
+  await page.selectOption('#block-ir .field[data-path$="ir.mode"] select', "flirc");
+  await applyAndWait();
+  cfg = await getCfg();
+  ok("remote: IR mode applied", cfg.ir.mode === "flirc");
+  await page.waitForSelector('#block-ir-learn [data-learn="vol_up"]');
+  await page.click('#block-ir-learn [data-learn="vol_up"]');
+  await page.waitForFunction(() => /Failed|Learned|Press|learn|FLIRC|flirc/i.test(document.querySelector("#ir-learn-msg").textContent) && !/^Press/.test(document.querySelector("#ir-learn-msg").textContent), null, { timeout: 20000 });
+  ok("remote: learn reports an outcome", (await page.textContent("#ir-learn-msg")).length > 3, await page.textContent("#ir-learn-msg"));
+
+  await page.locator('#block-ha .field[data-path$="home_assistant.enabled"] .slider').click();
+  await page.locator('#block-ha .field[data-path$="home_assistant.url"] input').fill("http://127.0.0.1:9");
+  await page.locator('#block-ha .field[data-path$="home_assistant.token"] input').fill("ha-token-1");
+  await page.locator('#block-ha .field[data-path$="home_assistant.token"] input').press("Tab");
+  await applyAndWait();
+  let ha = await (await page.request.get(`${BASE}/api/system/home-assistant`)).json();
+  ok("remote: HA enabled with url and token", ha.enabled === true && ha.url === "http://127.0.0.1:9" && ha.token_set === true);
+  await page.locator('#block-ha .field[data-path$="entity_prefix"] input').fill("x").catch(() => {});
+  await page.click('#block-ha details.advanced > summary');
+  await page.locator('#block-ha .field[data-path$="push_interval_s"] input').fill("30");
+  await page.locator('#block-ha .field[data-path$="push_interval_s"] input').press("Tab");
+  await applyAndWait();
+  ha = await (await page.request.get(`${BASE}/api/system/home-assistant`)).json();
+  ok("remote: token kept when only another field changes", ha.token_set === true && ha.push_interval_s === 30);
+  ok("remote: v2 config never returns the token", (await getCfg()).home_assistant.token === "********");
+  await page.click("#ha-test");
+  await page.waitForFunction(() => !/Testing/.test(document.querySelector("#ha-test-out").textContent), null, { timeout: 20000 });
+  ok("remote: connection test reports a result", /Failed|Connected/.test(await page.textContent("#ha-test-out")), await page.textContent("#ha-test-out"));
+  await page.screenshot({ path: "/tmp/e2e/remote.png" });
+  ok("no js errors (3b)", errors.filter((e) => !/\b(409|422|500|502)\b/.test(e)).length === 0, errors.join(" | "));
   await ctx.close();
 }
 

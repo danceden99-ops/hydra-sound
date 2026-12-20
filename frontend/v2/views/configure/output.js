@@ -6,6 +6,7 @@ import { clear, h } from "../../core/dom.js";
 import { block, number, P, select, text, toggle } from "../../core/forms.js";
 import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
+import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
@@ -187,12 +188,8 @@ export function mount(el) {
   clear(el, h("h2", {}, "Output & DSP"), summary, body, yamlBox);
   let yamlShown = false;
 
-  const openAdvanced = () => new Set([...body.querySelectorAll("details.advanced[open]")].map((d) => d.dataset.block));
-
   function renderBlocks() {
-    const open = openAdvanced();
-    clear(body, BLOCK_IDS.filter(blockAvailable).map((id) => BLOCKS[id].build()));
-    for (const id of open) body.querySelector(`details.advanced[data-block="${id}"]`)?.setAttribute("open", "");
+    rerender(body, (target) => clear(target, BLOCK_IDS.filter(blockAvailable).map((id) => BLOCKS[id].build())));
     const dev = value(P("device.device_id"));
     if (dev && !capsByDevice.has(dev)) {
       loadCaps(dev).then((c) => {

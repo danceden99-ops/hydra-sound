@@ -3,7 +3,13 @@
 
 export class ApiError extends Error {
   constructor(status, detail) {
-    super(typeof detail === "string" ? detail : `HTTP ${status}`);
+    super(
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? detail.map((d) => `${(d.loc || []).slice(1).join(".")}: ${d.msg}`).join("; ")
+          : `HTTP ${status}`
+    );
     this.status = status;
     this.detail = detail;
   }

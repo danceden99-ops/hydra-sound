@@ -207,6 +207,20 @@ def test_manifest_bluetooth_unavailable_without_controller(tmp_path, monkeypatch
     assert "configure/sources" in _visible_pages(m)  # other sources remain
 
 
+def test_manifest_reports_the_pinned_node_role(tmp_path, monkeypatch) -> None:
+    """UIs disable the node-role selector from the manifest, using the registry's own message."""
+    for name in "abc":
+        (tmp_path / name).mkdir()
+    full = _manifest_for(tmp_path / "a", monkeypatch, {})
+    assert full["forced_node_role"] is None and full["node_role_locked_message"] == ""
+    slave = _manifest_for(tmp_path / "b", monkeypatch, {"install_profile": "dba_slave"})
+    assert slave["forced_node_role"] == "slave_dba"
+    assert "dba_slave" in slave["node_role_locked_message"]
+    bridge = _manifest_for(tmp_path / "c", monkeypatch, {"install_profile": "aes67_bridge"})
+    assert bridge["forced_node_role"] == "standalone"
+    assert "aes67_bridge" in bridge["node_role_locked_message"]
+
+
 def test_manifest_dba_slave_profile(tmp_path, monkeypatch) -> None:
     m = _manifest_for(tmp_path, monkeypatch, {"install_profile": "dba_slave"})
     assert m["profile"] == "dba_slave" and m["node_role"] == "slave_dba"
