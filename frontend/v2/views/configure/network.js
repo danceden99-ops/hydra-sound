@@ -10,6 +10,7 @@ import { rerender } from "../../core/render.js";
 import { featureAvailable, state, subscribe } from "../../core/store.js";
 import { mountPtpTuning, mountWifi } from "./wifi.js";
 import { budgetView } from "../../core/budget.js";
+import { dbaStatusClass, dbaStatusText, ptpText } from "../../core/dba-status.js";
 
 const ROLES = [
   { value: "standalone", label: "Standalone (one box)" },
@@ -163,15 +164,6 @@ export function mount(el) {
   }
 
   // ---- in-place status painting (runs every poll, never rebuilds forms)
-  function ptpText(st) {
-    if (!st) return "no data yet";
-    const s = st.status || {};
-    const bits = [s.lock_state || "UNLOCKED"];
-    if (s.offset_ns !== null && s.offset_ns !== undefined) bits.push(`offset ${Math.round(s.offset_ns)} ns`);
-    if (s.timing_mode) bits.push(s.timing_mode);
-    if (s.error) bits.push(s.error);
-    return bits.join(" \u00b7 ");
-  }
   function paintPtp() {
     const t = blocks.querySelector("#ptp-live-text");
     if (t) t.textContent = ptpText(lastStatus?.ptp);
@@ -179,14 +171,8 @@ export function mount(el) {
   function paintStrip() {
     const st = lastStatus;
     if (!st) return;
-    const role = st.node_role;
-    const locked = st.ptp?.status?.lock_state;
-    const good = locked === "SLAVE_LOCKED" || locked === "MASTER_GM";
-    strip.className = `pathsummary ${good ? "good" : st.ptp?.status?.running ? "dsp" : ""}`;
-    const tx = st.aes67_tx?.running ? `, AES67 sending (${st.aes67_tx.packets_sent} packets)` : "";
-    const sl = st.slave_health || {};
-    const slave = role === "master" && st.dba?.paired_slave_ip ? `, slave ${sl.online ? "online" : sl.status || "offline"}${sl.rtt_ms ? ` (${sl.rtt_ms} ms)` : ""}` : "";
-    strip.textContent = `${role === "master" ? "Master" : role === "slave_dba" ? "Rear slave" : "Standalone"} \u00b7 PTP ${ptpText(st.ptp)}${tx}${slave}`;
+    strip.className = `pathsummary ${dbaStatusClass(st)}`;
+    strip.textContent = dbaStatusText(st, { extras: true });
   }
 
   function paintLive() {

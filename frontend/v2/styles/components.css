@@ -42,7 +42,8 @@
 .yaml { margin-top: 16px; } .yamltext { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow: auto; max-height: 420px; font-size: 0.8rem; }
 
 /* signal flow */
-.flowpage { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; align-items: start; }
+/* The flow gets the full width; the selected block's settings sit underneath it. */
+.flowpage { display: flex; flex-direction: column; gap: 18px; }
 .flowrow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
 .arrow { align-self: center; color: var(--muted); }
 .node { display: flex; flex-direction: column; gap: 2px; min-width: 120px; text-align: left; padding: 10px 12px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; cursor: pointer; }
@@ -57,7 +58,7 @@ div.node { cursor: default; }
 .chip { display: inline-flex; gap: 6px; align-items: center; padding: 3px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.8rem; }
 .chip small { color: var(--muted); } .chip-good { border-color: var(--good); } .chip-dsp { border-color: var(--accent); }
 .chip-playing, .chip-connected, .chip-advertising { border-color: var(--good); }
-.sidepanel { position: sticky; top: 12px; } .sidepanel .block { margin-bottom: 12px; }
+.sidepanel { position: static; max-width: 760px; border-top: 1px solid var(--border); padding-top: 14px; } .sidepanel .block { margin-bottom: 12px; }
 .controls { margin-top: 18px; display: flex; flex-direction: column; gap: 12px; max-width: 520px; }
 .livevol-row { display: flex; align-items: center; gap: 10px; } .livevol input[type="range"] { flex: 1; min-width: 0; height: 28px; } .vol-value { min-width: 64px; text-align: right; }
 .eqquick { display: flex; align-items: center; gap: 10px; } .eqquick select { flex: 1; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }

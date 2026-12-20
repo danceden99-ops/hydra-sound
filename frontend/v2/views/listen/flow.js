@@ -5,10 +5,29 @@ import { clear, h } from "../../core/dom.js";
 import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { loadDevices } from "../../core/audio-info.js";
+import { get } from "../../core/api.js";
+import { dbaStatusClass, dbaStatusText } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
 import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
-let selected = "source";
+let selected = null; // no panel until a block is clicked; clicking it again closes it
+
+// Who holds the output, and the rule for a second source ("Stream lock" box and its panel).
+const LOCK_POLICY = {
+  preempt_paused: { short: "taken over once paused", long: "A new source can take over once the current one is paused." },
+  strict: { short: "strict: first keeps it", long: "Strict: the first source keeps the output until it stops." },
+  last_wins: { short: "newest source takes over", long: "Last wins: the newest source always takes over." },
+};
+function lockInfo() {
+  const st = state.status;
+  const stream = st?.stream || {};
+  const rcfg = state.config?.renderers || {};
+  const policy = LOCK_POLICY[rcfg.lock_mode] || LOCK_POLICY.preempt_paused;
+  const holder = stream.active_source && (stream.state === "playing" || stream.state === "paused") ? sourceName(stream.active_source) : null;
+  const usbLock = Boolean(st?.input_priority_locked);
+  const remaining = holder && stream.state === "paused" && rcfg.lock_mode !== "strict" ? stream.pause_remaining_seconds : null;
+  return { holder, usbLock, policy, remaining, mode: rcfg.lock_mode || "preempt_paused", timeout: rcfg.pause_timeout_seconds };
+}
 
 function nodes() {
   const st = state.status;
@@ -22,12 +41,13 @@ function nodes() {
     detail: formatLine(stream, "incoming") || (stream.state === "idle" ? "nothing playing" : stream.state),
     cls: stream.active_source ? "on" : "",
   });
+  const lk = lockInfo();
   out.push({
     id: "lock",
     title: "Stream lock",
-    line: st?.input_priority_locked ? "Locked" : "Free",
-    detail: stream.state ? `playback ${stream.state}` : "",
-    cls: st?.input_priority_locked ? "warn" : "",
+    line: lk.usbLock ? "USB input locked" : lk.holder ? `${lk.holder} holds output` : "Free",
+    detail: lk.remaining != null ? `paused \u00b7 releases in ${lk.remaining} s` : lk.policy.short,
+    cls: lk.usbLock ? "warn" : lk.holder ? "on" : "",
   });
   const dspOn = st ? st.dsp_active : null;
   if (dspOn === false || dspOn === null) {
@@ -77,19 +97,26 @@ function sourceChips() {
   return chips.length ? h("div", { class: "chips" }, h("span", { class: "muted small" }, "Enabled sources"), chips) : null;
 }
 
+// Master / rear slave only: the PTP + role line from Configure -> Network, under the source chips.
+const dbaNode = () => {
+  const role = state.config?.system?.node_role;
+  return featureAvailable("dba") && (role === "master" || role === "slave_dba");
+};
+
 export function mount(el) {
   const vol = volumeControl();
   const eqq = eqQuickSelect();
   const release = releaseLockButton();
   const flow = h("div", { class: "flow", id: "flow" });
   const chips = h("div", { id: "source-chips" });
+  const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
   const controls = h("div", { class: "controls" }, vol?.el, eqq?.el, release.el);
 
   clear(
     el,
     h("h2", {}, "Signal flow"),
-    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, controls), panel)
+    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, dbaBanner, controls), panel)
   );
 
   let flowSig = "";
@@ -128,21 +155,56 @@ export function mount(el) {
     clear(chips, sourceChips());
   }
 
+  let dbaStatus = null;
+  function paintDba() {
+    dbaBanner.hidden = !dbaNode() || !dbaStatus;
+    if (dbaBanner.hidden) return;
+    dbaBanner.className = `pathsummary ${dbaStatusClass(dbaStatus)}`;
+    dbaBanner.textContent = dbaStatusText(dbaStatus);
+  }
+  let alive = true;
+  async function pollDba() {
+    if (!dbaNode()) {
+      dbaStatus = null;
+      paintDba();
+      return;
+    }
+    try {
+      const st = await get("/api/dba/status");
+      if (alive) dbaStatus = st;
+    } catch {
+      return; // keep the last line; the next poll retries
+    }
+    if (alive) paintDba();
+  }
+
   function renderPanel() {
     const stream = state.status?.stream || {};
     const parts = [];
-    if (selected === "source") {
+    if (selected === null) {
+      // nothing selected: the flow uses the whole page
+    } else if (selected === "source") {
       parts.push(
         h("h3", {}, "Source"),
-        h("p", {}, stream.active_source ? `${sourceName(stream.active_source)} is ${stream.state}.` : "Nothing is playing."),
-        stream.title ? h("p", {}, `${stream.title}${stream.artist ? ` \u2014 ${stream.artist}` : ""}`) : null,
-        h("p", { class: "muted small" }, "Source settings (renderers, lock policy, inputs) move to Configure \u2192 Sources in the next phase; use the ", h("a", { href: "/classic/" }, "classic interface"), " for them now.")
+        h("p", {}, "What is playing, with its artwork and the formats in and out, is on ", h("a", { href: "#/listen/now-playing" }, "Now playing"), "."),
+        h("p", {}, "Turn sources on or off, and choose what happens when a second one starts, under ", h("a", { href: "#/configure/sources" }, "Configure \u2192 Sources"), ".")
       );
     } else if (selected === "lock") {
+      const lk = lockInfo();
       parts.push(
         h("h3", {}, "Stream lock"),
-        h("p", {}, state.status?.input_priority_locked ? "A source holds the output. Other sources wait until it stops or the lock is released." : "No source holds the output."),
-        h("p", { class: "muted small" }, "Lock policy is a Sources setting (next phase).")
+        h(
+          "p",
+          {},
+          lk.usbLock
+            ? "The USB input has priority: every other source is refused until it is released."
+            : lk.holder
+              ? `${lk.holder} holds the output (${stream.state}).`
+              : "No source holds the output; the next one to play gets it."
+        ),
+        h("p", {}, `Rule for a second source: ${lk.policy.long}`),
+        lk.mode === "preempt_paused" && lk.timeout ? h("p", { class: "muted small" }, `A paused source keeps the output for ${lk.timeout} s${lk.remaining != null ? ` (${lk.remaining} s left)` : ""}.`) : null,
+        h("p", { class: "muted small" }, "Change the rule under Configure \u2192 Sources.")
       );
     } else if (selected === "output") {
       parts.push(h("h3", {}, "Output"), blockAvailable("device") ? BLOCKS.device.build() : h("p", {}, "Not available in this profile."));
@@ -157,13 +219,14 @@ export function mount(el) {
     } else {
       parts.push(h("p", {}, "Select a block."));
     }
+    panel.hidden = selected === null;
     const openAdv = new Set([...panel.querySelectorAll("details.advanced[open]")].map((d) => d.dataset.block));
     clear(panel, parts);
     for (const id of openAdv) panel.querySelector(`details.advanced[data-block="${id}"]`)?.setAttribute("open", "");
   }
 
   function select(id) {
-    selected = id;
+    selected = selected === id ? null : id;
     renderFlow();
     renderPanel();
   }
@@ -174,7 +237,10 @@ export function mount(el) {
   vol?.update(state.status);
   release.update(state.status);
 
-  return subscribe((kind) => {
+  pollDba();
+  const dbaTimer = setInterval(pollDba, 3000);
+  const off = subscribe((kind) => {
+    if (kind === "config") pollDba();
     if (kind === "status") {
       renderFlow();
       vol?.update(state.status);
@@ -187,4 +253,9 @@ export function mount(el) {
       eqq?.refill();
     }
   });
+  return () => {
+    alive = false;
+    clearInterval(dbaTimer);
+    off();
+  };
 }
