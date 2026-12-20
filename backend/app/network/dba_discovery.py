@@ -379,12 +379,16 @@ class SlaveHealthMonitor:
             "ptp_delay_ns": None,
             "aes67_status": "",
             "aes67_detail": "",
+            "aes67_rx_peak_dbfs": None,
+            "aes67_rx_silent_s": 0.0,
             "last_seen": 0.0,
             "consecutive_failures": 0,
             "error": "",
         }
         self._was_offline = False
         self._last_resync_ts = 0.0
+        self._rx_silence_warned = False
+        self._rx_silence_next = 0.0
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -454,6 +458,8 @@ class SlaveHealthMonitor:
                         "ptp_delay_ns": ptp_st.get("mean_path_delay_ns"),
                         "aes67_status": aes.get("status", ""),
                         "aes67_detail": aes.get("detail", ""),
+                        "aes67_rx_peak_dbfs": (aes.get("signal") or {}).get("peak_dbfs"),
+                        "aes67_rx_silent_s": float((aes.get("signal") or {}).get("silent_for_s") or 0.0),
                         "last_seen": time.time(),
                         "consecutive_failures": 0,
                         "error": "",
@@ -467,6 +473,7 @@ class SlaveHealthMonitor:
                     ptp_st.get("offset_ns"),
                     rtt_ms,
                 )
+            self._log_rx_signal(slave_ip, aes)
             slave_role = data.get("node_role")
             slave_dba_enabled = data.get("dba_enabled")
             aes_status = aes.get("status", "")
@@ -504,6 +511,28 @@ class SlaveHealthMonitor:
                     exc,
                 )
         return self.get_status()
+
+    def _log_rx_signal(self, slave_ip: str, aes: dict) -> None:
+        """Log (once per episode) when the Slave receives AES67 packets that carry no audio."""
+        sig = aes.get("signal")
+        if not isinstance(sig, dict) or aes.get("status") != "connected":
+            return  # older Slave without the level report, or not receiving
+        silent_s = float(sig.get("silent_for_s") or 0.0)
+        now = time.monotonic()
+        if sig.get("silent") and silent_s >= 30.0 and (not self._rx_silence_warned or now >= self._rx_silence_next):
+            self._rx_silence_warned = True
+            self._rx_silence_next = now + 300.0  # repeat while it lasts (rolling 500-line log)
+            logger.error(
+                "DBA Slave %s receives the AES67 stream but it is digital silence (%.0f s). "
+                "If music is playing here, compare with the 'AES67 TX (DBA link)' lines in this log.",
+                slave_ip,
+                silent_s,
+            )
+        elif not sig.get("silent") and self._rx_silence_warned:
+            self._rx_silence_warned = False
+            logger.info(
+                "DBA Slave %s receives audio again (peak %s dBFS).", slave_ip, sig.get("peak_dbfs")
+            )
 
     def _resync_slave(
         self,

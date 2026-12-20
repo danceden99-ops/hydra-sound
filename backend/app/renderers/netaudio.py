@@ -34,6 +34,7 @@ import urllib.request
 
 from app.audio.alsa import format_named_alsa_device, plug_wrap_device
 from app.audio.camilladsp import reap_orphan_camilladsp
+from app.audio.signal_monitor import SignalMonitor
 from app.config import HydraConfig
 from app.renderers.base import RendererAdapter
 from app.renderers.ratematch import RateMatcher
@@ -81,7 +82,17 @@ class PlayerSession:
             else None
         )
         self.rate = rate
-        self.frame_bytes = channels * _SAMPLE_BYTES[alsa_fmt]
+        self.sample_bytes = _SAMPLE_BYTES[alsa_fmt]
+        self.frame_bytes = channels * self.sample_bytes
+        # Packets that keep arriving with nothing in them: the sender is transmitting zeros.
+        self.signal = SignalMonitor(
+            f"[{tag}] received audio",
+            warn_after_s=30.0,
+            hint=(
+                "The packets arrive but carry no audio. Check that the sender is fed: on a "
+                "DBA master, look for its 'AES67 TX (DBA link)' log lines."
+            ),
+        )
         self.target_frames = max(1, rate * latency_ms // 1000)
         self.max_frames = self.target_frames * 2
         # Hand aplay whole blocks (~20 ms): tiny writes need many Python thread wakeups
@@ -129,7 +140,9 @@ class PlayerSession:
 
     # -- producer side ---------------------------------------------------
 
-    def feed(self, data: bytes) -> None:
+    def feed(self, data: bytes, measure: bool = True) -> None:
+        if measure:
+            self.signal.feed(data, self.sample_bytes)
         frames = len(data) // self.frame_bytes
         with self._cond:
             self._chunks.append(data)
@@ -144,7 +157,7 @@ class PlayerSession:
             self._cond.notify()
 
     def feed_silence(self, frames: int) -> None:
-        self.feed(b"\x00" * (frames * self.frame_bytes))
+        self.feed(b"\x00" * (frames * self.frame_bytes), measure=False)  # gap fill, not the sender's audio
 
     # -- consumer side ---------------------------------------------------
 
@@ -261,6 +274,11 @@ class NetworkAudioRenderer(RendererAdapter):
         self, data: bytes, sender: str, now: float, cfg: HydraConfig, alsa_device: str
     ) -> None:
         raise NotImplementedError
+
+    def signal_status(self) -> dict | None:
+        """Level of the audio actually received in the current session, if any."""
+        session = self._session
+        return session.signal.status() if session is not None else None
 
     def _rate_match_enabled(self, cfg: HydraConfig) -> bool:
         """Compensate sender/DAC clock drift in the jitter buffer (see ratematch.py)."""

@@ -11,6 +11,12 @@ export function ptpText(st) {
   return bits.join(" \u00b7 ");
 }
 
+// A slave's AES67 receiver reports "connected" while a stream arrives ("RX ..." in older builds).
+export function aes67Receiving(status) {
+  const s = String(status || "").trim().toLowerCase();
+  return s === "connected" || /\brx\b/.test(s);
+}
+
 export function roleLabel(role) {
   return role === "master" ? "Master" : role === "slave_dba" ? "Rear slave" : "Standalone";
 }
@@ -47,10 +53,13 @@ export function slaveLine(st) {
     return { ok: false, text: `Rear slave ${name} \u00b7 ${sl.status === "unpaired" ? "not reachable" : sl.status || "offline"}` };
   }
   const locked = String(sl.ptp_lock_state || "").toUpperCase() === "SLAVE_LOCKED";
-  const rx = /RX/i.test(sl.aes67_status || "");
+  const rx = aes67Receiving(sl.aes67_status);
   const bits = [`Rear slave ${name} connected`, locked ? "in sync" : `PTP ${sl.ptp_lock_state || "unknown"}`];
   if (sl.ptp_offset_ns !== null && sl.ptp_offset_ns !== undefined) bits.push(`offset ${Math.round(sl.ptp_offset_ns)} ns`);
-  bits.push(rx ? "receiving AES67" : `AES67 ${sl.aes67_status || "idle"}`);
+  // The slave reports the level of what it receives (v6.3.1+): packets of zeros look connected.
+  const silent = rx && Number(sl.aes67_rx_silent_s || 0) >= 10;
+  bits.push(!rx ? `AES67 ${sl.aes67_status || "idle"}` : silent ? `receiving silence (${Math.round(sl.aes67_rx_silent_s)} s)` : "receiving AES67");
+  if (rx && !silent && sl.aes67_rx_peak_dbfs !== null && sl.aes67_rx_peak_dbfs !== undefined) bits.push(`peak ${sl.aes67_rx_peak_dbfs} dBFS`);
   if (sl.rtt_ms) bits.push(`${sl.rtt_ms} ms`);
-  return { ok: locked && rx, text: bits.join(" \u00b7 ") };
+  return { ok: locked && rx && !silent, text: bits.join(" \u00b7 ") };
 }
