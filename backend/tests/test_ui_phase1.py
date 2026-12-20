@@ -121,8 +121,36 @@ def test_v2_shell_is_served(client) -> None:
     assert page.status_code == 200
     assert 'type="module"' in page.text
     assert 'href="/classic/"' in page.text
-    for asset in ("app.js", "core/api.js", "core/ws.js", "core/nav.js", "styles/tokens.css", "styles/shell.css"):
+    for asset in (
+        "app.js",
+        "core/api.js",
+        "core/ws.js",
+        "core/nav.js",
+        "core/store.js",
+        "core/pending.js",
+        "core/apply.js",
+        "core/forms.js",
+        "views/listen/flow.js",
+        "views/configure/output.js",
+        "styles/tokens.css",
+        "styles/shell.css",
+        "styles/components.css",
+    ):
         assert client.get(f"/v2/{asset}").status_code == 200, asset
+
+
+def test_v2_javascript_imports_resolve() -> None:
+    """Every relative import in frontend/v2 points at a file that exists (no build step to catch it)."""
+    import re
+
+    root = FRONTEND_DIR / "v2"
+    pattern = re.compile(r"""(?:from\s+|import\()\s*["'](\.{1,2}/[^"']+)["']""")
+    checked = 0
+    for js in root.rglob("*.js"):
+        for rel in pattern.findall(js.read_text(encoding="utf-8")):
+            assert (js.parent / rel).resolve().is_file(), f"{js.relative_to(root)} imports missing {rel}"
+            checked += 1
+    assert checked > 20
 
 
 def test_v2_html_references_only_existing_relative_files(client) -> None:

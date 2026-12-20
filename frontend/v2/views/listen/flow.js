@@ -1,0 +1,190 @@
+// Listen -> Signal flow (home): Source -> Stream lock -> DSP -> Output, live from /ws/status,
+// with a side panel holding the selected block's Basic/Advanced settings.
+
+import { clear, h } from "../../core/dom.js";
+import { formatLine, sourceName } from "../../core/format.js";
+import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
+import { loadDevices } from "../../core/audio-info.js";
+import { BLOCKS, blockAvailable } from "../configure/output.js";
+import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
+
+let selected = "source";
+
+function nodes() {
+  const st = state.status;
+  const stream = st?.stream || {};
+  const cfg = bus();
+  const out = [];
+  out.push({
+    id: "source",
+    title: "Source",
+    line: stream.active_source ? sourceName(stream.active_source) : "Idle",
+    detail: formatLine(stream, "incoming") || (stream.state === "idle" ? "nothing playing" : stream.state),
+    cls: stream.active_source ? "on" : "",
+  });
+  out.push({
+    id: "lock",
+    title: "Stream lock",
+    line: st?.input_priority_locked ? "Locked" : "Free",
+    detail: stream.state ? `playback ${stream.state}` : "",
+    cls: st?.input_priority_locked ? "warn" : "",
+  });
+  const dspOn = st ? st.dsp_active : null;
+  if (dspOn === false || dspOn === null) {
+    out.push({ id: "bypass", title: "DSP", line: dspOn === null ? "\u2026" : "Bypassed", detail: dspOn === null ? "" : "bit-perfect", cls: dspOn === false ? "good" : "" });
+  } else {
+    if (cfg?.device.resample_enabled && blockAvailable("resample")) {
+      out.push({ id: "resample", title: "Resample", line: BLOCKS.resample.summary(), detail: cfg.device.resample_algorithm, cls: "dsp" });
+    }
+    if (st.eq?.enabled && blockAvailable("eq")) {
+      out.push({ id: "eq", title: "Room EQ", line: BLOCKS.eq.summary(), detail: "", cls: "dsp" });
+    }
+    if (blockAvailable("volume")) {
+      out.push({ id: "volume", title: "Volume", line: st.volume?.muted ? "MUTED" : `${st.volume?.current_volume ?? "--"}%`, detail: st.volume?.mode || "", cls: "dsp" });
+    }
+    if (!out.some((n) => n.cls === "dsp")) out.push({ id: "bypass", title: "DSP", line: "Pass-through", detail: "no active blocks", cls: "dsp" });
+  }
+  out.push({
+    id: "output",
+    title: "Output",
+    line: cfg?.device.device_name || "No device",
+    detail: formatLine(stream, "outgoing"),
+    cls: stream.state === "playing" ? "on" : "",
+  });
+  return out;
+}
+
+function branch() {
+  const st = state.status;
+  const cfg = state.config;
+  if (!featureAvailable("dba") || !cfg || cfg.system.node_role !== "master" || !cfg.dba.enabled) return null;
+  const tx = st?.aes67_tx || {};
+  return h(
+    "div",
+    { class: "branch" },
+    h("span", { class: "branch-label" }, "DBA rear branch"),
+    h("div", { class: `node ${tx.running ? "on" : tx.error ? "bad" : ""}` }, h("strong", {}, "AES67 transmit"), h("span", {}, tx.running ? "sending" : tx.error ? "error" : "stopped"), h("small", {}, tx.error || "")),
+    h("span", { class: "arrow" }, "\u2192"),
+    h("div", { class: "node" }, h("strong", {}, "Rear DBA node"), h("span", {}, cfg.dba.paired_slave_hostname || cfg.dba.paired_slave_ip || "not paired"))
+  );
+}
+
+function sourceChips() {
+  const renderers = state.status?.renderers || {};
+  const chips = Object.entries(renderers)
+    .filter(([, r]) => r.enabled)
+    .map(([id, r]) => h("span", { class: `chip chip-${r.status}`, title: r.detail || "" }, r.display_name || sourceName(id), h("small", {}, r.status)));
+  return chips.length ? h("div", { class: "chips" }, h("span", { class: "muted small" }, "Enabled sources"), chips) : null;
+}
+
+export function mount(el) {
+  const vol = volumeControl();
+  const eqq = eqQuickSelect();
+  const release = releaseLockButton();
+  const flow = h("div", { class: "flow", id: "flow" });
+  const chips = h("div", { id: "source-chips" });
+  const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
+  const controls = h("div", { class: "controls" }, vol?.el, eqq?.el, release.el);
+
+  clear(
+    el,
+    h("h2", {}, "Signal flow"),
+    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, controls), panel)
+  );
+
+  let flowSig = "";
+  function renderFlow() {
+    const list = nodes();
+    const sig = `${list.map((n) => n.id).join(",")}|${selected}`;
+    if (sig === flowSig) {
+      // Same shape: update text in place so a click is never lost to a re-render.
+      for (const n of list) {
+        const node = flow.querySelector(`[data-node="${n.id}"]`);
+        if (!node) continue;
+        node.className = `node ${n.cls}${selected === n.id ? " selected" : ""}`;
+        const [, line, detail] = node.children;
+        line.textContent = n.line;
+        detail.textContent = n.detail;
+      }
+    } else {
+      flowSig = sig;
+      const items = [];
+      list.forEach((n, i) => {
+        if (i) items.push(h("span", { class: "arrow", "aria-hidden": "true" }, "\u2192"));
+        items.push(
+          h(
+            "button",
+            { class: `node ${n.cls}${selected === n.id ? " selected" : ""}`, type: "button", dataset: { node: n.id }, onclick: () => select(n.id) },
+            h("strong", {}, n.title),
+            h("span", {}, n.line),
+            h("small", {}, n.detail)
+          )
+        );
+      });
+      clear(flow, h("div", { class: "flowrow" }, items), h("div", { class: "branchhost" }));
+    }
+    const host = flow.querySelector(".branchhost");
+    if (host) clear(host, branch());
+    clear(chips, sourceChips());
+  }
+
+  function renderPanel() {
+    const stream = state.status?.stream || {};
+    const parts = [];
+    if (selected === "source") {
+      parts.push(
+        h("h3", {}, "Source"),
+        h("p", {}, stream.active_source ? `${sourceName(stream.active_source)} is ${stream.state}.` : "Nothing is playing."),
+        stream.title ? h("p", {}, `${stream.title}${stream.artist ? ` \u2014 ${stream.artist}` : ""}`) : null,
+        h("p", { class: "muted small" }, "Source settings (renderers, lock policy, inputs) move to Configure \u2192 Sources in the next phase; use the ", h("a", { href: "/classic/" }, "classic interface"), " for them now.")
+      );
+    } else if (selected === "lock") {
+      parts.push(
+        h("h3", {}, "Stream lock"),
+        h("p", {}, state.status?.input_priority_locked ? "A source holds the output. Other sources wait until it stops or the lock is released." : "No source holds the output."),
+        h("p", { class: "muted small" }, "Lock policy is a Sources setting (next phase).")
+      );
+    } else if (selected === "output") {
+      parts.push(h("h3", {}, "Output"), blockAvailable("device") ? BLOCKS.device.build() : h("p", {}, "Not available in this profile."));
+    } else if (selected === "bypass") {
+      parts.push(
+        h("h3", {}, "DSP bypass"),
+        h("p", {}, state.status?.dsp_active ? "DSP is on but no block changes the signal." : "Playback is bit-perfect: nothing processes the audio. Turning on resampling, Room EQ or software volume inserts DSP."),
+        ...["resample", "eq"].filter(blockAvailable).map((id) => BLOCKS[id].build())
+      );
+    } else if (BLOCKS[selected] && blockAvailable(selected)) {
+      parts.push(BLOCKS[selected].build());
+    } else {
+      parts.push(h("p", {}, "Select a block."));
+    }
+    const openAdv = new Set([...panel.querySelectorAll("details.advanced[open]")].map((d) => d.dataset.block));
+    clear(panel, parts);
+    for (const id of openAdv) panel.querySelector(`details.advanced[data-block="${id}"]`)?.setAttribute("open", "");
+  }
+
+  function select(id) {
+    selected = id;
+    renderFlow();
+    renderPanel();
+  }
+
+  loadDevices().then(() => renderPanel());
+  renderFlow();
+  renderPanel();
+  vol?.update(state.status);
+  release.update(state.status);
+
+  return subscribe((kind) => {
+    if (kind === "status") {
+      renderFlow();
+      vol?.update(state.status);
+      eqq?.update(state.status);
+      release.update(state.status);
+      if (selected === "source" || selected === "lock") renderPanel();
+    } else if (kind === "config" || kind === "pending") {
+      renderFlow();
+      renderPanel();
+      eqq?.refill();
+    }
+  });
+}
