@@ -539,7 +539,7 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         if "mode" in payload.model_fields_set and payload.mode != "disabled":
             cfg.volume.usb_disabled_confirmed = False
         for field_name in payload.model_fields_set:
-            if field_name in payload.model_fields:
+            if field_name in type(payload).model_fields:
                 setattr(cfg.volume, field_name, getattr(payload, field_name))
         if mode_changed and {prev_mode, cfg.volume.mode} == {"hardware", "software"}:
             safe_cap = 25 if cfg.volume.curve == "linear" else 70
