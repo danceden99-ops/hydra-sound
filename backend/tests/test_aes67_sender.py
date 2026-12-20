@@ -292,7 +292,9 @@ def test_s32_to_l24_error_is_small_and_never_wraps_at_full_scale():
     x = rng.integers(-(1 << 31), 1 << 31, 50_000, dtype=np.int64)
     x[:2] = [(1 << 31) - 1, -(1 << 31)]
     v = _l24_values(encode_pcm_to_aes67(x.astype("<i4").tobytes(), in_sample_bytes=4, encoding="L24"))
-    assert v[0] == (1 << 23) - 1 and v[1] == -(1 << 23)
+    # dither may nudge a full-scale sample by one step, but it must clip, never wrap
+    assert v[0] >= (1 << 23) - 2 and v[1] <= -(1 << 23) + 1 and v.min() >= -(1 << 23)
+    assert v.max() <= (1 << 23) - 1
     assert np.abs(v - (x / 256.0)).max() <= 2.0
 
 
