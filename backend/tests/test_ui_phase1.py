@@ -241,6 +241,8 @@ def test_config_validator_applies_registry_rules() -> None:
     assert bridge.renderers.spotify.enabled is False
     slave = HydraConfig.model_validate({"system": {"install_profile": "dba_slave", "node_role": "standalone"}})
     assert slave.system.node_role == "slave_dba"
+    slave_eq = HydraConfig.model_validate({"system": {"install_profile": "dba_slave"}, "eq": {"enabled": True}})
+    assert slave_eq.eq.enabled is False and slave_eq.eq.active_preset_id is None
     full = HydraConfig.model_validate({"system": {"node_role": "master"}})
     assert full.system.node_role == "master"
 
@@ -251,7 +253,7 @@ def test_route_guard_helpers() -> None:
     assert "dba_slave" in node_role_conflict("dba_slave", "standalone")
     assert "aes67_bridge" in node_role_conflict("aes67_bridge", "master")
     assert room_eq_conflict("full") is None
-    assert room_eq_conflict("dba_slave") is None  # classic behaviour: only the bridge refuses
+    assert "dba_slave" in room_eq_conflict("dba_slave")
     assert "aes67_bridge" in room_eq_conflict("aes67_bridge")
 
 
@@ -269,6 +271,17 @@ def test_api_guards_use_registry_messages(tmp_path, monkeypatch) -> None:
         assert res.status_code == 400
         assert res.json()["detail"] == "Standalone and Master modes are disabled in the dba_slave profile."
         assert c.post("/api/dba/switch-full-mode").status_code == 400
+        res = c.put("/api/eq", json=c.get("/api/eq").json())
+        assert res.status_code == 400
+        assert res.json()["detail"] == "Room EQ and FIR are disabled in the dba_slave profile."
+
+
+def test_master_can_trim_slave_level(tmp_path, monkeypatch) -> None:
+    """Slave rear trim is driven from the master via /api/dba/nudge; the slave accepts it locally too."""
+    with _client(tmp_path, monkeypatch, {"system": {"install_profile": "dba_slave"}}) as c:
+        res = c.post("/api/dba/nudge", json={"absorption_trim_db": -6.5})
+        assert res.status_code == 200
+        assert c.get("/api/config").json()["dba"]["absorption_trim_db"] == -6.5
 
 
 def test_build_manifest_is_pure_function_of_config() -> None:

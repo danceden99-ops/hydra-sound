@@ -59,7 +59,10 @@ PROFILE_RULES: dict[str, ProfileRule] = {
     "dba_slave": ProfileRule(
         label="DBA slave",
         # Sources, Room EQ, guided calibration (Test signals stays for level checks),
-        # Remote & HA.  `volume` mirrors the classic UI, which locks the Volume tab.
+        # Remote & HA.  `volume` mirrors the classic UI, which locks the Volume tab:
+        # the slave's rear level is trimmed from the master (`absorption_trim_db`, pushed
+        # by POST /api/dba/nudge and DBA Apply); the slave still accepts the same
+        # endpoint locally, so a slave-side trim control can be offered in the DBA/Network pages.
         hidden=frozenset(
             {
                 "sources",
@@ -75,6 +78,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
         ),
         forced_node_role="slave_dba",
         node_role_locked_message="Standalone and Master modes are disabled in the dba_slave profile.",
+        disables_room_eq=True,
     ),
     "aes67_bridge": ProfileRule(
         label="AES67 bridge",
