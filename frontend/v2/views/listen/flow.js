@@ -12,6 +12,23 @@ import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
 let selected = "source";
 
+// Who holds the output, and the rule for a second source ("Stream lock" box and its panel).
+const LOCK_POLICY = {
+  preempt_paused: { short: "taken over once paused", long: "A new source can take over once the current one is paused." },
+  strict: { short: "strict: first keeps it", long: "Strict: the first source keeps the output until it stops." },
+  last_wins: { short: "newest source takes over", long: "Last wins: the newest source always takes over." },
+};
+function lockInfo() {
+  const st = state.status;
+  const stream = st?.stream || {};
+  const rcfg = state.config?.renderers || {};
+  const policy = LOCK_POLICY[rcfg.lock_mode] || LOCK_POLICY.preempt_paused;
+  const holder = stream.active_source && (stream.state === "playing" || stream.state === "paused") ? sourceName(stream.active_source) : null;
+  const usbLock = Boolean(st?.input_priority_locked);
+  const remaining = holder && stream.state === "paused" && rcfg.lock_mode !== "strict" ? stream.pause_remaining_seconds : null;
+  return { holder, usbLock, policy, remaining, mode: rcfg.lock_mode || "preempt_paused", timeout: rcfg.pause_timeout_seconds };
+}
+
 function nodes() {
   const st = state.status;
   const stream = st?.stream || {};
@@ -24,12 +41,13 @@ function nodes() {
     detail: formatLine(stream, "incoming") || (stream.state === "idle" ? "nothing playing" : stream.state),
     cls: stream.active_source ? "on" : "",
   });
+  const lk = lockInfo();
   out.push({
     id: "lock",
     title: "Stream lock",
-    line: st?.input_priority_locked ? "Locked" : "Free",
-    detail: stream.state ? `playback ${stream.state}` : "",
-    cls: st?.input_priority_locked ? "warn" : "",
+    line: lk.usbLock ? "USB input locked" : lk.holder ? `${lk.holder} holds output` : "Free",
+    detail: lk.remaining != null ? `paused \u00b7 releases in ${lk.remaining} s` : lk.policy.short,
+    cls: lk.usbLock ? "warn" : lk.holder ? "on" : "",
   });
   const dspOn = st ? st.dsp_active : null;
   if (dspOn === false || dspOn === null) {
@@ -171,10 +189,21 @@ export function mount(el) {
         h("p", { class: "muted small" }, "Source settings (renderers, lock policy, inputs) move to Configure \u2192 Sources in the next phase; use the ", h("a", { href: "/classic/" }, "classic interface"), " for them now.")
       );
     } else if (selected === "lock") {
+      const lk = lockInfo();
       parts.push(
         h("h3", {}, "Stream lock"),
-        h("p", {}, state.status?.input_priority_locked ? "A source holds the output. Other sources wait until it stops or the lock is released." : "No source holds the output."),
-        h("p", { class: "muted small" }, "Lock policy is a Sources setting (next phase).")
+        h(
+          "p",
+          {},
+          lk.usbLock
+            ? "The USB input has priority: every other source is refused until it is released."
+            : lk.holder
+              ? `${lk.holder} holds the output (${stream.state}).`
+              : "No source holds the output; the next one to play gets it."
+        ),
+        h("p", {}, `Rule for a second source: ${lk.policy.long}`),
+        lk.mode === "preempt_paused" && lk.timeout ? h("p", { class: "muted small" }, `A paused source keeps the output for ${lk.timeout} s${lk.remaining != null ? ` (${lk.remaining} s left)` : ""}.`) : null,
+        h("p", { class: "muted small" }, "Change the rule under Configure \u2192 Sources.")
       );
     } else if (selected === "output") {
       parts.push(h("h3", {}, "Output"), blockAvailable("device") ? BLOCKS.device.build() : h("p", {}, "Not available in this profile."));
