@@ -1,0 +1,34 @@
+devices:
+  samplerate: 48000
+  chunksize: 1024
+  enable_rate_adjust: true
+  capture:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=AVIO,DEV=0
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:0,0
+    format: S32_LE
+  queuelimit: 4
+  adjust_period: 10
+  target_level: 2048
+  resampler:
+    type: AsyncSinc
+    profile: Accurate
+  capture_samplerate: 48000
+filters:
+  safety_mute:
+    type: Gain
+    parameters:
+      gain: -80.0
+      mute: true
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - safety_mute

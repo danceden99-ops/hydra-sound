@@ -1,0 +1,26 @@
+devices:
+  samplerate: $samplerate$
+  chunksize: $chunksize$
+  enable_rate_adjust: false
+  capture:
+    type: Stdin
+    channels: $channels$
+    format: $format$
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:0,0
+    format: S32_LE
+filters:
+  safety_mute:
+    type: Gain
+    parameters:
+      gain: -80.0
+      mute: true
+pipeline:
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - safety_mute

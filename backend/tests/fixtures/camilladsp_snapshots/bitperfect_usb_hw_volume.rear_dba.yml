@@ -1,0 +1,94 @@
+devices:
+  samplerate: 96000
+  chunksize: 1024
+  enable_rate_adjust: false
+  capture:
+    type: Alsa
+    channels: 2
+    device: hw:Loopback,1,0
+    format: S32_LE
+  playback:
+    type: Alsa
+    channels: 2
+    device: hw:CARD=D90,DEV=0
+    format: S32_LE
+mixers:
+  dba_bass_mix:
+    channels:
+      in: 2
+      out: 2
+    mapping:
+    - dest: 0
+      sources:
+      - channel: 0
+        gain: -6.0206
+        inverted: false
+      - channel: 1
+        gain: -6.0206
+        inverted: false
+    - dest: 1
+      sources:
+      - channel: 0
+        gain: -6.0206
+        inverted: false
+      - channel: 1
+        gain: -6.0206
+        inverted: false
+filters:
+  dba_delay:
+    type: Delay
+    parameters:
+      delay: 14.49
+      unit: ms
+      subsample: true
+  dba_trim_polarity:
+    type: Gain
+    parameters:
+      gain: -3.0
+      inverted: true
+      mute: false
+  dba_lpf_0:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 80.0
+      q: 0.707107
+  dba_lpf_1:
+    type: Biquad
+    parameters:
+      type: Lowpass
+      freq: 80.0
+      q: 0.707107
+  dba_hpf_0:
+    type: Biquad
+    parameters:
+      type: Highpass
+      freq: 22.0
+      q: 0.707107
+  dba_hpf_1:
+    type: Biquad
+    parameters:
+      type: Highpass
+      freq: 22.0
+      q: 0.707107
+  output_dither:
+    type: Dither
+    parameters:
+      type: Flat
+      bits: 24
+      amplitude: 2.0
+pipeline:
+- type: Mixer
+  name: dba_bass_mix
+- type: Filter
+  channels:
+  - 0
+  - 1
+  names:
+  - dba_delay
+  - dba_trim_polarity
+  - dba_lpf_0
+  - dba_lpf_1
+  - dba_hpf_0
+  - dba_hpf_1
+  - output_dither

@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
+from app.api.v2 import router as v2_router
 from app.audio.alsa import get_usb_device_identity
 from app.audio.camilladsp import (
     CamillaDSPManager,
@@ -462,6 +463,7 @@ async def _no_cache_frontend(request, call_next):
 
 
 app.include_router(router)
+app.include_router(v2_router)
 
 
 @app.websocket("/ws/status")

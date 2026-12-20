@@ -462,22 +462,257 @@ class HomeAssistantConfig(BaseModel):
     verify_ssl: bool = True
 
 
-class HydraConfig(BaseModel):
-    audio: AudioOutputConfig = Field(default_factory=AudioOutputConfig)
+CONFIG_VERSION = 2
+# Classic (v1) top-level sections that now live on Bus 1 / the shared preset library.
+LEGACY_BUS_KEYS = ("audio", "volume", "eq")
+_SECTION_ORDER = (
+    "audio",
+    "volume",
+    "eq",
+    "ir",
+    "network",
+    "renderers",
+    "system",
+    "ptp",
+    "dba",
+    "home_assistant",
+)
+
+
+class OutputBusConfig(BaseModel):
+    """One output bus: its device, volume settings and Room EQ selection.
+
+    Names follow docs/Hydra Sound Multichannel Enhancement Architecture.md so the
+    schema is designed once. Until the multichannel matrix work there is exactly one
+    bus, ``bus1`` ("Main"). The DSP chain is derived from these settings (see
+    ``app.audio.bus``), not stored, so it can never disagree with the generated YAML.
+    """
+
+    id: str = "bus1"
+    name: str = Field(default="Main", min_length=1, max_length=40)
+    device: AudioOutputConfig = Field(default_factory=AudioOutputConfig)
     volume: VolumeConfig = Field(default_factory=VolumeConfig)
-    eq: RoomEQConfig = Field(default_factory=RoomEQConfig)
+    eq_enabled: bool = False
+    # References an entry in HydraConfig.eq_presets (the shared library).
+    eq_preset_id: str | None = None
+
+
+class RoomEQView:
+    """Classic ``cfg.eq`` adapter: Bus 1's EQ selection plus the shared preset library.
+
+    Reads and writes go straight through to the v2 storage, so the ~70 classic call
+    sites (``cfg.eq.enabled = ...``, ``cfg.eq.presets.append(...)``) keep working.
+    Anything that needs a real model gets ``snapshot()`` (a RoomEQConfig).
+    """
+
+    __slots__ = ("_cfg",)
+
+    def __init__(self, cfg: HydraConfig) -> None:
+        self._cfg = cfg
+
+    @property
+    def enabled(self) -> bool:
+        return self._cfg.outputs[0].eq_enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._cfg.outputs[0].eq_enabled = bool(value)
+
+    @property
+    def active_preset_id(self) -> str | None:
+        return self._cfg.outputs[0].eq_preset_id
+
+    @active_preset_id.setter
+    def active_preset_id(self, value: str | None) -> None:
+        self._cfg.outputs[0].eq_preset_id = value
+
+    @property
+    def presets(self) -> list[EQPreset]:
+        return self._cfg.eq_presets
+
+    @presets.setter
+    def presets(self, value: list[EQPreset]) -> None:
+        self._cfg.eq_presets = list(value)
+
+    def snapshot(self) -> RoomEQConfig:
+        return RoomEQConfig.model_construct(
+            enabled=self.enabled,
+            active_preset_id=self.active_preset_id,
+            presets=list(self.presets),
+        )
+
+    def get_active_preset(self) -> EQPreset | None:
+        return self.snapshot().get_active_preset()
+
+    def has_active_processing(self) -> bool:
+        return self.snapshot().has_active_processing()
+
+    def model_dump(self, **kwargs) -> dict:
+        return self.snapshot().model_dump(**kwargs)
+
+    def model_dump_json(self, **kwargs) -> str:
+        return self.snapshot().model_dump_json(**kwargs)
+
+    def model_copy(self, *, update: dict | None = None, deep: bool = False) -> RoomEQConfig:
+        return self.snapshot().model_copy(update=update, deep=deep)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, RoomEQView):
+            other = other.snapshot()
+        if isinstance(other, RoomEQConfig):
+            return self.model_dump() == other.model_dump()
+        return NotImplemented
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"RoomEQView({self.snapshot()!r})"
+
+
+def _eq_parts(eq: object) -> dict:
+    """Read a classic eq section given as a dict, RoomEQConfig or RoomEQView."""
+    if eq is None:
+        return {}
+    if isinstance(eq, dict):
+        return eq
+    return {
+        "enabled": getattr(eq, "enabled", False),
+        "active_preset_id": getattr(eq, "active_preset_id", None),
+        "presets": list(getattr(eq, "presets", [])),
+    }
+
+
+def migrate_config_dict(data: object) -> object:
+    """Bring a raw config (v1 or v2) into the v2 shape. Pure; does not touch disk.
+
+    v1 → v2: ``audio`` → ``outputs[0].device``, ``volume`` → ``outputs[0].volume``,
+    ``eq.enabled``/``eq.active_preset_id`` → ``outputs[0].eq_enabled``/``eq_preset_id``,
+    ``eq.presets`` → ``eq_presets``. Every other section is unchanged.
+    v2 files also carry the classic keys as a downgrade mirror; ``outputs`` wins and
+    the mirror is dropped on load.
+    """
+    if not isinstance(data, dict):
+        return data
+    data = dict(data)
+    version = data.get("config_version")
+    if "outputs" in data or (isinstance(version, int) and version >= 2):
+        for key in LEGACY_BUS_KEYS:
+            data.pop(key, None)
+        data.setdefault("config_version", CONFIG_VERSION)
+        return data
+    audio = data.pop("audio", None)
+    volume = data.pop("volume", None)
+    eq = _eq_parts(data.pop("eq", None))
+    bus: dict = {"id": "bus1", "name": "Main"}
+    if audio is not None:
+        bus["device"] = audio
+    if volume is not None:
+        bus["volume"] = volume
+    bus["eq_enabled"] = eq.get("enabled", False)
+    bus["eq_preset_id"] = eq.get("active_preset_id")
+    data["outputs"] = [bus]
+    data["eq_presets"] = eq.get("presets", [])
+    data["config_version"] = CONFIG_VERSION
+    return data
+
+
+def is_legacy_config_dict(data: object) -> bool:
+    return isinstance(data, dict) and "outputs" not in data and not (
+        isinstance(data.get("config_version"), int) and data["config_version"] >= 2
+    )
+
+
+class HydraConfig(BaseModel):
+    config_version: int = CONFIG_VERSION
+    # Exactly one bus today (Bus 1, "Main"); the matrix work will allow more.
+    outputs: list[OutputBusConfig] = Field(default_factory=lambda: [OutputBusConfig()])
+    # Shared Room EQ / FIR preset library; a bus references one by id.
+    eq_presets: list[EQPreset] = Field(default_factory=list)
     ir: IRConfig = Field(default_factory=IRConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     renderers: RenderersConfig = Field(default_factory=RenderersConfig)
     system: SystemConfig = Field(default_factory=SystemConfig)
     ptp: PTPConfig = Field(default_factory=PTPConfig)
+    # DBA settings keep their storage; Bus 1's DBA role is derived from node_role.
     dba: DBAConfig = Field(default_factory=DBAConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate(cls, data: object) -> object:
+        return migrate_config_dict(data)
+
+    @field_validator("outputs")
+    @classmethod
+    def _exactly_one_bus(cls, value: list[OutputBusConfig]) -> list[OutputBusConfig]:
+        if len(value) != 1:
+            raise ValueError("exactly one output bus is supported (Bus 1)")
+        if value[0].id != "bus1":
+            raise ValueError("the output bus id must be 'bus1'")
+        return value
 
     @model_validator(mode="after")
     def _enforce_install_profile(self) -> HydraConfig:
         apply_profile_to_config(self)
         return self
+
+    # ------------------------------------------------- classic adapters (Bus 1)
+
+    @property
+    def bus1(self) -> OutputBusConfig:
+        return self.outputs[0]
+
+    @property
+    def audio(self) -> AudioOutputConfig:
+        return self.outputs[0].device
+
+    @audio.setter
+    def audio(self, value: AudioOutputConfig) -> None:
+        self.outputs[0].device = AudioOutputConfig.model_validate(value)
+
+    @property
+    def volume(self) -> VolumeConfig:
+        return self.outputs[0].volume
+
+    @volume.setter
+    def volume(self, value: VolumeConfig) -> None:
+        self.outputs[0].volume = VolumeConfig.model_validate(value)
+
+    @property
+    def eq(self) -> RoomEQView:
+        return RoomEQView(self)
+
+    @eq.setter
+    def eq(self, value: RoomEQConfig | RoomEQView | dict) -> None:
+        parts = _eq_parts(value)
+        validated = RoomEQConfig.model_validate(parts)
+        self.outputs[0].eq_enabled = validated.enabled
+        self.outputs[0].eq_preset_id = validated.active_preset_id
+        self.eq_presets = list(validated.presets)
+
+    # ------------------------------------------------- serialisation
+
+    def legacy_dict(self, **kwargs) -> dict:
+        """The classic (v1) shape, for GET /api/config and the classic UI."""
+        data = self.model_dump(**kwargs)
+        sections = {
+            "audio": self.audio.model_dump(**kwargs),
+            "volume": self.volume.model_dump(**kwargs),
+            "eq": self.eq.model_dump(**kwargs),
+        }
+        return {key: sections[key] if key in sections else data[key] for key in _SECTION_ORDER}
+
+    def storage_dict(self) -> dict:
+        """What is written to config.json: v2, plus the classic sections as a mirror
+        so a rollback to a pre-v2 release keeps the sound settings. Ignored on load."""
+        data = self.model_dump(mode="json")
+        legacy = self.legacy_dict(mode="json")
+        for key in LEGACY_BUS_KEYS:
+            data[key] = legacy[key]
+        return data
+
+    def storage_json(self) -> str:
+        return json.dumps(self.storage_dict(), indent=2)
 
 
 class ConfigStore:
@@ -498,7 +733,10 @@ class ConfigStore:
         if self.path.exists():
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
-                return HydraConfig.model_validate(raw)
+                cfg = HydraConfig.model_validate(raw)
+                if is_legacy_config_dict(raw):
+                    self._migrate_file_to_v2(cfg)
+                return cfg
             except Exception as exc:
                 logging.getLogger(__name__).error(
                     "Failed to parse %s (%s); resetting to default HydraConfig (node_role=standalone).",
@@ -518,6 +756,23 @@ class ConfigStore:
         self.save(cfg)
         return cfg
 
+    def _migrate_file_to_v2(self, cfg: HydraConfig) -> None:
+        """Keep a one-time copy of the v1 file, then rewrite it in the v2 shape."""
+        log = logging.getLogger(__name__)
+        backup = self.path.with_name(f"{self.path.name}.v1.bak")
+        try:
+            if not backup.exists():
+                backup.write_text(self.path.read_text(encoding="utf-8"), encoding="utf-8")
+            self._write(cfg)
+            log.info("Migrated %s to config_version %d (v1 copy: %s).", self.path, CONFIG_VERSION, backup)
+        except Exception as exc:
+            log.warning("Config migration to v%d not written (%s); will retry on next save.", CONFIG_VERSION, exc)
+
+    def _write(self, config: HydraConfig) -> None:
+        tmp_path = self.path.with_name(f".{self.path.name}.tmp")
+        tmp_path.write_text(config.storage_json(), encoding="utf-8")
+        os.replace(tmp_path, self.path)
+
     def get(self) -> HydraConfig:
         return self._config
 
@@ -535,10 +790,5 @@ class ConfigStore:
             )
         self._saved_node_role = new_role
         self._config = config
-        tmp_path = self.path.with_name(f".{self.path.name}.tmp")
-        tmp_path.write_text(
-            config.model_dump_json(indent=2),
-            encoding="utf-8",
-        )
-        os.replace(tmp_path, self.path)
+        self._write(config)
         return self._config

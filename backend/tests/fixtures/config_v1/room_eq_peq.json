@@ -1,0 +1,286 @@
+{
+  "audio": {
+    "device_id": "hw:CARD=D90,DEV=0",
+    "device_name": "Topping D90",
+    "alsa_card_id": "D90",
+    "usb_serial": "",
+    "bit_perfect": false,
+    "resample_enabled": false,
+    "resample_rate": 96000,
+    "resample_bit_depth": 24,
+    "resample_algorithm": "SincVeryHigh",
+    "dither_24bit_spdif": true,
+    "dsp_headroom_db": 3.0
+  },
+  "volume": {
+    "mode": "software",
+    "curve": "logarithmic",
+    "power_on_volume": 35,
+    "max_volume": 70,
+    "step_size": 2,
+    "current_volume": 40,
+    "muted": false,
+    "hardware_mixer_name": "PCM",
+    "usb_disabled_confirmed": false
+  },
+  "eq": {
+    "enabled": true,
+    "active_preset_id": "living",
+    "presets": [
+      {
+        "id": "living",
+        "name": "Living room",
+        "source_type": "manual",
+        "target_curve": "harman",
+        "bands": [
+          {
+            "channel": "both",
+            "type": "Peaking",
+            "freq": 42.0,
+            "gain": -6.5,
+            "q": 4.0,
+            "enabled": true
+          },
+          {
+            "channel": "left",
+            "type": "LowShelf",
+            "freq": 105.0,
+            "gain": 2.0,
+            "q": 0.7,
+            "enabled": true
+          },
+          {
+            "channel": "both",
+            "type": "Highpass",
+            "freq": 18.0,
+            "gain": 0.0,
+            "q": 0.707,
+            "enabled": true
+          },
+          {
+            "channel": "both",
+            "type": "Peaking",
+            "freq": 3000.0,
+            "gain": -2.0,
+            "q": 1.0,
+            "enabled": false
+          }
+        ],
+        "left_delay_ms": 0.35,
+        "right_delay_ms": 0.0,
+        "left_impulse_path": null,
+        "right_impulse_path": null,
+        "left_impulse_source": null,
+        "right_impulse_source": null,
+        "impulse_sample_rate": null,
+        "impulse_taps": null,
+        "impulse_peak_gain_db": 0.0,
+        "measurement_freqs": [],
+        "measurement_spl": []
+      },
+      {
+        "id": "fir96",
+        "name": "rePhase 96k",
+        "source_type": "rephase_fir",
+        "target_curve": "harman",
+        "bands": [],
+        "left_delay_ms": 0.0,
+        "right_delay_ms": 0.0,
+        "left_impulse_path": "/var/lib/hydrasound/fir/left.wav",
+        "right_impulse_path": "/var/lib/hydrasound/fir/right.wav",
+        "left_impulse_source": null,
+        "right_impulse_source": null,
+        "impulse_sample_rate": 96000,
+        "impulse_taps": 65536,
+        "impulse_peak_gain_db": -1.5,
+        "measurement_freqs": [],
+        "measurement_spl": []
+      }
+    ]
+  },
+  "ir": {
+    "mode": "disabled",
+    "gpio_pin": 17,
+    "flirc_key_vol_up": "KEY_VOLUMEUP",
+    "flirc_key_vol_down": "KEY_VOLUMEDOWN",
+    "flirc_key_mute": "KEY_MUTE",
+    "flirc_key_input_select": "KEY_F10",
+    "flirc_key_input_release": "KEY_F11",
+    "flirc_key_input_toggle": "KEY_F12",
+    "gpio_keymap": {}
+  },
+  "network": {
+    "hostname": "hydrasound",
+    "interface": "eth0",
+    "mode": "dhcp",
+    "static_ip": "",
+    "subnet_mask": "24",
+    "gateway": "",
+    "dns": "1.1.1.1,8.8.8.8",
+    "wifi_ssid": "",
+    "wifi_password": "",
+    "wifi_country": "US",
+    "wifi_enabled": true,
+    "wifi_band": "auto",
+    "wifi_power_save": "unset"
+  },
+  "renderers": {
+    "device_name": "Hydra Sound",
+    "lock_mode": "preempt_paused",
+    "pause_timeout_seconds": 60,
+    "spotify": {
+      "enabled": true,
+      "device_name": "Hydra Sound",
+      "auth_mode": "zeroconf",
+      "username": "",
+      "password": "",
+      "bitrate": 320,
+      "normalisation": false
+    },
+    "qobuz": {
+      "enabled": true,
+      "device_name": "Hydra Sound",
+      "auth_mode": "zeroconf",
+      "email": "",
+      "password": ""
+    },
+    "airplay": {
+      "enabled": true,
+      "device_name": "Hydra Sound",
+      "version": "1"
+    },
+    "dlna": {
+      "enabled": true,
+      "device_name": "Hydra Sound"
+    },
+    "slimproto": {
+      "enabled": false,
+      "device_name": "Hydra Sound",
+      "server": "",
+      "dsd": "off",
+      "idle_close_seconds": 5,
+      "debug_log": false
+    },
+    "googlecast": {
+      "enabled": false,
+      "device_name": "Hydra Sound"
+    },
+    "bluetooth": {
+      "enabled": false,
+      "device_name": "Hydra Sound",
+      "auto_trust": true,
+      "enable_sbc_xq": true,
+      "enable_aptx": true,
+      "enable_aptx_hd": true,
+      "enable_aac": true
+    },
+    "usb_input": {
+      "enabled": false,
+      "input_type": "auto",
+      "device_id": "",
+      "device_name": "Line / S/PDIF / USB Input",
+      "alsa_card_id": "",
+      "usb_serial": "",
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 2,
+      "route_to_output": true,
+      "forward_aes67": false,
+      "aes67_multicast_group": "239.69.20.1",
+      "aes67_port": 5004,
+      "aes67_encoding": "L24",
+      "aes67_ptime_ms": 1.0,
+      "aes67_stream_name": "Hydra Sound Input",
+      "auto_detect_signal": false,
+      "signal_threshold_db": -60.0
+    },
+    "vban": {
+      "enabled": false,
+      "port": 6980,
+      "stream_name": "Stream1",
+      "sender_ip": "",
+      "latency_ms": 100
+    },
+    "aes67": {
+      "enabled": false,
+      "sdp": "",
+      "multicast_group": "239.69.1.1",
+      "port": 5004,
+      "encoding": "L24",
+      "sample_rate": 48000,
+      "channels": 2,
+      "source_ip": "",
+      "interface_ip": "",
+      "channel_offset": 0,
+      "sap_discovery": true,
+      "latency_ms": 50,
+      "ptp_synced": false,
+      "ptp_link_offset_ms": 3.0
+    }
+  },
+  "system": {
+    "github_repo": "danceden99-ops/hydra-sound",
+    "logging_enabled": false,
+    "volatile_journal": true,
+    "node_role": "standalone",
+    "install_profile": "full",
+    "node_uuid": "",
+    "disable_wifi_bt": false,
+    "zram_enabled": false,
+    "headless_gpu_mem": false
+  },
+  "ptp": {
+    "enabled": false,
+    "interface": "eth0",
+    "domain": 0,
+    "priority1": 120,
+    "dscp_event": 46,
+    "dscp_general": 34,
+    "disable_eee": true,
+    "os_ptp_tuning_enabled": false,
+    "disable_wifi_bt_overlays": false
+  },
+  "dba": {
+    "enabled": false,
+    "paired_slave_ip": "",
+    "paired_slave_hostname": "",
+    "paired_slave_uuid": "",
+    "paired_master_ip": "",
+    "paired_master_uuid": "",
+    "ptp_gm_id": "",
+    "aes67_multicast_group": "239.69.10.1",
+    "aes67_port": 5004,
+    "aes67_sample_rate": 96000,
+    "aes67_encoding": "L24",
+    "aes67_ptime_ms": 1.0,
+    "aes67_link_offset_ms": 3.0,
+    "room_length_m": 6.0,
+    "room_width_m": 4.5,
+    "room_height_m": 2.4,
+    "rear_sub_count": 1,
+    "stereo_dba": false,
+    "asymmetric_rear_sub": false,
+    "rear_delay_ms": 14.49,
+    "front_extra_latency_ms": 0.0,
+    "rear_dac_latency_ms": 0.5,
+    "polarity_inverted": true,
+    "absorption_trim_db": -3.0,
+    "lowpass_hz": 80.0,
+    "lowpass_slope": 24,
+    "subsonic_hpf_enabled": true,
+    "subsonic_hpf_hz": 22.0,
+    "follow_master_volume": true,
+    "peq_bands": [],
+    "rew_left_filename": "",
+    "rew_right_filename": "",
+    "rew_rear_filename": ""
+  },
+  "home_assistant": {
+    "enabled": false,
+    "url": "",
+    "token": "",
+    "entity_prefix": "hydrasound",
+    "push_interval_s": 10,
+    "verify_ssl": true
+  }
+}
