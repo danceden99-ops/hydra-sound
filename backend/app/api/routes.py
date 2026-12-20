@@ -177,6 +177,7 @@ async def get_status(request: Request) -> dict:
         "dsp_active": state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq),
         "eq": cfg.eq.model_dump(),
         "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
+        "crossover_safety": _crossover_safety(cfg),
         "hardware_volume_error": state.volume_controller.hardware_error,
         "test_tone_active": _is_test_tone_running(state),
         "test_tone_file": get_active_test_tone_file(state),
@@ -260,6 +261,11 @@ async def get_audio_capture_devices() -> dict:
     devices = list_capture_devices()
     return {"status": "ok", "count": len(devices), "devices": devices}
 
+
+def _crossover_safety(cfg: HydraConfig) -> list[dict]:
+    from app.audio.multichannel import crossover_safety
+
+    return crossover_safety(cfg)
 
 def _is_test_tone_running(state) -> bool:
     proc = getattr(state, "test_tone_proc", None)
@@ -397,6 +403,26 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         raise HTTPException(
             status_code=409,
             detail="Output is muted by USB speaker protection. Confirm 0 dB pass-through first.",
+        )
+    from app.audio import multichannel as mc_audio
+
+    if mc_audio.has_crossover(cfg):
+        # A crossover is set up: the signal must go through CamillaDSP (routing grid, crossover
+        # filters, tweeter protection). Never straight to the DAC.
+        if not cfg.multichannel.enabled or not state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq):
+            raise HTTPException(
+                status_code=409,
+                detail="A speaker crossover is set up but multichannel processing is off: test signals are blocked so they cannot reach the drivers unfiltered.",
+            )
+        route = mc_audio.test_signal_routing(cfg)
+        logger.info(
+            "Test signal with crossover loaded, through CamillaDSP (Input A routing): %s",
+            "; ".join(
+                f"{r['name']} [{r['role']}] {r['where']}: {r['state']}"
+                + (f" ({', '.join(r['filters'])})" if r["filters"] else "")
+                + (f" - {r['detail']}" if r["detail"] and r["state"] != "plays" else "")
+                for r in route
+            ),
         )
     if cfg.volume.mode == "hardware" and state.volume_controller.hardware_error:
         raise HTTPException(status_code=409, detail=state.volume_controller.hardware_error)

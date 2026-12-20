@@ -43,11 +43,22 @@ def multichannel_config():
 
 
 def _mc_build(cfg, input_id: str, **kwargs) -> dict:
-    from app.audio.multichannel import build_multichannel_camilladsp_config, problems
+    from app.audio.multichannel import (
+        build_multichannel_camilladsp_config,
+        crossover_safety,
+        problems,
+    )
 
     found = problems(cfg)
     if found:
         logger.warning("Multichannel settings have problems (playing anyway): %s", " | ".join(found))
+    for s in crossover_safety(cfg):
+        logger.error(
+            "Crossover protection: %s (%s) is MUTED: %s. Its channels get no audio until it has its crossover filter.",
+            s["name"],
+            s["role"],
+            s["reason"],
+        )
     return build_multichannel_camilladsp_config(cfg, input_id, **kwargs)
 
 

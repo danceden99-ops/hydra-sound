@@ -55,6 +55,13 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def crossover_safety(cfg) -> list[dict]:
+    """Crossover buses muted by the tweeter / crossover protection (for the status feed)."""
+    from app.audio.multichannel import crossover_safety as _safety
+
+    return _safety(cfg)
+
+
 async def sync_multichannel_runtime(state, cfg) -> dict:
     """Start / stop the AES67 senders of remote buses and check the loopback clock."""
     from app.audio.multichannel_runtime import ensure_loopback_clock
@@ -523,6 +530,7 @@ async def ws_status(websocket: WebSocket) -> None:
                     "dsp_active": state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq),
                     "eq": cfg.eq.model_dump(),
                     "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
+                    "crossover_safety": crossover_safety(cfg),
                     "hardware_volume_error": state.volume_controller.hardware_error,
                     "test_tone_active": (
                         getattr(state, "test_tone_proc", None) is not None

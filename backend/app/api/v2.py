@@ -13,7 +13,13 @@ from typing import Any, Literal
 from app.api import routes as classic
 from app.audio import multichannel as mc_audio
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
-from app.config import HydraConfig, MultichannelConfig, OutputBusConfig
+from app.config import (
+    CrossoverFilter,
+    CrossoverRole,
+    HydraConfig,
+    MultichannelConfig,
+    OutputBusConfig,
+)
 from app.settings_index import settings_index
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
@@ -111,6 +117,7 @@ async def get_output_yaml(
 _MC_BUS_FIELDS = (
     "name", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted",
     "aes67_multicast_group", "aes67_port", "aes67_stream_name",
+    "crossover_role", "xo_highpass", "xo_lowpass",
 )
 _MC_EQ_FIELDS = ("eq_enabled", "eq_preset_id")
 
@@ -129,6 +136,9 @@ class MultichannelBusUpdate(BaseModel):
     aes67_multicast_group: str = ""
     aes67_port: int = 5004
     aes67_stream_name: str = ""
+    crossover_role: CrossoverRole = "none"
+    xo_highpass: CrossoverFilter = CrossoverFilter()
+    xo_lowpass: CrossoverFilter = CrossoverFilter()
 
 
 class MultichannelUpdateRequest(BaseModel):
@@ -147,6 +157,13 @@ def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> Hy
         data = base.model_dump()
         fields = _MC_BUS_FIELDS + (() if upd.id == "bus1" else _MC_EQ_FIELDS)
         data.update({k: getattr(upd, k) for k in fields})
+        for k in ("xo_highpass", "xo_lowpass"):
+            data[k] = getattr(upd, k).model_dump()
+        # A bus that just joined a crossover starts muted: the user unmutes it once its
+        # crossover filter is set (and the drivers are wired), whatever the client sent.
+        was_role = current[upd.id].crossover_role if upd.id in current else "none"
+        if upd.crossover_role != "none" and was_role == "none":
+            data["muted"] = True
         outputs.append(data)
     data = cfg.model_dump()
     data["outputs"] = outputs
@@ -159,6 +176,12 @@ def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> Hy
             detail=[f"{'.'.join(str(p) for p in e['loc'])}: {str(e['msg']).removeprefix('Value error, ')}" for e in exc.errors()],
         ) from exc
     found = mc_audio.problems(new)
+    if not new.multichannel.enabled and any(b.crossover_role != "none" for b in new.outputs):
+        # With multichannel off, Bus 1 plays full range to the normal output: no crossover runs.
+        found.append(
+            "Crossover buses are set up: remove their crossover roles before turning multichannel off "
+            "(with it off nothing would filter the drivers)."
+        )
     if found:
         raise HTTPException(status_code=422, detail=found)
     return new
@@ -193,7 +216,10 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     if input_b_live:
         await classic.toggle_usb_input_routing(classic.USBInputToggleRequest(active=True), request)
     clock = await sync_multichannel_runtime(state, cfg) if (cfg.multichannel.enabled or was_on) else {}
-    return {"ok": True, "multichannel": mc_audio.summary(cfg), "loopback_clock": clock}
+    safety = mc_audio.crossover_safety(cfg)
+    for s in safety:
+        logger.error("Crossover protection: %s (%s) is MUTED: %s.", s["name"], s["role"], s["reason"])
+    return {"ok": True, "multichannel": mc_audio.summary(cfg), "loopback_clock": clock, "crossover_safety": safety}
 
 
 @router.get("/multichannel")

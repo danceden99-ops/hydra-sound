@@ -19,14 +19,23 @@ export const INPUTS = [
 ];
 const MAX_BUSES = 4;
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name"];
+const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass"];
+export const ROLES = [
+  ["none", "Not part of a crossover"],
+  ["tweeter", "Tweeter"],
+  ["midrange", "Midrange"],
+  ["woofer", "Woofer"],
+  ["subwoofer", "Subwoofer"],
+];
+export const TWEETER_MIN_HPF_HZ = 500;
+const XO_OFF = () => ({ enabled: false, kind: "LinkwitzRiley", order: 4, freq: 2000 });
 
 /** The saved settings in the shape PUT /api/v2/multichannel takes. */
 export function savedDraft(cfg = state.config) {
-  return {
-    multichannel: structuredClone(cfg?.multichannel || { enabled: false, matrix: { input_a: ["bus1"], input_b: ["bus1"] } }),
-    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k]]))),
-  };
+  return structuredClone({
+    multichannel: cfg?.multichannel || { enabled: false, matrix: { input_a: ["bus1"], input_b: ["bus1"] } },
+    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k] ?? (k.startsWith("xo_") ? XO_OFF() : k === "crossover_role" ? "none" : b[k])]))),
+  });
 }
 
 /** The draft being edited: the pending one, else the saved one. */
@@ -39,7 +48,8 @@ export function currentDraft() {
 export function describeDraft(d) {
   if (!d?.multichannel?.enabled) return "off (1 in / 1 out)";
   const routed = (id) => (d.multichannel.matrix[id] || []).length;
-  return `on, ${d.buses.length} bus${d.buses.length === 1 ? "" : "es"}, A\u2192${routed("input_a")} B\u2192${routed("input_b")}`;
+  const xo = d.buses.filter((b) => b.crossover_role && b.crossover_role !== "none").length;
+  return `on, ${d.buses.length} bus${d.buses.length === 1 ? "" : "es"}${xo ? ` (${xo} in a crossover)` : ""}, A\u2192${routed("input_a")} B\u2192${routed("input_b")}`;
 }
 
 function commit(d) {
@@ -77,6 +87,72 @@ function choose(options, current, onChange, attrs = {}) {
   const el = h("select", attrs, options.map(([v, l]) => h("option", { value: String(v), selected: String(v) === String(current ?? "") }, l)));
   el.addEventListener("change", () => onChange(el.value));
   return el;
+}
+
+/** Why protection would mute this bus (same rules as the server), or "". */
+export function safetyReason(bus) {
+  if (!bus.crossover_role || bus.crossover_role === "none") return "";
+  const hp = bus.xo_highpass || {};
+  const lp = bus.xo_lowpass || {};
+  if (bus.crossover_role === "tweeter") {
+    if (!hp.enabled) return "no high-pass filter";
+    if (Number(hp.freq) < TWEETER_MIN_HPF_HZ) return `high-pass at ${hp.freq} Hz is below ${TWEETER_MIN_HPF_HZ} Hz`;
+    return "";
+  }
+  return hp.enabled || lp.enabled ? "" : "no crossover filter";
+}
+
+function xoControls(bus, key, label, edit) {
+  const f = bus[key] || XO_OFF();
+  const set = (fn) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b[key] = { ...XO_OFF(), ...b[key] }; fn(b[key]); });
+  const orders = f.kind === "LinkwitzRiley" ? [2, 4, 6, 8] : [1, 2, 3, 4, 5, 6, 7, 8];
+  const slope = (o) => `${o * 6} dB/oct (order ${o})`;
+  return h(
+    "div",
+    { class: "xo", dataset: { xo: `${bus.id}:${key}` } },
+    h("label", { class: "xo-on" }, checkbox(f.enabled, (v) => set((x) => { x.enabled = v; }), { dataset: { xoEnabled: `${bus.id}:${key}` } }), ` ${label}`),
+    f.enabled
+      ? h(
+          "div",
+          { class: "xo-fields" },
+          choose([["LinkwitzRiley", "Linkwitz-Riley"], ["Butterworth", "Butterworth"]], f.kind, (v) => set((x) => { x.kind = v; if (v === "LinkwitzRiley" && x.order % 2) x.order = Math.min(8, x.order + 1); }), { "aria-label": `${label} type`, dataset: { xoKind: `${bus.id}:${key}` } }),
+          choose(orders.map((o) => [o, slope(o)]), f.order, (v) => set((x) => { x.order = Number(v); }), { "aria-label": `${label} slope`, dataset: { xoOrder: `${bus.id}:${key}` } }),
+          h("span", { class: "with-unit" }, input("number", f.freq, (v) => set((x) => { x.freq = Math.max(10, Math.min(20000, v || 2000)); }), { min: 10, max: 20000, step: 1, "aria-label": `${label} frequency`, dataset: { xoFreq: `${bus.id}:${key}` } }), h("span", { class: "unit" }, "Hz"))
+        )
+      : null
+  );
+}
+
+function crossoverSection(bus, edit) {
+  const role = bus.crossover_role || "none";
+  const reason = safetyReason(bus);
+  const roleSel = choose(ROLES, role, (v) =>
+    edit((x) => {
+      const b = x.buses.find((y) => y.id === bus.id);
+      // Joining a crossover always starts muted (the server enforces this too).
+      if (v !== "none" && (b.crossover_role || "none") === "none") b.muted = true;
+      b.crossover_role = v;
+    }),
+    { dataset: { busRole: bus.id } }
+  );
+  return h(
+    "div",
+    { class: "xo-section" },
+    field("Crossover", roleSel, "Mark the buses of an active crossover (e.g. tweeters and woofers). A crossover bus starts muted and plays only once you unmute it and its crossover filter is set. A tweeter must have a high-pass at or above 500 Hz."),
+    role === "none"
+      ? null
+      : h(
+          "div",
+          { class: "xo-filters" },
+          xoControls(bus, "xo_highpass", "High-pass", edit),
+          xoControls(bus, "xo_lowpass", "Low-pass", edit),
+          reason
+            ? h("p", { class: "note bad xo-safety", id: `xo-safety-${bus.id}`, role: "alert" }, `${role === "tweeter" ? "Tweeter" : "Crossover"} protection: this bus is muted \u2014 ${reason}.`)
+            : bus.muted
+              ? h("p", { class: "note xo-muted", id: `xo-safety-${bus.id}` }, "Filter set. The bus is still muted: unmute it when the drivers are connected.")
+              : null
+        )
+  );
 }
 
 function busEditor(d, bus, edit) {
@@ -125,9 +201,10 @@ function busEditor(d, bus, edit) {
           ),
       field("Trim", h("span", { class: "with-unit" }, input("number", bus.trim_db, (v) => set("trim_db", Math.max(-40, Math.min(0, v || 0))), { min: -40, max: 0, step: 0.5 }), h("span", { class: "unit" }, "dB"))),
       field("Delay", h("span", { class: "with-unit" }, input("number", bus.delay_ms, (v) => set("delay_ms", Math.max(0, Math.min(500, v || 0))), { min: 0, max: 500, step: 0.01 }), h("span", { class: "unit" }, "ms")), "Added to any FIR alignment delay."),
-      field("Polarity inverted", checkbox(bus.polarity_inverted, (v) => set("polarity_inverted", v))),
-      field("Muted", checkbox(bus.muted, (v) => set("muted", v)))
-    )
+      field("Polarity inverted", checkbox(bus.polarity_inverted, (v) => set("polarity_inverted", v)), "A 2nd-order Linkwitz-Riley crossover needs one driver inverted."),
+      field("Muted", checkbox(bus.muted, (v) => set("muted", v), { dataset: { busMuted: bus.id } }))
+    ),
+    crossoverSection(bus, edit)
   );
 }
 
@@ -172,7 +249,12 @@ export function mountMultichannel(host) {
       return;
     }
     if (mine !== checkSeq) return;
-    clear(problemsBox, r.problems.length ? h("ul", { class: "note warn mcproblems" }, r.problems.map((p) => h("li", {}, p))) : null);
+    const safe = r.summary?.crossover_safety || [];
+    clear(
+      problemsBox,
+      r.problems.length ? h("ul", { class: "note warn mcproblems" }, r.problems.map((p) => h("li", {}, p))) : null,
+      safe.length ? h("ul", { class: "note bad mcproblems", id: "mc-xo-safety" }, safe.map((s) => h("li", {}, `${s.name} (${s.role}) will be muted by crossover protection: ${s.reason}.`))) : null
+    );
     clear(
       layoutBox,
       r.summary
@@ -239,7 +321,7 @@ export function mountMultichannel(host) {
       mc.clock_source === "input_b" ? field("Input B rate", h("span", { class: "muted small" }, `${(state.config?.renderers?.usb_input?.sample_rate || 48000) / 1000} kHz (Configure \u2192 Sources \u2192 Line / S/PDIF / USB input)`)) : null
     );
     const add = d.buses.length < MAX_BUSES
-      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "" }); }) }, "+ Add output bus")
+      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "", crossover_role: "none", xo_highpass: XO_OFF(), xo_lowpass: XO_OFF() }); }) }, "+ Add output bus")
       : null;
     clear(
       host,

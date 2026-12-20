@@ -19,6 +19,35 @@ Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_
   - *Follow the playing input:* the outputs run at the input's rate.
   - *Input A* or *Input B (fixed rate)*: the outputs always run at that input's rate and the other input is resampled. Use a fixed rate with the RME Digiface (its channel count changes with the rate) and whenever an AES67 bus exists (required).
 
+## Active crossover (tweeter / woofer)
+One stereo input can drive a two-way (or three-way) active speaker. For example, Input B goes to Bus 1 for the tweeters on channels 1–2 and to Bus 2 for the woofers on channels 3–4.
+
+1. Route the input to both buses in the routing grid.
+2. On each bus card, set **Crossover** to the driver it feeds: *Tweeter*, *Midrange*, *Woofer* or *Subwoofer*. A bus is **muted as soon as it joins a crossover**.
+3. Turn on the bus's **High-pass** and/or **Low-pass** and choose the type, slope and frequency.
+   - *Linkwitz-Riley* has orders 2/4/6/8 (12–48 dB/oct). A typical choice is LR4 (24 dB/oct) at the same frequency on both buses.
+   - *Butterworth* has orders 1–8.
+   - These are CamillaDSP's own crossover filters (`BiquadCombo`), applied first on the bus, before its Room EQ.
+4. Set each driver's **trim** (sensitivity), **delay** (time alignment) and **polarity**. An LR2 crossover needs one driver inverted.
+5. **Unmute** the buses and Apply. Start at a low volume.
+
+### Tweeter protection
+- **Tweeter buses:** a bus marked *Tweeter* gets audio only while its **high-pass is on and at or above 500 Hz**. A lower high-pass is close to full range for a tweeter, so it counts as missing. A low-pass does not protect a tweeter.
+- **Other crossover buses** need at least one crossover filter on.
+- **When protection applies,** the bus is left out of the routing, so its channels output digital silence, however the bus's own Muted switch is set. At the same time:
+  - a red **"Tweeter protection: … is muted"** banner appears on every page;
+  - the bus card and the live check explain why;
+  - Apply shows a warning;
+  - the log gets an `ERROR … Crossover protection: … is MUTED` line each time a CamillaDSP config is built;
+  - `crossover_safety` in `/api/status` and `/ws/status` lists the protected buses.
+- **Muted by default:** a bus that joins a crossover is saved **muted** even if the request says otherwise. It plays only once you unmute it *and* its filter is in place.
+- **Turning multichannel off** is refused while any bus has a crossover role. With it off, the normal single output plays full range. Remove the crossover roles first, which you should only do once the drivers are disconnected or rewired.
+- **Test signals.** With any crossover bus set up, including a subwoofer bus, test signals always play through CamillaDSP like a streaming source (Input A).
+  - Input A's routing, the crossover filters, trim, polarity and the protection all apply. Crossover buses stay muted until their high-pass or low-pass is on.
+  - **Calibrate → Test signals** shows a warning table: each bus, its driver, its output channels, its crossover filters, and whether the test signal plays there, is muted, is muted by protection, or isn't routed.
+  - Each test signal logs this routing.
+  - If a crossover is set up but multichannel processing is off (only possible by editing `config.json` by hand), test signals are refused, so they can't reach the drivers unfiltered.
+
 ## RME Digiface USB
 1. Flash it once to **class-compliant mode** with RME's firmware tool on Windows or macOS.
 2. Plug it into the Pi and choose it as the **Multichannel device**.
@@ -45,4 +74,5 @@ Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_
 ## Limits
 - One input at a time. Two inputs playing to different buses at once is not implemented.
 - One FIR bus.
+- Crossover slopes are IIR (Butterworth / Linkwitz-Riley). A linear-phase FIR crossover per driver isn't possible, because only one bus can run FIR.
 - A rear DBA slave is not offered multichannel. The DBA link keeps working as before on a master.
