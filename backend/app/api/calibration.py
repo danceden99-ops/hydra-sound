@@ -8,6 +8,7 @@ it is saved, pushed to the rear node and played live.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/v2/calibration", tags=["v2-calibration"])
+logger = logging.getLogger(__name__)
 
 _apply_lock = asyncio.Lock()
 
@@ -173,12 +175,14 @@ async def set_temporary(body: TempRequest, request: Request) -> dict:
         try:
             await _apply_group(request, spec.group, {body.key: apply_value})
         except HTTPException as exc:
+            logger.warning("ledger: could not apply temporary %s: %s", body.key, exc.detail)
             if not existing:
                 store.drop([body.key])
             raise HTTPException(status_code=exc.status_code, detail=f"{spec.label}: {exc.detail}") from exc
         except Exception as exc:
             # The value may be partly applied (saved here, rear node not reached): keep the
             # entry so it is restored later.
+            logger.exception("ledger: temporary %s only partly applied; entry kept for restore", body.key)
             return {"ok": False, "error": f"{spec.label}: {exc}", "ledger": cal.ledger_view(store.ledger())}
     return {"ok": True, "changed": True, "ledger": cal.ledger_view(store.ledger())}
 
@@ -235,9 +239,11 @@ async def restore(body: KeysRequest, request: Request) -> dict:
             try:
                 await _apply_group(request, group, values)
             except HTTPException as exc:
+                logger.warning("restore: group %s failed: %s", group, exc.detail)
                 results += [{"key": e["key"], "status": "failed", "error": str(exc.detail)} for e in items]
                 continue
             except Exception as exc:
+                logger.exception("restore: group %s failed", group)
                 results += [{"key": e["key"], "status": "failed", "error": str(exc)} for e in items]
                 continue
             store.drop([e["key"] for e in items])
@@ -245,6 +251,11 @@ async def restore(body: KeysRequest, request: Request) -> dict:
         for e in by_group.get("unknown", []):
             results.append({"key": e["key"], "status": "failed", "error": "unknown setting; dismiss it by hand"})
     failed = [r for r in results if r["status"] == "failed"]
+    logger.log(
+        logging.WARNING if failed else logging.INFO,
+        "restore: %s",
+        ", ".join(f"{r['key']}={r['status']}" for r in results) or "nothing to restore",
+    )
     return {"ok": not failed, "results": results, "ledger": cal.ledger_view(store.ledger())}
 
 
@@ -253,6 +264,7 @@ async def commit(body: KeysRequest, request: Request) -> dict:
     """Keep the current values of these settings as the new normal (e.g. accepted analyzer values)."""
     store = get_store(request.app.state)
     keys = [k for k in (body.keys or []) if not k.startswith(cal.MANUAL_PREFIX)]
+    logger.info("ledger: keeping current values as the new normal for %s", ", ".join(keys) or "(none)")
     store.drop(keys)
     return {"ok": True, "ledger": cal.ledger_view(store.ledger())}
 
@@ -262,6 +274,7 @@ async def mark(body: MarkRequest, request: Request) -> dict:
     """Record (or clear) a calibration-plan event such as 'fir_measured'."""
     state = request.app.state
     store = get_store(state)
+    logger.info("calibration plan: %s %s requested", "mark" if body.done else "clear", body.event)
     if body.event not in cal.PLAN_EVENTS:
         raise HTTPException(status_code=422, detail=f"Unknown event. Use one of: {', '.join(cal.PLAN_EVENTS)}.")
     if not body.done:
@@ -318,10 +331,22 @@ async def accept_dba_analysis(body: DBAAcceptRequest, request: Request) -> dict:
     async with _apply_lock:
         store = get_store(state)
         cfg: HydraConfig = state.config_store.get()
+        logger.info(
+            "DBA analysis accept: delay=%.2f ms trim=%.1f dB polarity_inverted=%s lowpass=%.0f Hz hpf=%s/%.0f Hz peq=%d overwrite=%s",
+            body.rear_delay_ms,
+            body.absorption_trim_db,
+            body.polarity_inverted,
+            body.lowpass_hz,
+            body.subsonic_hpf_enabled,
+            body.subsonic_hpf_hz,
+            len(body.peq_bands),
+            body.confirm_overwrite,
+        )
         if cfg.system.node_role != "master":
             raise HTTPException(status_code=409, detail="Only the DBA master applies analyzer values.")
         snap = (store.marks().get("dba_analysis_applied") or {}).get("snapshot")
         if snap and cal.alignment_changed(snap, cal.dba_alignment(cfg)) and not body.confirm_overwrite:
+            logger.warning("DBA analysis accept refused: delay/trim were live-nulled since the last analysis")
             raise HTTPException(
                 status_code=409,
                 detail="The rear delay or trim was live-nulled after the last analysis. Applying the analysis replaces those values.",
@@ -341,7 +366,9 @@ async def accept_dba_analysis(body: DBAAcceptRequest, request: Request) -> dict:
     slave = applied.get("slave") if isinstance(applied, dict) else None
     warning = ""
     if isinstance(slave, dict) and slave.get("ok") is False:
+        logger.warning("DBA analysis accept: rear node did not confirm (%s)", slave.get("error") or "no answer")
         warning = f"Saved here, but the rear node did not confirm ({slave.get('error') or 'no answer'}). It is re-sent when the link recovers."
     elif not cfg.dba.paired_slave_ip:
         warning = "No rear node is paired; the values are saved here only."
+    logger.info("DBA analysis accept: applied%s", f" (warning: {warning})" if warning else "")
     return {"ok": True, "warning": warning, "dba": state.config_store.get().dba.model_dump(), "ledger": cal.ledger_view(store.ledger())}

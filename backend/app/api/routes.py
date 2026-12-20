@@ -380,6 +380,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
     cfg: HydraConfig = state.config_store.get()
 
     if _is_test_tone_running(state):
+        logger.info("test tone: stopped (%s)", get_active_test_tone_file(state) or "tone")
         _stop_test_tone(state)
         return {"ok": True, "playing": False, "file": None, "volume": cfg.volume.model_dump()}
 
@@ -463,6 +464,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         pkg = "aplay" if tone_path is not None else "speaker-test"
         raise HTTPException(status_code=500, detail=f"{pkg} (alsa-utils) is not installed")
     state.test_tone_file = tone_name
+    logger.info("test tone: started %s on %s", tone_name or "440 Hz sine", target)
 
     if tone_path is not None:
         await asyncio.sleep(_TONE_START_CHECK_S)
@@ -475,6 +477,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
                 pass
             state.test_tone_proc = None
             state.test_tone_file = None
+            logger.warning("test tone: playback of %s failed: %s", tone_name, err or "aplay exited with an error")
             raise HTTPException(
                 status_code=500,
                 detail=f"Test tone playback failed: {err or 'aplay exited with an error'}",
