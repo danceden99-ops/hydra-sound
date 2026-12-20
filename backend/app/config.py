@@ -14,6 +14,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.features import InstallProfile, UiPreference, apply_profile_to_config
+
 
 class AudioOutputConfig(BaseModel):
     device_id: str = "hw:0,0"
@@ -321,7 +323,9 @@ class SystemConfig(BaseModel):
     # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
     volatile_journal: bool = True
     node_role: Literal["standalone", "master", "slave_dba"] = "standalone"
-    install_profile: Literal["full", "dba_slave", "aes67_bridge"] = "full"
+    install_profile: InstallProfile = "full"
+    # Which web UI "/" redirects to unless this device has a hydra_ui cookie.
+    ui_preference: UiPreference = "classic"
     node_uuid: str = ""
     disable_wifi_bt: bool = False
     zram_enabled: bool = False
@@ -472,25 +476,7 @@ class HydraConfig(BaseModel):
 
     @model_validator(mode="after")
     def _enforce_install_profile(self) -> HydraConfig:
-        if self.system.install_profile == "dba_slave":
-            self.system.node_role = "slave_dba"
-        elif self.system.install_profile == "aes67_bridge":
-            self.system.node_role = "standalone"
-            self.eq.enabled = False
-            self.eq.active_preset_id = None
-            for rid in (
-                "spotify",
-                "qobuz",
-                "airplay",
-                "dlna",
-                "slimproto",
-                "googlecast",
-                "bluetooth",
-                "vban",
-            ):
-                section = getattr(self.renderers, rid, None)
-                if section is not None and hasattr(section, "enabled"):
-                    section.enabled = False
+        apply_profile_to_config(self)
         return self
 
 

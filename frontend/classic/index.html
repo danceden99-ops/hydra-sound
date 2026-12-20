@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hydra Sound — Audiophile Renderer</title>
-  <link rel="stylesheet" href="/styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +21,7 @@
       <span id="xrun-wrap" title="Audio dropouts (XRUNs/underruns) since start. Click to reset." style="cursor:pointer">XRUNs: <strong id="xrun-count">0</strong></span>
       <span id="power-wrap" title="vcgencmd get_throttled">Power: <strong id="power-status">--</strong></span>
       <span id="net-host">hydrasound.local</span>
+      <a id="try-new-ui" href="/v2/" title="Open the new interface (this page stays available at /classic/)">Try the new interface</a>
     </div>
   </header>
 
@@ -1173,6 +1174,6 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=16"></script>
+  <script src="app.js?v=16"></script>
 </body>
 </html>

@@ -63,6 +63,7 @@ from app.config import (
     SystemConfig,
     VolumeConfig,
 )
+from app.features import build_manifest, node_role_conflict, room_eq_conflict
 from app.system.backup import (
     create_backup_bytes,
     list_server_backups,
@@ -151,6 +152,12 @@ class SystemPowerRequest(BaseModel):
 
 class InstallReleaseRequest(BaseModel):
     tag: str
+
+
+@router.get("/ui/manifest")
+async def get_ui_manifest(request: Request) -> dict:
+    """Feature manifest: profile + hardware + enabled state, for the v2 navigation."""
+    return build_manifest(request.app.state.config_store.get())
 
 
 @router.get("/status")
@@ -1494,11 +1501,8 @@ async def update_eq_config(payload: RoomEQConfig, request: Request) -> dict:
     state = request.app.state
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
-        if cfg.system.install_profile == "aes67_bridge":
-            raise HTTPException(
-                status_code=400,
-                detail="Room EQ and FIR are disabled in the aes67_bridge profile.",
-            )
+        if (conflict := room_eq_conflict(cfg.system.install_profile)) is not None:
+            raise HTTPException(status_code=400, detail=conflict)
         was_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
         cfg.eq = payload
         await _apply_eq_change_locked(state, cfg, was_dsp)
@@ -1909,16 +1913,8 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
         cfg: HydraConfig = state.config_store.get()
         prev_role = cfg.system.node_role
         if payload.node_role is not None:
-            if cfg.system.install_profile == "dba_slave" and payload.node_role != "slave_dba":
-                raise HTTPException(
-                    status_code=400,
-                    detail="Standalone and Master modes are disabled in the dba_slave profile.",
-                )
-            if cfg.system.install_profile == "aes67_bridge" and payload.node_role != "standalone":
-                raise HTTPException(
-                    status_code=400,
-                    detail="DBA Master and Slave modes are disabled in the aes67_bridge profile.",
-                )
+            if (conflict := node_role_conflict(cfg.system.install_profile, payload.node_role)) is not None:
+                raise HTTPException(status_code=400, detail=conflict)
             cfg.system.node_role = payload.node_role
         if payload.ptp is not None:
             cfg.ptp = payload.ptp
@@ -2056,7 +2052,7 @@ async def switch_slave_to_full_mode(request: Request) -> dict:
     """Exit Minimal Slave Runtime Mode, switch to standalone, and restart the service."""
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
-    if cfg.system.install_profile == "dba_slave":
+    if node_role_conflict(cfg.system.install_profile, "standalone") is not None:
         raise HTTPException(
             status_code=400,
             detail="Standalone mode is disabled in the dba_slave profile.",

@@ -9,7 +9,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 import psutil
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
@@ -440,10 +441,22 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Hydra Sound", version="1.0.0", lifespan=lifespan)
 
 
+_FRONTEND_ASSET_SUFFIXES = (".html", ".js", ".mjs", ".css")
+
+
+def _is_frontend_path(path: str) -> bool:
+    """True for the UI entry points and static assets (not /api or /ws)."""
+    if path in ("/", "/index.html"):
+        return True
+    if path.startswith(("/classic/", "/v2/")):
+        return path.endswith("/") or path.endswith(_FRONTEND_ASSET_SUFFIXES)
+    return False
+
+
 @app.middleware("http")
 async def _no_cache_frontend(request, call_next):
     response = await call_next(request)
-    if request.url.path in ("/", "/index.html", "/app.js", "/styles.css"):
+    if _is_frontend_path(request.url.path):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
     return response
 
@@ -494,5 +507,22 @@ async def ws_status(websocket: WebSocket) -> None:
 
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
-if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+CLASSIC_DIR = FRONTEND_DIR / "classic"
+V2_DIR = FRONTEND_DIR / "v2"
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+async def ui_root(request: Request) -> RedirectResponse:
+    """Send the browser to the selected UI: this device's cookie, else the box default."""
+    choice = request.cookies.get("hydra_ui")
+    if choice not in ("new", "classic"):
+        choice = request.app.state.config_store.get().system.ui_preference
+    return RedirectResponse("/v2/" if choice == "new" else "/classic/", status_code=307)
+
+
+# Both UIs are always reachable directly, whatever the preference.
+if CLASSIC_DIR.exists():
+    app.mount("/classic", StaticFiles(directory=str(CLASSIC_DIR), html=True), name="classic")
+if V2_DIR.exists():
+    app.mount("/v2", StaticFiles(directory=str(V2_DIR), html=True), name="v2")
