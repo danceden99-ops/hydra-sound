@@ -1,78 +1,100 @@
-// Hydra Sound UI v2 shell: hash router + navigation built from /api/ui/manifest.
-// Page content is added in later phases; every page is an empty placeholder for now.
+// Hydra Sound UI v2: hash router, navigation from /api/ui/manifest, shared state, Apply bar.
 
+import { mountApplyBar } from "./core/apply.js";
 import { getManifest } from "./core/api.js";
-import { connectStatus } from "./core/ws.js";
+import { clear, h } from "./core/dom.js";
 import { resolveRoute, routeFromHash, visibleNav } from "./core/nav.js";
+import { refreshConfig, setStatus, setWsUp, state, subscribe, emit } from "./core/store.js";
+import { connectStatus } from "./core/ws.js";
 
 const navEl = document.getElementById("nav");
+const modebar = document.getElementById("modebar");
+const subnav = document.getElementById("subnav");
 const viewEl = document.getElementById("view");
 const connEl = document.getElementById("conn");
+const profileEl = document.getElementById("profile");
 
-let manifest = null;
+// Page id -> loader. Pages not listed here show the placeholder.
+const VIEWS = {
+  "listen/flow": () => import("./views/listen/flow.js"),
+  "listen/now-playing": () => import("./views/listen/now-playing.js"),
+  "configure/output": () => import("./views/configure/output.js"),
+  "maintain/system": () => import("./views/maintain/system.js"),
+};
+
+let teardown = null;
+let current = "";
+let token = 0;
 
 function renderNav(currentId) {
-  navEl.replaceChildren();
-  for (const mode of visibleNav(manifest)) {
-    const h = document.createElement("h2");
-    h.textContent = mode.label;
-    navEl.append(h);
+  const modes = visibleNav(state.manifest);
+  clear(navEl);
+  for (const mode of modes) {
+    navEl.append(h("h2", {}, mode.label));
     for (const page of mode.pages) {
-      const a = document.createElement("a");
-      a.href = `#/${page.id}`;
-      a.textContent = page.label;
-      if (page.id === currentId) a.setAttribute("aria-current", "page");
-      navEl.append(a);
+      navEl.append(h("a", { href: `#/${page.id}`, "aria-current": page.id === currentId ? "page" : null }, page.label));
     }
   }
+  clear(
+    modebar,
+    modes.map((m) => h("a", { href: `#/${m.pages[0].id}`, class: "mode", "aria-current": m.pages.some((p) => p.id === currentId) ? "page" : null }, m.label))
+  );
+  const active = modes.find((m) => m.pages.some((p) => p.id === currentId));
+  clear(
+    subnav,
+    active && active.pages.length > 1 ? active.pages.map((p) => h("a", { href: `#/${p.id}`, class: "chipnav", "aria-current": p.id === currentId ? "page" : null }, p.label)) : null
+  );
 }
 
-function renderView(page, note) {
-  viewEl.replaceChildren();
-  const h = document.createElement("h2");
-  h.textContent = page ? page.label : "Hydra Sound";
-  viewEl.append(h);
-  if (note) {
-    const p = document.createElement("p");
-    p.textContent = note;
-    viewEl.append(p);
+async function show(page, note) {
+  const mine = ++token;
+  if (teardown) {
+    teardown();
+    teardown = null;
   }
-  const box = document.createElement("div");
-  box.className = "placeholder";
-  box.textContent = page
-    ? "This page is not built yet. Use the classic interface for this setting."
-    : "Nothing is available in this install profile.";
-  viewEl.append(box);
+  clear(viewEl);
+  const loader = page && VIEWS[page.id];
+  const mod = loader ? await loader() : await import("./views/placeholder.js");
+  if (mine !== token) return; // navigated away while loading
+  teardown = loader ? mod.mount(viewEl) : mod.mount(viewEl, page, note);
+  if (loader && note) viewEl.prepend(h("p", { class: "note", id: "route-note" }, note));
+  viewEl.focus({ preventScroll: true });
 }
 
 function route() {
-  if (!manifest) return;
+  if (!state.manifest) return;
   const wanted = routeFromHash(location.hash);
-  const { page, redirected, reason } = resolveRoute(manifest, wanted);
-  if (redirected && page) {
-    // Keep the URL honest and avoid a back-button trap.
-    history.replaceState(null, "", `#/${page.id}`);
-  }
+  const { page, redirected, reason } = resolveRoute(state.manifest, wanted);
+  // Keep the URL honest (also for an empty hash) and avoid a back-button trap.
+  if (page && (redirected || !wanted)) history.replaceState(null, "", `#/${page.id}`);
   renderNav(page ? page.id : "");
-  renderView(page, redirected ? `"${wanted}" is not available here. ${reason}`.trim() : "");
+  const note = redirected ? `"${wanted}" is not available here. ${reason || ""}`.trim() : "";
+  if (page && page.id === current && !note) return;
+  current = page ? page.id : "";
+  show(page, note);
 }
 
 async function start() {
   try {
-    manifest = await getManifest();
+    [state.manifest] = await Promise.all([getManifest(), refreshConfig()]);
   } catch (err) {
-    viewEl.textContent = `Could not load the feature manifest: ${err.message}`;
+    viewEl.textContent = `Could not load the interface data: ${err.message}`;
     return;
   }
+  emit("manifest");
+  profileEl.textContent = state.manifest.profile_label;
+  mountApplyBar(document.getElementById("applybar"));
   window.addEventListener("hashchange", route);
   route();
   connectStatus({
-    onMessage: () => {},
+    onMessage: setStatus,
     onState: (up) => {
+      setWsUp(up);
       connEl.textContent = up ? "live" : "offline";
       connEl.classList.toggle("conn-on", up);
     },
   });
 }
 
+subscribe(() => {});
 start();

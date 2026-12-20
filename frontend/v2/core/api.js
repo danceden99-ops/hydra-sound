@@ -16,9 +16,15 @@ export async function api(path, { method = "GET", body } = {}) {
     init.body = JSON.stringify(body);
   }
   const res = await fetch(path, init);
-  const data = res.status === 204 ? null : await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, data && data.detail);
+  const type = res.headers.get("content-type") || "";
+  const data = res.status === 204 ? null : type.includes("json") ? await res.json().catch(() => null) : await res.text();
+  if (!res.ok) throw new ApiError(res.status, data && data.detail ? data.detail : data);
   return data;
 }
 
-export const getManifest = () => api("/api/ui/manifest");
+export const get = (path) => api(path);
+export const put = (path, body) => api(path, { method: "PUT", body });
+export const post = (path, body) => api(path, { method: "POST", body });
+
+export const getManifest = () => get("/api/ui/manifest");
+export const getConfig = () => get("/api/v2/config");

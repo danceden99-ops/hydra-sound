@@ -4,20 +4,26 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hydra Sound</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="styles/tokens.css" />
   <link rel="stylesheet" href="styles/shell.css" />
+  <link rel="stylesheet" href="styles/components.css" />
 </head>
 <body>
   <header class="topbar">
     <span class="logo-dot"></span>
     <h1>Hydra Sound</h1>
+    <span id="profile" class="profile"></span>
     <span class="spacer"></span>
     <span id="conn" class="conn conn-off" title="Live status connection">offline</span>
   </header>
+  <div id="subnav" class="subnav" aria-label="Pages"></div>
   <div class="layout">
     <nav id="nav" aria-label="Main"></nav>
     <main id="view" tabindex="-1"></main>
   </div>
+  <div id="applybar" class="applybar" role="region" aria-label="Pending changes" hidden></div>
+  <nav id="modebar" class="modebar" aria-label="Modes"></nav>
   <footer class="footnote">
     Preview of the new interface &middot; <a href="/classic/">Open the classic interface</a>
   </footer>

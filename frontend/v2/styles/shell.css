@@ -13,7 +13,7 @@ nav h2 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; 
 nav a { display: block; padding: 7px 10px; border-radius: var(--radius); color: var(--text); text-decoration: none; }
 nav a:hover { background: rgba(88, 166, 255, 0.12); }
 nav a[aria-current="page"] { background: rgba(88, 166, 255, 0.2); color: var(--accent); }
-main { flex: 1; padding: 20px 24px; outline: none; }
+main { flex: 1; min-width: 0; padding: 20px 24px; outline: none; }
 main h2 { margin-top: 0; }
 .placeholder { color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); padding: 24px; }
 .footnote { padding: 10px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.85rem; }
