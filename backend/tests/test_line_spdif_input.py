@@ -6,7 +6,6 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from app.audio.alsa import (
     ActiveAlsaFormat,
     _classify_capture_kind,

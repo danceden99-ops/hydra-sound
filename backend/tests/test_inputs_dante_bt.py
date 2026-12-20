@@ -153,6 +153,9 @@ async def test_usb_input_routing_and_preemption(tmp_path: Path) -> None:
     cfg.renderers.usb_input.enabled = True
     cfg.renderers.usb_input.device_id = "hw:CARD=AVIOUSB,DEV=0"
     cfg.renderers.lock_mode = "last_wins"
+    # Software volume forces the CamillaDSP bridge path. With the default (disabled) volume the
+    # route only uses the bridge when hw:0,0 happens to be a USB DAC, i.e. it depends on the host.
+    cfg.volume.mode = "software"
 
     camilla = CamillaDSPManager(config_path=tmp_path / "camilla.yml")
     pipeline = AudioPipelineManager(camilla)
@@ -186,7 +189,9 @@ async def test_usb_input_routing_and_preemption(tmp_path: Path) -> None:
     ):
         usb_in.start(cfg, "hw:0,0")
         assert usb_in.connection_status == "advertising"
-        res = await usb_in.activate_routing(cfg, orch)
+        # priority=False: a plain route that streaming sources may preempt. (The default,
+        # priority=True, takes the exclusive input lock; see the test below.)
+        res = await usb_in.activate_routing(cfg, orch, priority=False)
         assert res["ok"] is True
         assert usb_in.active_routing is True
         assert orch.stream.active_source == "usb_input"
@@ -199,6 +204,42 @@ async def test_usb_input_routing_and_preemption(tmp_path: Path) -> None:
         assert orch.stream.active_source == "spotify"
         assert pipeline.usb_bridge_active is False
         assert mock_stop.called
+
+
+@pytest.mark.asyncio
+async def test_usb_input_priority_lock_blocks_streaming_sources(tmp_path: Path) -> None:
+    cfg = HydraConfig()
+    cfg.renderers.usb_input.enabled = True
+    cfg.renderers.usb_input.device_id = "hw:CARD=AVIOUSB,DEV=0"
+    cfg.renderers.lock_mode = "last_wins"
+    cfg.volume.mode = "software"
+    camilla = CamillaDSPManager(config_path=tmp_path / "camilla.yml")
+    orch = StreamOrchestrator(AudioPipelineManager(camilla))
+    usb_in = orch.renderers["usb_input"]
+    fake = [
+        {
+            "alsa_device": "hw:CARD=AVIOUSB,DEV=0",
+            "id": "hw:2,0",
+            "model_name": "Dante AVIO USB",
+            "is_dante_avio": True,
+            "usb_serial": "AVIO123",
+            "preferred_rate": 48000,
+            "preferred_format": "S24_4_RJ_LE",
+        }
+    ]
+    with (
+        patch("app.renderers.usb_input.list_capture_devices", return_value=fake),
+        patch.object(camilla, "start_bridge", return_value=True),
+        patch.object(camilla, "stop"),
+    ):
+        usb_in.start(cfg, "hw:0,0")
+        assert (await usb_in.activate_routing(cfg, orch))["ok"] is True  # default: priority lock
+        assert orch.input_priority_locked is True
+        sp = await orch.handle_renderer_event("spotify", "play", cfg, title="Song")
+        assert sp["accepted"] is False and sp["reason"] == "input_priority_locked"
+        assert orch.stream.active_source == "usb_input"
+        orch.input_priority_locked = False  # released by the user
+        assert (await orch.handle_renderer_event("spotify", "play", cfg, title="Song"))["accepted"] is True
 
 
 def test_api_capture_and_input_endpoints() -> None:
@@ -240,6 +281,9 @@ async def test_module_updates_tag_fallback_and_googlecast() -> None:
     bt = BluetoothRenderer()
     gc = GoogleCastRenderer()
     with (
+        # Bluetooth has its own upstream check (4.x tags, network); this test covers the
+        # generic tag fallback used when a renderer's check_upstream() returns None.
+        patch.object(bt, "check_upstream", new=AsyncMock(return_value=None)),
         patch.object(bt, "get_installed_version", return_value=None),
         patch.object(gc, "get_installed_version", return_value="1b57813"),
         patch.object(gc, "check_upstream", new=AsyncMock(return_value=("1b57813", False))),
