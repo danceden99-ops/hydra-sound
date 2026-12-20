@@ -244,7 +244,8 @@ def test_search_for_ffmpeg_finds_it_within_depth_and_skips_junk(tmp_path):
     near = tmp_path / "tools" / "ffmpeg-7" / "bin"
     near.mkdir(parents=True)
     (near / exe).write_text("x")
-    assert sender.search_for_ffmpeg([(str(tmp_path), 5)]) == str(near / exe)
+    # os.walk order is filesystem dependent, so either copy within depth may be found first
+    assert sender.search_for_ffmpeg([(str(tmp_path), 5)]) in {str(near / exe), str(deep / exe)}
     assert sender.search_for_ffmpeg([(str(tmp_path / "a"), 2)]) == ""  # too deep
     assert sender.search_for_ffmpeg([(str(tmp_path / "missing"), 3)]) == ""
     assert sender.search_for_ffmpeg([(str(skipped), 1)]) == str(skipped / exe)  # explicit root is searched
