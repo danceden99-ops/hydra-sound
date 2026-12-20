@@ -26,7 +26,7 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 
 2. **Optional Audio-Quality Enhancements (Reviewed, Not Yet Implemented):**
    - `backend/app/renderers/aes67_tx.py` (`encode_pcm_to_aes67`): truncates S32 to L24 without dither/rounding (~`-144 dBFS`, low audibility).
-   - `backend/app/renderers/netaudio.py`: uses drop/silence on clock drift instead of adaptive rate matching (`AsyncSinc` / `enable_rate_adjust`).
+   - `backend/app/renderers/netaudio.py`: clock drift is now followed by `ratematch.RateMatcher` (config `rate_match`, default on; not used for PTP-locked AES67/DBA). Drop/silence remains the fallback for bursts and stalls. NOT yet hardware-verified — if a VBAN/AES67 receiver misbehaves, set `renderers.vban.rate_match` / `renderers.aes67.rate_match` to false first.
    - Surface a "not bit-perfect" warning flag when a quantized hardware mixer without a dB scale is below 100%, and probe `hw:` vs `plughw:`/`plug:` conversions explicitly.
 
 ---

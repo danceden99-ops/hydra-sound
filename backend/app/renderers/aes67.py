@@ -154,6 +154,12 @@ class AES67Renderer(NetworkAudioRenderer):
         self._ptp_scheduler.reset()
         return sock, f"Listening for AES67 stream '{label}' ({stream.describe()})"
 
+    def _rate_match_enabled(self, cfg: HydraConfig) -> bool:
+        rc = cfg.renderers.aes67
+        # PTP-locked playout shares the sample clock with the sender: nothing to compensate.
+        locked = self._ptp_synced and self._ptp_scheduler.ptp_locked
+        return rc.rate_match and not locked
+
     def _reset_protocol_state(self) -> None:
         self._ssrc: int | None = None
         self._expected_ts: int | None = None

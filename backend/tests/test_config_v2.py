@@ -37,14 +37,21 @@ FIXTURES = Path(__file__).parent / "fixtures"
 SNAPSHOTS = FIXTURES / "camilladsp_snapshots"
 V1_DUMPS = FIXTURES / "config_v1"
 # Keys added since the goldens were made (additive; old files simply get the default).
-ADDED_KEYS = {"system": {"ui_preference", "ui_preference_chosen"}}
+ADDED_KEYS = {
+    "system": {"ui_preference", "ui_preference_chosen"},
+    "renderers.vban": {"rate_match"},
+    "renderers.aes67": {"rate_match"},
+}
 
 
 def _without_added_keys(data: dict) -> dict:
     out = json.loads(json.dumps(data))
-    for section, keys in ADDED_KEYS.items():
+    for path, keys in ADDED_KEYS.items():
+        section = out
+        for part in path.split("."):
+            section = section.get(part, {})
         for key in keys:
-            out.get(section, {}).pop(key, None)
+            section.pop(key, None)
     return out
 
 
