@@ -19,9 +19,6 @@ Thumbs.db
 # Local docs
 docs/RPI sound optimizations.docx
 docs/intel_linux_binaries_option.md
-docs/dba_live_nulling_procedure.md
-docs/dba_and_fir_calibration_procedure.md
-docs/dba_technical_background.md
 docs/aes67_pfsense_configuration.md
 docs/SESSION_HANDOFF.md
 docs/Hydra Sound Multichannel Enhancement Architecture.md

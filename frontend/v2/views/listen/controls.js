@@ -13,6 +13,7 @@ export function volumeControl() {
   const slider = h("input", { type: "range", id: "vol-slider", min: 0, max: 100, step: 1, value: 0, "aria-label": "Volume" });
   const mute = h("button", { class: "btn", id: "btn-mute", type: "button" }, "Mute");
   const badge = h("span", { class: "badge", id: "vol-badge" }, "");
+  const hardcap = h("p", { class: "muted small", id: "vol-hardcap", hidden: true }, "");
   let dragging = false;
   let timer = null;
   let inFlight = false;
@@ -57,7 +58,7 @@ export function volumeControl() {
     }
   });
 
-  const el = h("div", { class: "livevol" }, h("div", { class: "livevol-row" }, mute, slider, label), badge);
+  const el = h("div", { class: "livevol" }, h("div", { class: "livevol-row" }, mute, slider, label), badge, hardcap);
 
   function update(status) {
     if (!status) return;
@@ -65,7 +66,14 @@ export function volumeControl() {
     const disabled = v.mode === "disabled";
     slider.disabled = disabled;
     mute.disabled = disabled;
-    slider.max = status.effective_max_volume ?? v.max_volume ?? 100;
+    const effMax = status.effective_max_volume ?? v.max_volume ?? 100;
+    slider.max = effMax;
+    // Same notice as the classic UI: the OS-level HYDRA_HARD_MAX_VOLUME caps every volume path.
+    const hard = status.hard_max_volume;
+    const capText = hard != null ? `OS hard limit active: ${hard}% (effective max: ${effMax}%)` : "";
+    slider.title = capText;
+    hardcap.textContent = capText;
+    hardcap.hidden = hard == null;
     if (!dragging) {
       slider.value = v.current_volume ?? 0;
       label.textContent = v.muted ? "MUTED" : `${v.current_volume}%`;
