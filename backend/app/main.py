@@ -26,6 +26,7 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
     reap_orphan_camilladsp,
 )
+from app.audio.dsp_load import context_label as dsp_context_label
 from app.audio.hotplug import (
     USBHotplugMonitor,
     disable_usb_audio_autosuspend,
@@ -172,8 +173,10 @@ async def lifespan(app: FastAPI):
     app.state.camilla = camilla
     app.state.pipeline = pipeline
     app.state.orchestrator = orchestrator
+    from app.audio.dsp_load import DspLoadMonitor
     from app.audio.profile_switch import ProfileSwitcher
 
+    app.state.dsp_load = DspLoadMonitor()
     profile_switcher = ProfileSwitcher(app.state)
     app.state.profile_switcher = profile_switcher
     orchestrator.profile_hook = profile_switcher.on_input
@@ -485,6 +488,21 @@ async def lifespan(app: FastAPI):
                 cur_cfg = config_store.get()
                 health = await get_audio_health(app.state, cur_cfg)
                 app.state.last_audio_health = health
+                try:
+                    _thr = health.get("throttled") or {}
+                    app.state.dsp_load.tick(
+                        health.get("camilladsp") or {},
+                        int((health.get("xruns") or {}).get("total", 0)),
+                        lambda rate, _c=cur_cfg: dsp_context_label(_c, rate),
+                        temp=get_cpu_temperature_c(),
+                        throttled=[
+                            n.replace("_now", "").replace("_", " ")
+                            for n in ("undervoltage_now", "freq_capped_now", "throttled_now", "soft_temp_limit_now")
+                            if _thr.get(n)
+                        ],
+                    )
+                except Exception as exc:  # logging aid only: never disturb the health loop
+                    logger.debug("DSP load monitor tick failed: %s", exc)
                 context = {
                     "stream": asdict(orchestrator.stream),
                     "pipeline": {

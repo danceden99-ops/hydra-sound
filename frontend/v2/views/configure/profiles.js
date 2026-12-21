@@ -23,6 +23,19 @@ function selectEl(options, current, onChange, attrs = {}) {
   return sel;
 }
 
+// "DSP load: avg 12% max 18%, Pi CPU max 21%, underruns 0" for the stream now playing (or the last one).
+function loadLine(load) {
+  const st = load && (load.current || load.last);
+  if (!st) return h("p", { class: "muted small", id: "prof-load" }, "DSP load: shown here while audio plays.");
+  const bits = [
+    `CamillaDSP load avg ${st.load_avg}% max ${st.load_max}%`,
+    st.cpu_max != null ? `Pi CPU max ${st.cpu_max}%` : null,
+    `underruns ${st.xruns}`,
+  ].filter(Boolean);
+  return h("p", { class: `small ${load.assessment || st.xruns ? "note warn" : "muted"}`, id: "prof-load" },
+    `${load.current ? "DSP load now" : "DSP load, last stream"} (${st.context}): ${bits.join(", ")}.${load.assessment ? " " + load.assessment + "." : ""}`);
+}
+
 export function mountProfiles(host) {
   let data = null; // {settings, status, inputs, summary, last_reason}
   let draft = null;
@@ -174,6 +187,7 @@ export function mountProfiles(host) {
                 h("p", { class: "muted small" },
                   "For video, use Low or Lowest latency and an IIR Room EQ preset (no FIR): a FIR's own delay is half its length. Then set the AVR's distances / lip-sync so its speakers line up with these. IR remote: the profile key (FLIRC F9) cycles profiles."),
                 data.last_reason ? h("p", { class: "muted small" }, `Last switch: ${data.last_reason}.`) : null,
+                loadLine(data.load),
               ]
             : null,
           h("div", { class: "field" },
