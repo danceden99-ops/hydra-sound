@@ -103,6 +103,37 @@ def build_log_header(
             f"alsa_cards=[{_alsa_cards()}]"
         ),
     ]
+    try:
+        from app.audio.alsa import list_audio_devices, list_capture_devices
+
+        pb_devs = list_audio_devices()
+        cap_devs = list_capture_devices()
+        lines.append("# audio_devices:")
+        for d in pb_devs:
+            if d.device_type == "usb":
+                lines.append(
+                    f"#   playback: {d.id} | {d.name} | type={d.device_type} | mixers={d.mixers}"
+                )
+        for c in cap_devs:
+            lines.append(
+                f"#   capture: {c.get('alsa_device')} | {c.get('model_name') or c.get('name')} | "
+                f"kind={c.get('input_kind')} | rates={c.get('sample_rates')} | formats={c.get('formats')}"
+            )
+    except Exception:
+        pass
+    try:
+        from app.audio.focusrite import detect_focusrite_devices
+
+        for fd in detect_focusrite_devices():
+            lines.append(
+                f"# focusrite: {fd.get('model')} ({fd.get('generation')}) | "
+                f"dev={fd.get('alsa_device')} | vid:pid={fd.get('usb_vid')}:{fd.get('usb_pid')} | "
+                f"clock={fd.get('clock_source') or '-'} ({fd.get('sync_status') or '-'}) | "
+                f"msd={fd.get('msd_mode')} | needs_fcp={fd.get('needs_fcp')} | "
+                f"scarlett2_cli={fd.get('scarlett2_cli_installed')} | fcp={fd.get('fcp_installed')}"
+            )
+    except Exception:
+        pass
     lines.append("# modules:")
     for name, ver in module_versions.items():
         lines.append(f"#   {name}: {ver}")

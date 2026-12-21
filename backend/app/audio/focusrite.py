@@ -199,6 +199,54 @@ def get_fcp_version() -> str | None:
         return "installed"
 
 
+def build_device_profile(model: str, generation: str) -> dict[str, Any]:
+    """Return model-specific capability hints for Solo 3rd Gen, 6i6 2nd Gen, and 16i16 4th Gen."""
+    low = (model or "").lower()
+    if "16i16" in low:
+        return {
+            "profile_id": "16i16-4g",
+            "display_name": "Scarlett 16i16 (4th Gen)",
+            "has_routing": True,
+            "has_mixer": True,
+            "has_direct_monitor_switch": False,
+            "has_monitor_groups": True,
+            "input_features": ["48V", "Air", "Safe", "Autogain", "Pad", "Line/Inst"],
+            "notes": "Uses fcp-server + ALSA controls for full 16i16 routing, mixer matrix, and Main/Alt monitor groups.",
+        }
+    if "6i6" in low:
+        return {
+            "profile_id": "6i6-2g",
+            "display_name": "Scarlett 6i6 (2nd Gen)",
+            "has_routing": True,
+            "has_mixer": True,
+            "has_direct_monitor_switch": False,
+            "has_monitor_groups": False,
+            "input_features": ["48V", "Pad", "Line/Inst"],
+            "notes": "Uses stock ALSA scarlett2 driver for full Analogue/S/PDIF routing and Mix A-F matrix.",
+        }
+    if "solo" in low and ("3rd" in (generation or "").lower() or "3rd" in low or "gen 3" in low):
+        return {
+            "profile_id": "solo-3g",
+            "display_name": "Scarlett Solo (3rd Gen)",
+            "has_routing": False,
+            "has_mixer": False,
+            "has_direct_monitor_switch": True,
+            "has_monitor_groups": False,
+            "input_features": ["48V", "Air", "Line/Inst"],
+            "notes": "Compact fixed-routing interface: use I/O Strips for 48V, Air, Line/Inst, and Direct Monitor.",
+        }
+    return {
+        "profile_id": "generic",
+        "display_name": model or "Focusrite Scarlett",
+        "has_routing": True,
+        "has_mixer": True,
+        "has_direct_monitor_switch": False,
+        "has_monitor_groups": is_fcp_model(model, generation),
+        "input_features": ["48V", "Air", "Pad", "Line/Inst"],
+        "notes": "",
+    }
+
+
 def detect_focusrite_devices() -> list[dict[str, Any]]:
     """Detect attached Focusrite Scarlett interfaces and inspect ALSA controls."""
     found: list[dict[str, Any]] = []
@@ -243,6 +291,7 @@ def detect_focusrite_devices() -> list[dict[str, Any]]:
                 "alsa_device": f"hw:{card},0",
                 "model": model,
                 "generation": gen,
+                "profile": build_device_profile(model, gen),
                 "usb_vid": vid,
                 "usb_pid": pid,
                 "needs_fcp": needs_fcp,
@@ -282,7 +331,9 @@ def set_focusrite_control(card: int, control_name: str, value: str) -> dict[str,
             )
         if res.returncode != 0:
             err = (res.stderr or res.stdout).strip()
+            logger.warning("[focusrite] control set failed: card=%s '%s'=%s error=%s", card, name, val, err)
             return {"ok": False, "error": err or "amixer failed"}
+        logger.info("[focusrite] control set: card=%s '%s'=%s", card, name, val)
         return {"ok": True, "card": int(card), "control": name, "value": val}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -344,6 +395,12 @@ def apply_transparent_passthrough(card: int) -> dict[str, Any]:
             else:
                 errors.append(f"{name}: {out['error']}")
 
+    logger.info(
+        "[focusrite] transparent passthrough applied on card %d (applied=%d, errors=%d)",
+        card,
+        len(applied),
+        len(errors),
+    )
     return {
         "ok": len(errors) == 0 or len(applied) > 0,
         "card": int(card),
@@ -515,4 +572,583 @@ def delete_focusrite_snapshot(name: str, snapshots_dir: Path) -> dict[str, Any]:
     target.unlink()
     logger.info("[focusrite] Deleted hardware snapshot '%s'", safe)
     return {"ok": True, "name": safe}
+
+
+def _sink_group_and_label(control_name: str) -> tuple[str, str] | None:
+    """Classify a Focusrite ALSA routing enum control into (sink_group, short_label)."""
+    m_pcm = re.match(r"^PCM\s+0*(\d+)\s+Capture\s+Enum$", control_name)
+    if m_pcm:
+        return "pcm_in", f"PCM {int(m_pcm.group(1))}"
+    m_hw = re.match(r"^(Analogue|Line|S/PDIF|SPDIF|ADAT|Headphone)\s+Output\s+0*(\d+)\s+Playback\s+Enum$", control_name)
+    if m_hw:
+        kind = m_hw.group(1)
+        if kind == "SPDIF":
+            kind = "S/PDIF"
+        return "hw_out", f"{kind} {int(m_hw.group(2))}"
+    m_mix = re.match(r"^(?:Mixer|Matrix)\s+Input\s+0*(\d+)\s+(?:Capture\s+)?Enum$", control_name)
+    if m_mix:
+        return "mix_in", f"Mix In {int(m_mix.group(1))}"
+    return None
+
+
+def _source_group_and_label(src_val: str) -> tuple[str, str]:
+    low = (src_val or "").strip().lower()
+    if low.startswith("pcm"):
+        return "pcm_out", src_val.strip()
+    if low.startswith("mix"):
+        return "mix_out", src_val.strip()
+    return "hw_in", src_val.strip()
+
+
+def parse_routing_graph(text: str) -> dict[str, Any]:
+    """Parse Focusrite `amixer -c <card> contents` into a live source->sink routing graph."""
+    connections: list[dict[str, Any]] = []
+    sources_seen: dict[str, str] = {}  # label -> group
+    sinks_seen: dict[str, str] = {}  # label -> group
+
+    cur_name = ""
+    cur_type = ""
+    cur_items: list[str] = []
+    cur_val = ""
+
+    def _flush() -> None:
+        if not cur_name or cur_type != "ENUMERATED":
+            return
+        classified = _sink_group_and_label(cur_name)
+        if classified is None:
+            return
+        sink_group, sink_label = classified
+        sinks_seen[sink_label] = sink_group
+        src = (cur_val or "").strip()
+        if src and src.lower() not in ("off", "none", "mute", "disabled"):
+            src_group, src_label = _source_group_and_label(src)
+            sources_seen[src_label] = src_group
+            connections.append(
+                {
+                    "from": src_label,
+                    "from_group": src_group,
+                    "to": sink_label,
+                    "to_group": sink_group,
+                    "control": cur_name,
+                    "choices": list(cur_items),
+                }
+            )
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("numid="):
+            _flush()
+            m_name = re.search(r"name='([^']+)'", line)
+            cur_name = m_name.group(1) if m_name else ""
+            cur_type = ""
+            cur_items = []
+            cur_val = ""
+        elif line.startswith("; type="):
+            m_type = re.search(r"type=([A-Z]+)", line)
+            cur_type = m_type.group(1) if m_type else ""
+        elif line.startswith("; Item #"):
+            m_item = re.search(r"Item #\d+\s+'([^']+)'", line)
+            if m_item:
+                cur_items.append(m_item.group(1))
+        elif line.startswith(": values="):
+            raw_val = line.split("=", 1)[1].strip()
+            if cur_type == "ENUMERATED" and raw_val.isdigit():
+                idx = int(raw_val)
+                cur_val = cur_items[idx] if 0 <= idx < len(cur_items) else raw_val
+            else:
+                cur_val = raw_val
+    _flush()
+
+    def _sort_key(lbl: str) -> tuple[str, int]:
+        m = re.search(r"(\d+)$", lbl)
+        prefix = re.sub(r"\s*\d+$", "", lbl)
+        return (prefix, int(m.group(1)) if m else 0)
+
+    def _group(d: dict[str, str], gname: str) -> list[str]:
+        return sorted((k for k, g in d.items() if g == gname), key=_sort_key)
+
+    return {
+        "sources": {
+            "hw_in": _group(sources_seen, "hw_in"),
+            "pcm_out": _group(sources_seen, "pcm_out"),
+            "mix_out": _group(sources_seen, "mix_out"),
+        },
+        "sinks": {
+            "pcm_in": _group(sinks_seen, "pcm_in"),
+            "hw_out": _group(sinks_seen, "hw_out"),
+            "mix_in": _group(sinks_seen, "mix_in"),
+        },
+        "connections": connections,
+    }
+
+
+def get_focusrite_routing(card: int) -> dict[str, Any]:
+    """Read live routing matrix graph for a Focusrite Scarlett ALSA card."""
+    try:
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    graph = parse_routing_graph(res.stdout or "")
+    return {"ok": True, "card": int(card), **graph}
+
+
+def _parse_int_range_from_type(line: str) -> tuple[int, int, int]:
+    """Extract (min, max, step) from amixer `; values=min=0,max=160,step=1` or `; type=...`."""
+    m_min = re.search(r"min=(-?\d+)", line)
+    m_max = re.search(r"max=(-?\d+)", line)
+    m_step = re.search(r"step=(\d+)", line)
+    lo = int(m_min.group(1)) if m_min else 0
+    hi = int(m_max.group(1)) if m_max else 100
+    step = int(m_step.group(1)) if m_step else 1
+    return lo, hi, max(1, step)
+
+
+def parse_full_mixer_state(text: str) -> dict[str, Any]:
+    """Parse `amixer -c <card> contents` into rich GUI state for Focusrite tabs.
+
+    Returns routing (with all sink choices for interactive editing), mixer matrix
+    crosspoints, grouped input/output channel strips, clock/sync metadata, and
+    supported one-click hardware presets.
+    """
+    clock_source = ""
+    clock_choices: list[str] = []
+    sync_status = ""
+    sample_rate = ""
+    msd_mode = False
+
+    # Routing: preserve every sink even when routed to Off/None
+    all_sinks: list[dict[str, Any]] = []
+    sources_seen: dict[str, str] = {}
+    sinks_seen: dict[str, str] = {}
+    connections: list[dict[str, Any]] = []
+
+    # Mixer matrix crosspoints: Mix A Input 01 Playback Volume (or Matrix 01 Mix A)
+    mix_cells: dict[str, dict[str, Any]] = {}
+    mixes_set: set[str] = set()
+    mix_inputs_set: set[str] = set()
+
+    # Channel strips
+    input_strips: dict[str, dict[str, Any]] = {}
+    output_strips: dict[str, dict[str, Any]] = {}
+    monitor_controls: list[dict[str, Any]] = []
+
+    cur_name = ""
+    cur_type = ""
+    cur_writable = False
+    cur_min, cur_max, cur_step = 0, 100, 1
+    cur_items: list[str] = []
+    cur_val = ""
+    cur_db = ""
+
+    def _add_strip_ctrl(
+        buckets: dict[str, dict[str, Any]],
+        strip_key: str,
+        label: str,
+        ctrl_dict: dict[str, Any],
+    ) -> None:
+        bucket = buckets.setdefault(strip_key, {"id": strip_key, "label": label, "controls": []})
+        bucket["controls"].append(ctrl_dict)
+
+    def _flush() -> None:
+        nonlocal clock_source, clock_choices, sync_status, sample_rate, msd_mode
+        if not cur_name:
+            return
+        low = cur_name.lower()
+        ctrl_obj = {
+            "name": cur_name,
+            "type": cur_type,
+            "writable": cur_writable,
+            "value": cur_val,
+            "choices": list(cur_items),
+            "min": cur_min,
+            "max": cur_max,
+            "step": cur_step,
+            "db": cur_db,
+        }
+
+        if "clock source" in low or "sync source" in low:
+            if cur_items:
+                clock_choices = list(cur_items)
+            if cur_val:
+                clock_source = cur_val
+            return
+        if "sync status" in low:
+            sync_status = cur_val
+            return
+        if "sample rate" in low:
+            sample_rate = cur_val
+            return
+        if "msd mode" in low:
+            msd_mode = cur_val.lower() in ("on", "true", "1")
+            return
+
+        # Routing enums
+        if cur_type == "ENUMERATED":
+            classified = _sink_group_and_label(cur_name)
+            if classified is not None:
+                sink_group, sink_label = classified
+                sinks_seen[sink_label] = sink_group
+                all_sinks.append(
+                    {
+                        "label": sink_label,
+                        "group": sink_group,
+                        "control": cur_name,
+                        "value": cur_val,
+                        "choices": list(cur_items),
+                        "writable": cur_writable,
+                    }
+                )
+                src = (cur_val or "").strip()
+                if src and src.lower() not in ("off", "none", "mute", "disabled"):
+                    src_group, src_label = _source_group_and_label(src)
+                    sources_seen[src_label] = src_group
+                    connections.append(
+                        {
+                            "from": src_label,
+                            "from_group": src_group,
+                            "to": sink_label,
+                            "to_group": sink_group,
+                            "control": cur_name,
+                            "choices": list(cur_items),
+                        }
+                    )
+                else:
+                    # Still make non-off choices discoverable for interactive routing
+                    for ch in cur_items:
+                        ch_s = ch.strip()
+                        if ch_s and ch_s.lower() not in ("off", "none", "mute", "disabled"):
+                            sg, sl = _source_group_and_label(ch_s)
+                            sources_seen.setdefault(sl, sg)
+                return
+
+        # Mixer matrix crosspoints
+        m_mix = re.match(r"^Mix\s+([A-Z])\s+Input\s+0*(\d+)\s+Playback\s+(Volume|Switch)$", cur_name)
+        m_mat = re.match(r"^Matrix\s+0*(\d+)\s+Mix\s+([A-Z])\s+Playback\s+(Volume|Switch)$", cur_name)
+        if m_mix or m_mat:
+            if m_mix:
+                mix_id, in_num, kind = m_mix.group(1), int(m_mix.group(2)), m_mix.group(3)
+            else:
+                in_num, mix_id, kind = int(m_mat.group(1)), m_mat.group(2), m_mat.group(3)
+            in_label = f"In {in_num}"
+            mixes_set.add(mix_id)
+            mix_inputs_set.add(in_label)
+            key = f"{mix_id}:{in_label}"
+            cell = mix_cells.setdefault(key, {"mix": mix_id, "input": in_label, "volume": None, "switch": None})
+            if kind == "Volume":
+                cell["volume"] = ctrl_obj
+            else:
+                cell["switch"] = ctrl_obj
+            return
+
+        # Input channel strips
+        m_in = re.match(r"^(Line In|Analogue|Mic|Instrument|Input)\s+0*(\d+)\s+(.+)$", cur_name)
+        if m_in and not any(k in low for k in ("output", "playback enum", "level meter")):
+            prefix = "Line In" if m_in.group(1) in ("Line In", "Analogue") else m_in.group(1)
+            ch_num = int(m_in.group(2))
+            short_param = re.sub(r"\s+(Capture|Playback)?\s*(Switch|Enum|Volume)$", "", m_in.group(3)).strip()
+            _add_strip_ctrl(
+                input_strips,
+                f"in-{ch_num}",
+                f"{prefix} {ch_num}",
+                {**ctrl_obj, "short_label": short_param or m_in.group(3)},
+            )
+            return
+
+        # Output / Monitor / Headphone strips
+        m_out = re.match(r"^(Line Out|Analogue Output|Headphone|Monitor|S/PDIF Output|ADAT Output)\s*0*(\d*)\s+(.+)$", cur_name)
+        if m_out and "playback enum" not in low:
+            kind = m_out.group(1).replace("Analogue Output", "Line Out")
+            num = m_out.group(2)
+            strip_label = f"{kind} {int(num)}" if num else kind
+            strip_key = f"out-{strip_label.lower().replace(' ', '-').replace('/', '')}"
+            short_param = re.sub(r"\s+(Playback|Capture)?\s*(Switch|Enum|Volume)$", "", m_out.group(3)).strip()
+            _add_strip_ctrl(
+                output_strips,
+                strip_key,
+                strip_label,
+                {**ctrl_obj, "short_label": short_param or m_out.group(3)},
+            )
+            return
+
+        # Monitor group / global hardware switches (dim, mute, direct monitor, etc.)
+        if any(k in low for k in ("dim", "mute", "monitor", "speaker", "alt ", "phantom", "48v", "air", "pad", "autogain", "safe")):
+            if "level meter" not in low:
+                monitor_controls.append(ctrl_obj)
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("numid="):
+            _flush()
+            m_name = re.search(r"name='([^']+)'", line)
+            cur_name = m_name.group(1) if m_name else ""
+            cur_type = ""
+            cur_writable = False
+            cur_min, cur_max, cur_step = 0, 100, 1
+            cur_items = []
+            cur_val = ""
+            cur_db = ""
+        elif line.startswith("; type="):
+            m_type = re.search(r"type=([A-Z]+)", line)
+            cur_type = m_type.group(1) if m_type else ""
+            m_acc = re.search(r"access=([A-Za-z\-]+)", line)
+            cur_writable = bool(m_acc and "w" in m_acc.group(1).lower())
+            if "min=" in line or "max=" in line:
+                cur_min, cur_max, cur_step = _parse_int_range_from_type(line)
+        elif line.startswith("; values=") or line.startswith("; min="):
+            cur_min, cur_max, cur_step = _parse_int_range_from_type(line)
+        elif line.startswith("; Item #"):
+            m_item = re.search(r"Item #\d+\s+'([^']+)'", line)
+            if m_item:
+                cur_items.append(m_item.group(1))
+        elif line.startswith(": values="):
+            raw_val = line.split("=", 1)[1].strip()
+            if cur_type == "ENUMERATED" and raw_val.isdigit():
+                idx = int(raw_val)
+                cur_val = cur_items[idx] if 0 <= idx < len(cur_items) else raw_val
+            else:
+                cur_val = raw_val.split(",", 1)[0].strip() if "," in raw_val and cur_type == "INTEGER" else raw_val
+        elif line.startswith("| dBscale-"):
+            cur_db = line.lstrip("| ").strip()
+    _flush()
+
+    def _sort_key(lbl: str) -> tuple[str, int]:
+        m = re.search(r"(\d+)$", lbl)
+        prefix = re.sub(r"\s*\d+$", "", lbl)
+        return (prefix, int(m.group(1)) if m else 0)
+
+    def _group(d: dict[str, str], gname: str) -> list[str]:
+        return sorted((k for k, g in d.items() if g == gname), key=_sort_key)
+
+    sorted_mixes = sorted(mixes_set)
+    sorted_mix_inputs = sorted(mix_inputs_set, key=_sort_key)
+
+    presets = [
+        {
+            "id": "transparent",
+            "label": "Transparent Pass-Through",
+            "description": "Maps hardware inputs to USB capture and USB playback to outputs; mutes internal mixer.",
+        },
+        {
+            "id": "direct_monitor",
+            "label": "Direct Monitor",
+            "description": "Routes hardware inputs 1-2 into Mix A/B for zero-latency analog monitoring.",
+        },
+    ]
+    if any("s/pdif" in c.lower() or "spdif" in c.lower() for c in clock_choices):
+        presets.append(
+            {
+                "id": "spdif_clock",
+                "label": "S/PDIF Clocked",
+                "description": "Locks interface sample clock to external S/PDIF input.",
+            }
+        )
+
+    return {
+        "meta": {
+            "clock_source": clock_source,
+            "clock_choices": clock_choices,
+            "sync_status": sync_status,
+            "sample_rate": sample_rate,
+            "msd_mode": msd_mode,
+        },
+        "routing": {
+            "sources": {
+                "hw_in": _group(sources_seen, "hw_in"),
+                "pcm_out": _group(sources_seen, "pcm_out"),
+                "mix_out": _group(sources_seen, "mix_out"),
+            },
+            "sinks": {
+                "pcm_in": _group(sinks_seen, "pcm_in"),
+                "hw_out": _group(sinks_seen, "hw_out"),
+                "mix_in": _group(sinks_seen, "mix_in"),
+            },
+            "connections": connections,
+            "all_sinks": sorted(all_sinks, key=lambda s: _sort_key(s["label"])),
+        },
+        "mixer": {
+            "mixes": sorted_mixes,
+            "inputs": sorted_mix_inputs,
+            "cells": list(mix_cells.values()),
+        },
+        "input_strips": sorted(input_strips.values(), key=lambda s: _sort_key(s["label"])),
+        "output_strips": sorted(output_strips.values(), key=lambda s: _sort_key(s["label"])),
+        "monitor_controls": monitor_controls,
+        "presets": presets,
+    }
+
+
+def parse_level_meters(text: str) -> dict[str, Any]:
+    """Parse Focusrite `Level Meter` controls from `amixer contents` or `cget`."""
+    import math
+
+    meters: list[dict[str, Any]] = []
+    cur_name = ""
+    cur_max = 4095
+
+    def _push_values(name: str, raw_vals: str, hi: int) -> None:
+        if "meter" not in name.lower():
+            return
+        vals = [v.strip() for v in raw_vals.split(",") if v.strip().lstrip("-").isdigit()]
+        max_v = max(1, hi)
+        for idx, vs in enumerate(vals, start=1):
+            raw = max(0, int(vs))
+            ratio = min(1.0, raw / max_v)
+            db = -96.0 if raw <= 0 else max(-96.0, round(20.0 * math.log10(ratio), 1))
+            label = f"Ch {idx}" if len(vals) > 1 else name
+            meters.append(
+                {
+                    "name": name,
+                    "channel": idx,
+                    "label": label,
+                    "raw": raw,
+                    "max": max_v,
+                    "pct": round(ratio * 100.0, 1),
+                    "db": db,
+                    "clip": ratio >= 0.98,
+                }
+            )
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("numid="):
+            m_name = re.search(r"name='([^']+)'", line)
+            cur_name = m_name.group(1) if m_name else ""
+            cur_max = 4095
+        elif line.startswith("; type=") or line.startswith("; values=") or line.startswith("; min="):
+            m_max = re.search(r"max=(\d+)", line)
+            if m_max:
+                cur_max = int(m_max.group(1))
+        elif line.startswith(": values="):
+            raw_val = line.split("=", 1)[1].strip()
+            _push_values(cur_name, raw_val, cur_max)
+
+    return {"meters": meters, "count": len(meters)}
+
+
+def get_focusrite_mixer(card: int) -> dict[str, Any]:
+    """Read full mixer, routing, strip, and preset state for a Focusrite card."""
+    try:
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    state = parse_full_mixer_state(res.stdout or "")
+    return {"ok": True, "card": int(card), **state}
+
+
+def get_focusrite_levels(card: int) -> dict[str, Any]:
+    """Poll real-time Focusrite ALSA level meters when exposed by `scarlett2`."""
+    try:
+        # Try targeted cget on 'Level Meter' first for low overhead
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "cget", "name='Level Meter'"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            parsed = parse_level_meters(res.stdout)
+            if parsed["count"] > 0:
+                return {"ok": True, "card": int(card), **parsed}
+        # Fallback to scanning all contents for any *Meter* control
+        res2 = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if res2.returncode != 0:
+            return {"ok": False, "error": (res2.stderr or res2.stdout).strip() or "amixer failed"}
+        parsed2 = parse_level_meters(res2.stdout or "")
+        return {"ok": True, "card": int(card), **parsed2}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
+    """Apply a named one-click hardware preset on a Focusrite Scarlett card."""
+    pid = (preset_id or "").strip().lower()
+    if pid == "transparent":
+        return apply_transparent_passthrough(card)
+
+    try:
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    state = parse_full_mixer_state(res.stdout or "")
+    applied: list[str] = []
+    errors: list[str] = []
+
+    if pid == "spdif_clock":
+        target = next((c for c in state["meta"]["clock_choices"] if "spdif" in c.lower() or "s/pdif" in c.lower()), "")
+        if not target:
+            return {"ok": False, "error": "This device does not advertise an S/PDIF clock source."}
+        out = set_focusrite_control(card, "Clock Source", target)
+        if out["ok"]:
+            applied.append(f"Clock Source={target}")
+        else:
+            errors.append(str(out.get("error")))
+        return {"ok": bool(applied), "card": int(card), "preset": pid, "applied_count": len(applied), "applied": applied, "errors": errors}
+
+    if pid == "direct_monitor":
+        # Route Analogue 1/2 -> PCM 1/2, route Mix A/B -> Output 1/2, bring Mix A In 1 & Mix B In 2 to safe ~75% level
+        for sink in state["routing"]["all_sinks"]:
+            cname = sink["control"]
+            choices = sink.get("choices") or []
+            if re.match(r"^PCM\s+0*1\s+Capture\s+Enum$", cname) and "Analogue 1" in choices:
+                if set_focusrite_control(card, cname, "Analogue 1")["ok"]:
+                    applied.append(f"{cname}=Analogue 1")
+            elif re.match(r"^PCM\s+0*2\s+Capture\s+Enum$", cname) and "Analogue 2" in choices:
+                if set_focusrite_control(card, cname, "Analogue 2")["ok"]:
+                    applied.append(f"{cname}=Analogue 2")
+            elif re.match(r"^(?:Analogue|Line)\s+Output\s+0*1\s+Playback\s+Enum$", cname) and "Mix A" in choices:
+                if set_focusrite_control(card, cname, "Mix A")["ok"]:
+                    applied.append(f"{cname}=Mix A")
+            elif re.match(r"^(?:Analogue|Line)\s+Output\s+0*2\s+Playback\s+Enum$", cname) and "Mix B" in choices:
+                if set_focusrite_control(card, cname, "Mix B")["ok"]:
+                    applied.append(f"{cname}=Mix B")
+        for cell in state["mixer"]["cells"]:
+            vol = cell.get("volume")
+            if not vol:
+                continue
+            target_pct = 0.0
+            if cell["mix"] == "A" and cell["input"] == "In 1":
+                target_pct = 0.75
+            elif cell["mix"] == "B" and cell["input"] == "In 2":
+                target_pct = 0.75
+            raw = int(round(vol["min"] + (vol["max"] - vol["min"]) * target_pct))
+            if set_focusrite_control(card, vol["name"], str(raw))["ok"]:
+                applied.append(f"{vol['name']}={raw}")
+        logger.info("[focusrite] preset '%s' applied on card %d (applied=%d)", pid, card, len(applied))
+        return {"ok": len(applied) > 0, "card": int(card), "preset": pid, "applied_count": len(applied), "applied": applied[:40], "errors": errors[:10]}
+
+    return {"ok": False, "error": f"Unknown preset: {preset_id!r}"}
+
+
 

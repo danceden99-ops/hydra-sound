@@ -191,6 +191,50 @@ async def delete_focusrite_snapshot_endpoint(name: str, request: Request) -> dic
     return res
 
 
+@router.get("/focusrite/snapshots/{name}/download")
+async def download_focusrite_snapshot_endpoint(name: str, request: Request):
+    from fastapi.responses import FileResponse
+
+    from app.audio.focusrite import _safe_snapshot_name
+
+    safe = _safe_snapshot_name(name)
+    target = _focusrite_snapshots_dir(request) / f"{safe}.json"
+    if not safe or not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Snapshot '{name}' not found.")
+    return FileResponse(
+        path=str(target),
+        media_type="application/json",
+        filename=f"{safe}.json",
+    )
+
+
+@router.post("/focusrite/snapshots/upload")
+async def upload_focusrite_snapshot_endpoint(payload: dict, request: Request) -> dict:
+    import json
+    from datetime import datetime, timezone
+
+    from app.audio.focusrite import _safe_snapshot_name
+
+    controls = payload.get("controls")
+    if not isinstance(controls, list) or not controls:
+        raise HTTPException(status_code=400, detail="Snapshot JSON must include a non-empty 'controls' list.")
+    safe = _safe_snapshot_name(str(payload.get("name") or "imported"))
+    if not safe:
+        raise HTTPException(status_code=400, detail="Invalid snapshot name.")
+    snaps_dir = _focusrite_snapshots_dir(request)
+    snaps_dir.mkdir(parents=True, exist_ok=True)
+    snap = {
+        "name": safe,
+        "model": str(payload.get("model") or ""),
+        "generation": str(payload.get("generation") or ""),
+        "saved_at": str(payload.get("saved_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        "controls": controls,
+    }
+    (snaps_dir / f"{safe}.json").write_text(json.dumps(snap, indent=2), encoding="utf-8")
+    logger.info("[focusrite] Uploaded hardware snapshot '%s' (%d controls)", safe, len(controls))
+    return {"ok": True, "name": safe, "control_count": len(controls)}
+
+
 @router.get("/focusrite/status")
 async def get_focusrite_status() -> dict:
     """Detect attached Focusrite Scarlett interfaces and expose clock/routing/input controls."""
@@ -231,6 +275,63 @@ async def apply_focusrite_passthrough(payload: FocusritePassthroughRequest) -> d
     res = await asyncio.to_thread(apply_transparent_passthrough, payload.card)
     if not res.get("ok"):
         raise HTTPException(status_code=500, detail=str(res.get("error") or "Passthrough failed"))
+    return res
+
+
+@router.get("/focusrite/routing")
+async def get_focusrite_routing_endpoint(card: int = Query(..., ge=0)) -> dict:
+    """Return live source->sink routing graph for a Focusrite Scarlett interface."""
+    import asyncio
+
+    from app.audio.focusrite import get_focusrite_routing
+
+    res = await asyncio.to_thread(get_focusrite_routing, card)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not read routing"))
+    return res
+
+
+class FocusritePresetRequest(BaseModel):
+    card: int
+    preset: str
+
+
+@router.get("/focusrite/mixer")
+async def get_focusrite_mixer_endpoint(card: int = Query(..., ge=0)) -> dict:
+    """Return full Focusrite Scarlett mixer, routing, I/O strips, and preset state."""
+    import asyncio
+
+    from app.audio.focusrite import get_focusrite_mixer
+
+    res = await asyncio.to_thread(get_focusrite_mixer, card)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not read mixer state"))
+    return res
+
+
+@router.get("/focusrite/levels")
+async def get_focusrite_levels_endpoint(card: int = Query(..., ge=0)) -> dict:
+    """Return live Focusrite Scarlett ALSA peak level meters when supported."""
+    import asyncio
+
+    from app.audio.focusrite import get_focusrite_levels
+
+    res = await asyncio.to_thread(get_focusrite_levels, card)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Could not read level meters"))
+    return res
+
+
+@router.post("/focusrite/preset")
+async def apply_focusrite_preset_endpoint(payload: FocusritePresetRequest) -> dict:
+    """Apply a named one-click hardware preset on a Focusrite Scarlett interface."""
+    import asyncio
+
+    from app.audio.focusrite import apply_focusrite_preset
+
+    res = await asyncio.to_thread(apply_focusrite_preset, payload.card, payload.preset)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Preset failed"))
     return res
 
 

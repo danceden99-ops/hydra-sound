@@ -1,8 +1,8 @@
 // Configure -> Output & DSP, and the block builders the signal-flow side panel reuses.
 
 import { get } from "../../core/api.js";
-import { cachedDevices, loadCaps, loadDevices } from "../../core/audio-info.js";
-import { clear, h } from "../../core/dom.js";
+import { cachedDevices, loadCaps, loadDevices, resetAudioInfo } from "../../core/audio-info.js";
+import { clear, h, toast } from "../../core/dom.js";
 import { block, number, P, select, text, toggle } from "../../core/forms.js";
 import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
@@ -53,6 +53,42 @@ export const BLOCKS = {
         label: `${d.name || d.id}${d.description && d.description !== d.name ? ` \u2014 ${d.description}` : ""}`,
       }));
       const changed = value(P("device.device_id")) !== bus().device.device_id;
+      const curId = value(P("device.device_id"));
+      const curCaps = capsByDevice.get(curId) || null;
+      const curDev = deviceOptions().find((d) => d.id === curId);
+      const scanBtn = h(
+        "button",
+        {
+          class: "btn btn-sm",
+          type: "button",
+          id: "btn-scan-audio-devices",
+          onclick: async () => {
+            scanBtn.disabled = true;
+            scanBtn.textContent = "Scanning\u2026";
+            try {
+              resetAudioInfo();
+              capsByDevice.clear();
+              const devs = await loadDevices();
+              const id = value(P("device.device_id"));
+              if (id) {
+                const c = await loadCaps(id);
+                capsByDevice.set(id, c || {});
+              }
+              toast(`Found ${devs.length} playback device(s)`);
+              window.dispatchEvent(new CustomEvent("hydra:audio-rescanned"));
+            } catch (err) {
+              toast(`Scan failed: ${err.message}`, "error");
+            } finally {
+              scanBtn.disabled = false;
+              scanBtn.textContent = "Scan devices & capabilities";
+            }
+          },
+        },
+        "Scan devices & capabilities"
+      );
+      const capsLine = curCaps && (curCaps.supported_rates?.length || curCaps.supported_bit_depths?.length)
+        ? `Rates: ${(curCaps.supported_rates || []).map((r) => `${r / 1000} kHz`).join(", ") || "unknown"} \u00b7 Bits: ${(curCaps.supported_bit_depths || []).map((b) => `${b}-bit`).join(", ") || "unknown"}${curDev?.mixers?.length ? ` \u00b7 Mixers: ${curDev.mixers.join(", ")}` : ""}`
+        : "";
       return block({
         id: "device",
         title: "Output device",
@@ -64,6 +100,12 @@ export const BLOCKS = {
               setValue(P("device.device_name"), dev?.name || id);
             },
           }),
+          h(
+            "div",
+            { class: "field" },
+            h("div", { class: "buttons" }, scanBtn),
+            capsLine ? h("p", { class: "muted small", id: "audio-caps-summary" }, capsLine) : null
+          ),
         ],
         notes: changed ? [h("p", { class: "note warn" }, "Changing the device resets the volume to the power-on level.")] : [],
       });
@@ -212,7 +254,7 @@ export function mount(el) {
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
   const profHost = h("div", { class: "blocks", id: "profiles-host" });
   clear(el, h("h2", {}, "Output & DSP"), summary, body, frHost, profHost, mcHost, yamlBox);
-  mountFocusrite(frHost);
+  const renderFocusrite = mountFocusrite(frHost);
   // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
   const renderProfiles =
     featureAvailable("output_dsp") && state.config?.system?.node_role !== "slave_dba" ? mountProfiles(profHost) : () => {};
@@ -263,6 +305,11 @@ export function mount(el) {
   renderBlocks();
   renderSummary();
   renderYaml();
+  const onRescan = () => {
+    renderBlocks();
+    renderFocusrite();
+  };
+  window.addEventListener("hydra:audio-rescanned", onRescan);
   const off = subscribe((kind) => {
     if (kind === "config" || kind === "pending") {
       renderBlocks();
@@ -279,5 +326,8 @@ export function mount(el) {
       }
     }
   });
-  return off;
+  return () => {
+    window.removeEventListener("hydra:audio-rescanned", onRescan);
+    off();
+  };
 }

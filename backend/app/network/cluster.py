@@ -379,7 +379,7 @@ class ClusterManager:
         if follower is None:
             return {"ok": False, "error": "Follower not found."}
         target_tag = (tag or "").strip()
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             if not target_tag:
                 try:
                     rel = await client.get(f"http://{follower.ip}:{follower.port}/api/system/releases")
