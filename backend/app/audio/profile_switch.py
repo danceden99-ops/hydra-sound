@@ -38,6 +38,9 @@ class ProfileSwitcher:
         if not cur.profiles.enabled or cur.profiles.active_id == target_id:
             return None
         old_id = cur.profiles.active_id
+        mon = getattr(self.state, "dsp_load", None)
+        if mon is not None:
+            mon.flush("profile switch")  # close the old profile's load record before the restart
         new, changes = prof.switch(cur, target_id)
         store.save(new)
         self.last_reason = reason

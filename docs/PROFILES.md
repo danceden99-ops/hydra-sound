@@ -50,6 +50,15 @@ The line input now also feeds the rear sub, through the same DAC + AES67 tee as 
 - `DSP profile: rear sub settings pushed to Slave ...`, plus a warning for a FIR with short blocks.
 - `/api/status` and `/ws/status` carry `dsp_profile` (active profile, latency, warnings).
 
+### DSP load and underruns (v6.6.1)
+While audio plays, Hydra records how close the Pi is to its limit for the active profile and block size:
+- `DSP load [Home Theater, low, 512-frame blocks = 10.7 ms at 48000 Hz] running, 60s: CamillaDSP load avg 12.3% max 18.0%; queue min 410 avg 520 frames; Pi CPU avg 9.1% max 21.4% (busiest core max 38.0%); underruns +0; clipped +0; temp max 55.1 C`
+  - first line about 15 s after audio starts, then every 60 s; a final `ended (...)` line when audio stops or the profile, latency or sample rate changes.
+  - Becomes a WARNING with a hint when load max reaches 60% (thin) or 80% (close to the limit), a core reaches 90%, or an underrun happened.
+- `DSP underrun +1 (total 4) [profile ...] after 95s of audio: CamillaDSP load 71.5%, queue 120 frames, Pi CPU ..., temp ...`: one WARNING per new underrun, with the state at that moment.
+- `GET /api/v2/profiles` carries `load` (current window, last finished window, assessment); the profiles page shows it as one line.
+- Only counters and percentages are logged.
+
 ## API
 - `GET /api/v2/profiles`: settings, status, summary.
 - `PUT /api/v2/profiles`: on/off, default profile, input map, names, and each profile's latency / resampling / rear sub on-off. Changes to the active profile apply at once.

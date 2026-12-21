@@ -399,6 +399,7 @@ async def get_profiles(request: Request) -> dict:
         "summary": prof.summary(cfg),
         "inputs": {"analog": "Analog line in", "spdif": "S/PDIF in"},
         "last_reason": sw.last_reason if sw else "",
+        "load": request.app.state.dsp_load.snapshot() if hasattr(request.app.state, "dsp_load") else None,
     }
 
 
