@@ -89,3 +89,39 @@ def test_loopback_clock_follows_the_dac_on_a_dba_master(monkeypatch, tmp_path) -
     out = ensure_loopback_clock(cfg, conf_path=conf, param_path=param)
     assert out["needed"] and out["reboot_needed"]
     assert "timer_source=AUDIO" in conf.read_text()
+
+
+def test_delay_summary_splits_alignment_and_front_fir() -> None:
+    from app.system.dba_diag import delay_summary
+
+    cfg = _cfg("master")
+    cfg.dba.rear_delay_ms = 105.45
+    cfg.dba.front_extra_latency_ms = 85.0
+    text = delay_summary(cfg.dba)
+    assert "rear_delay=105.45ms (alignment 20.45 + front_fir 85.00)" in text
+
+
+def test_profile_push_logs_before_and_after_delay(monkeypatch, tmp_path, caplog) -> None:
+    import logging
+
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    with TestClient(app, follow_redirects=False) as c:
+        dba = c.get("/api/dba/config").json().get("dba") or {}
+        dba = {**dba, "rear_delay_ms": 20.88, "front_extra_latency_ms": 0.0}
+        with caplog.at_level(logging.INFO):
+            assert c.put("/api/dba/profile", json=dba).status_code == 200
+    assert any("DBA delay [profile received" in r.message and "-> 20.88ms" in r.message for r in caplog.records)
+
+
+def test_camilla_diag_lists_active_dba_filters(tmp_path, monkeypatch) -> None:
+    from app.system import dba_diag
+
+    (tmp_path / "camilladsp.yml").write_text(
+        "devices: {samplerate: 96000}\nfilters:\n  dba_delay:\n    type: Delay\n    parameters: {delay: 20.88, unit: ms}\npipeline: []\n"
+    )
+    monkeypatch.setattr("app.audio.camilladsp._default_camilla_config_path", lambda: tmp_path / "camilladsp.yml")
+    text = "\n".join(dba_diag._camilla_section())
+    assert "dba_delay: Delay" in text and "20.88" in text

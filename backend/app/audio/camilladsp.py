@@ -718,6 +718,17 @@ class CamillaDSPManager:
             self.template_path,
             self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg),
         )
+        slave = dba_slave_config()
+        if slave is not None:
+            d = slave.dba
+            logger.info(
+                "DBA Slave rear DSP written to the alsa_cdsp template: delay=%.2fms trim=%.1fdB polarity_inv=%s "
+                "lowpass=%.0fHz/%s hpf=%s peq_bands=%d rate=%dHz",
+                d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, d.lowpass_hz, d.lowpass_slope,
+                d.subsonic_hpf_enabled, len([b for b in d.peq_bands if b.enabled]), d.aes67_sample_rate,
+            )
+        elif dba_tee_config() is not None:
+            logger.info("DBA Master output tee: DSP -> %s + %s", audio_cfg.device_id, DBA_TEE_LOOPBACK)
         if usb_safety_mute_needed(audio_cfg, volume_cfg):
             self.write_statefile(-80.0, True)
         else:
