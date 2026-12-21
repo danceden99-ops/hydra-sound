@@ -77,6 +77,16 @@ class BusSenders:
         return {bus_id: s.get_status() for bus_id, s in self._senders.items()}
 
 
+def _stable_card_id(card: str, proc: Path = Path("/proc/asound")) -> str:
+    """Card names survive a reboot, card numbers do not (a USB DAC moved from card 1 to 3)."""
+    if card.isdigit():
+        try:
+            return (proc / f"card{card}" / "id").read_text(encoding="utf-8").strip() or card
+        except OSError:
+            return card
+    return card
+
+
 def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, param_path: Path = TIMER_SOURCE_PARAM) -> dict:
     """Make the ALSA loopback follow the multichannel card's clock when AES67 buses exist.
 
@@ -88,7 +98,7 @@ def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, par
     mc_needed = needed
     if not needed and dba_tee_config() is not None:
         # DBA Master: the stereo output is copied into the loopback for the AES67 sender.
-        want = device_card(cfg.audio.device_id)
+        want = _stable_card_id(device_card(cfg.audio.device_id))
         needed = bool(want)
     try:
         active = param_path.read_text(encoding="utf-8").strip() if param_path.exists() else ""

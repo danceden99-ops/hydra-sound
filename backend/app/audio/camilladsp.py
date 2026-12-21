@@ -48,6 +48,9 @@ def multichannel_config():
 
 DBA_TEE_PCM = "hydra_dba_out"
 DBA_TEE_LOOPBACK = "hw:Loopback,0,1"
+# Set when the DAC + loopback copy could not be opened. Playback then goes to the DAC alone,
+# so streaming never depends on the DBA loopback feed (the rear sub stays silent instead).
+tee_failure: str = ""
 
 
 def dba_tee_config():
@@ -63,7 +66,7 @@ def dba_tee_config():
         cfg = _config_provider()
     except Exception:
         return None
-    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False):
+    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False) or tee_failure:
         return None
     if getattr(cfg.system, "node_role", "") != "master" or not getattr(cfg.dba, "enabled", False):
         return None
@@ -79,6 +82,31 @@ def dba_slave_config():
     except Exception:
         return None
     return cfg if cfg is not None and getattr(cfg.system, "node_role", "") == "slave_dba" else None
+
+
+def probe_dba_tee(timeout_s: float = 6.0) -> str:
+    """Try to open the DAC + loopback copy for one second. Returns "" when it works, else the reason.
+
+    "Device busy" is not a failure of the copy itself (another stream holds the DAC), so it passes.
+    """
+    try:
+        proc = subprocess.run(
+            ["aplay", "-q", "-D", DBA_TEE_PCM, "-t", "raw", "-f", "S32_LE", "-r", "96000", "-c", "2", "-d", "1", "/dev/zero"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except FileNotFoundError:
+        return ""
+    except subprocess.TimeoutExpired:
+        return f"aplay -D {DBA_TEE_PCM} did not finish within {timeout_s:.0f}s"
+    if proc.returncode == 0:
+        return ""
+    err = (proc.stderr or proc.stdout or "").strip().replace("\n", " | ")[:300]
+    if "busy" in err.lower():
+        return ""
+    return f"aplay -D {DBA_TEE_PCM} failed (rc={proc.returncode}): {err}"
 
 
 def render_dba_tee_pcm(dac_device: str, loopback: str = DBA_TEE_LOOPBACK) -> str:
@@ -714,6 +742,24 @@ class CamillaDSPManager:
         """Configure alsa_cdsp template, config_cmd script, and /etc/asound.conf."""
         self.stop()
         self._cdsp_mode = True
+        global tee_failure
+        tee_failure = ""
+        if dba_tee_config() is not None:
+            # The tee PCM must exist in asound.conf before it can be tested, so write it first.
+            self._write_asound_conf(audio_cfg, asound_conf_path)
+            reason = probe_dba_tee()
+            from app.system.dba_diag import loopback_clock_lines
+
+            logger.info("DBA Master tee test: %s", reason or "ok (DAC + loopback copy opened)")
+            for ln in loopback_clock_lines():
+                logger.info("DBA Master loopback: %s", ln.strip())
+            if reason:
+                tee_failure = reason
+                logger.warning(
+                    "DBA Master: the DAC + loopback copy cannot be opened (%s). Playing to the DAC only; "
+                    "the rear subwoofer will get no audio until this is fixed.",
+                    reason,
+                )
         _atomic_write_text(
             self.template_path,
             self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg),
@@ -738,6 +784,9 @@ class CamillaDSPManager:
                 percent_to_db(safe_pct, volume_cfg.curve), bool(volume_cfg.muted)
             )
 
+        self._write_asound_conf(audio_cfg, asound_conf_path)
+
+    def _write_asound_conf(self, audio_cfg: AudioOutputConfig, asound_conf_path: Path) -> None:
         cfg_cmd = Path(__file__).resolve().parents[3] / "scripts" / "camilla_cdsp_config.sh"
         try:
             if cfg_cmd.exists():

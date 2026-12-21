@@ -110,12 +110,18 @@ def _loopback_section() -> list[str]:
     base = PROC_ASOUND / "Loopback"
     if not base.is_dir():
         return [*lines, "  (no snd-aloop loopback card)"]
+    closed = 0
     for pcm in sorted(base.glob("pcm*")):
         for sub in sorted(pcm.glob("sub*")):
             status = _read(sub / "status", 12)
+            if status and status[0].strip() == "closed":
+                closed += 1
+                continue
             state = next((ln.split(":", 1)[1].strip() for ln in status if ln.startswith("state:")), "?")
             owner = next((ln.strip() for ln in status if ln.startswith("owner_pid")), "")
             lines.append(f"  {pcm.name}/{sub.name}: state={state} {owner}".rstrip())
+    lines.append(f"  ({closed} other substreams closed; only open ones are listed)")
+    lines += loopback_clock_lines()
     for name in ("/etc/modprobe.d/hydra-aloop.conf", "/etc/asound.conf"):
         path = Path(name)
         if path.is_file():
@@ -126,6 +132,41 @@ def _loopback_section() -> list[str]:
         lines.append("processes holding /dev/snd/pcm*:")
         lines += [f"  {ln.strip()}" for ln in fuser][:30]
     return lines
+
+
+def loopback_clock_lines(
+    param: Path = Path("/sys/module/snd_aloop/parameters/timer_source"),
+    conf: Path = Path("/etc/modprobe.d/hydra-aloop.conf"),
+    proc: Path = PROC_ASOUND,
+) -> list[str]:
+    """What snd-aloop is clocked from right now, against what the modprobe file will use after a reboot."""
+    live = ""
+    try:
+        live = param.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    wanted = ""
+    try:
+        for ln in conf.read_text(encoding="utf-8").splitlines():
+            if "timer_source=" in ln and not ln.lstrip().startswith("#"):
+                wanted = ln.split("timer_source=", 1)[1].split()[0].strip()
+    except OSError:
+        pass
+
+    def card_id(x: str) -> str:
+        if x.isdigit():
+            try:
+                return (proc / f"card{x}" / "id").read_text(encoding="utf-8").strip()
+            except OSError:
+                return ""
+        return x
+
+    out = [f"  snd-aloop timer_source now: {live or '(not set: system timer)'}; modprobe file: {wanted or '(none)'}"]
+    if wanted and card_id(live) == card_id(wanted) and live:
+        out.append("  loopback clock: matches the DAC card (no reboot needed)")
+    elif wanted:
+        out.append("  loopback clock: NOT active yet, reboot (or reload snd-aloop) needed for the DAC clock")
+    return out
 
 
 def _camilla_section() -> list[str]:

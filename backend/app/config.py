@@ -861,6 +861,21 @@ class HydraConfig(BaseModel):
         return json.dumps(self.storage_dict(), indent=2)
 
 
+def _dba_snapshot(cfg: HydraConfig) -> dict:
+    """The DBA values whose changes are worth a log line (who changed what, and when it hit the disk)."""
+    d = cfg.dba
+    return {
+        "rear_delay_ms": d.rear_delay_ms,
+        "front_extra_latency_ms": d.front_extra_latency_ms,
+        "trim_db": d.absorption_trim_db,
+        "polarity_inverted": d.polarity_inverted,
+        "lowpass_hz": d.lowpass_hz,
+        "subsonic_hpf": d.subsonic_hpf_enabled,
+        "room_length_m": d.room_length_m,
+        "peq": [(b.type, b.freq, b.gain, b.q) for b in d.peq_bands if b.enabled],
+    }
+
+
 class ConfigStore:
     """Thread-safe JSON-backed configuration store."""
 
@@ -874,6 +889,7 @@ class ConfigStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._config = self._load()
         self._saved_node_role = self._config.system.node_role
+        self._saved_dba = _dba_snapshot(self._config)
 
     def _load(self) -> HydraConfig:
         if self.path.exists():
@@ -935,6 +951,18 @@ class ConfigStore:
                 caller,
             )
         self._saved_node_role = new_role
+        new_dba = _dba_snapshot(config)
+        old_dba = getattr(self, "_saved_dba", None)
+        if old_dba is not None and new_dba != old_dba:
+            changes = [f"{k} {old_dba.get(k)} -> {v}" for k, v in new_dba.items() if old_dba.get(k) != v]
+            frame = inspect.currentframe()
+            caller = "/".join(
+                f.f_code.co_name for f in (frame.f_back, frame.f_back.f_back if frame and frame.f_back else None) if f
+            ) if frame and frame.f_back else "unknown"
+            logging.getLogger(__name__).info(
+                "DBA config saved to disk (caller=%s, role=%s): %s", caller, new_role, "; ".join(changes)
+            )
+        self._saved_dba = new_dba
         self._config = config
         self._write(config)
         return self._config

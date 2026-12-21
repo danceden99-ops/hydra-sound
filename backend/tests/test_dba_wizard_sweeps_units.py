@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 SWEEP = "\n".join(["* REW export"] + [f"{f}.0 {75.0 + (5.0 if f == 29 else 0.0):.2f} 0.0" for f in range(15, 251)])
 
+SWEEP_R = SWEEP.replace("* REW export", "* REW export right")
+
 
 def _client(tmp_path, monkeypatch, config: dict | None = None) -> TestClient:
     path = tmp_path / "config.json"
@@ -66,7 +68,7 @@ def test_no_sweeps_stored_yet(client) -> None:
 
 
 def test_stored_sweeps_are_listed_and_can_be_analyzed_without_uploading_again(client) -> None:
-    payload = {"left_txt": SWEEP, "right_txt": SWEEP, "left_filename": "L.txt", "right_filename": "R.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
+    payload = {"left_txt": SWEEP, "right_txt": SWEEP_R, "left_filename": "L.txt", "right_filename": "R.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
     assert client.post("/api/dba/analyze", json=payload).status_code == 200
 
     stored = client.get("/api/dba/sweeps").json()
@@ -80,7 +82,7 @@ def test_stored_sweeps_are_listed_and_can_be_analyzed_without_uploading_again(cl
 
 
 def test_rear_sweep_is_listed_when_stored(client) -> None:
-    payload = {"left_txt": SWEEP, "right_txt": SWEEP, "rear_txt": SWEEP, "left_filename": "L.txt", "right_filename": "R.txt", "rear_filename": "Rear.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
+    payload = {"left_txt": SWEEP, "right_txt": SWEEP_R, "rear_txt": SWEEP, "left_filename": "L.txt", "right_filename": "R.txt", "rear_filename": "Rear.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
     assert client.post("/api/dba/analyze", json=payload).status_code == 200
     assert client.get("/api/dba/sweeps").json()["rear_filename"] == "Rear.txt"
 
@@ -89,3 +91,20 @@ def test_analyzing_stored_sweeps_with_none_stored_is_a_clear_error(client) -> No
     res = client.post("/api/dba/analyze", json={"use_saved": True, "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4})
     assert res.status_code == 400
     assert "no saved sweeps" in res.json()["detail"].lower()
+
+
+def test_identical_left_and_right_sweeps_are_refused_and_logged(client, caplog) -> None:
+    payload = {"left_txt": SWEEP, "right_txt": SWEEP, "left_filename": "L.txt", "right_filename": "R.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
+    with caplog.at_level("INFO"):
+        res = client.post("/api/dba/analyze", json=payload)
+    assert res.status_code == 400 and "identical" in res.json()["detail"]
+    assert "DBA REW analysis input (uploaded): left=L.txt" in caplog.text
+    assert "refused" in caplog.text
+
+
+def test_analysis_log_reports_the_recommended_values(client, caplog) -> None:
+    payload = {"left_txt": SWEEP, "right_txt": SWEEP_R, "left_filename": "L.txt", "right_filename": "R.txt", "room_length_m": 6.0, "room_width_m": 4.5, "room_height_m": 2.4}
+    with caplog.at_level("INFO"):
+        body = client.post("/api/dba/analyze", json=payload).json()
+    want = f"delay={body['analysis']['recommended']['rear_delay_ms']:.2f}ms"
+    assert "recommended:" in caplog.text and want in caplog.text

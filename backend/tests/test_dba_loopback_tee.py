@@ -61,6 +61,7 @@ def test_configure_alsa_cdsp_writes_the_tee_pcm(monkeypatch, tmp_path) -> None:
     _use(monkeypatch, cfg)
     mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     monkeypatch.setattr(cdsp, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(cdsp, "probe_dba_tee", lambda: "")
     asound = tmp_path / "asound.conf"
     mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=asound)
     body = asound.read_text()
@@ -125,3 +126,66 @@ def test_camilla_diag_lists_active_dba_filters(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("app.audio.camilladsp._default_camilla_config_path", lambda: tmp_path / "camilladsp.yml")
     text = "\n".join(dba_diag._camilla_section())
     assert "dba_delay: Delay" in text and "20.88" in text
+
+
+def test_tee_falls_back_to_the_dac_alone_when_it_cannot_be_opened(monkeypatch, tmp_path) -> None:
+    cfg = _cfg("master")
+    _use(monkeypatch, cfg)
+    monkeypatch.setattr(cdsp, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(cdsp, "probe_dba_tee", lambda: "aplay failed: No such device")
+    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    try:
+        mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=tmp_path / "asound.conf")
+        text = (mgr.template_path).read_text()
+        assert cdsp.DBA_TEE_PCM not in text
+        assert "hw:1,0" in text
+        assert "No such device" in cdsp.tee_failure
+    finally:
+        cdsp.tee_failure = ""
+
+
+def test_tee_probe_treats_a_busy_dac_as_ok(monkeypatch) -> None:
+    import subprocess
+
+    def fake(*a, **k):
+        return subprocess.CompletedProcess(a, 1, "", "aplay: main:831: audio open error: Device or resource busy")
+
+    monkeypatch.setattr(cdsp.subprocess, "run", fake)
+    assert cdsp.probe_dba_tee() == ""
+
+
+def test_loopback_clock_uses_the_card_id_not_the_shifting_number(tmp_path) -> None:
+    from app.audio.multichannel_runtime import _stable_card_id
+
+    (tmp_path / "card3").mkdir()
+    (tmp_path / "card3" / "id").write_text("AUDIO\n")
+    assert _stable_card_id("3", proc=tmp_path) == "AUDIO"
+    assert _stable_card_id("AUDIO", proc=tmp_path) == "AUDIO"
+
+
+def test_loopback_clock_lines_compare_live_and_configured(tmp_path) -> None:
+    from app.system.dba_diag import loopback_clock_lines
+
+    (tmp_path / "card3").mkdir()
+    (tmp_path / "card3" / "id").write_text("AUDIO\n")
+    param, conf = tmp_path / "timer_source", tmp_path / "hydra-aloop.conf"
+    conf.write_text("# x\noptions snd-aloop timer_source=3\n")
+    assert "reboot" in " ".join(loopback_clock_lines(param, conf, tmp_path))
+    param.write_text("3\n")
+    assert "matches the DAC" in " ".join(loopback_clock_lines(param, conf, tmp_path))
+
+
+def test_config_save_logs_dba_changes_with_caller(tmp_path, caplog) -> None:
+    from app.config import ConfigStore
+
+    store = ConfigStore(tmp_path / "config.json")
+    cfg = store.get()
+    cfg.dba.rear_delay_ms = 20.88
+    cfg.dba.absorption_trim_db = -4.5
+    with caplog.at_level("INFO"):
+        store.save(cfg)
+        store.save(cfg)
+    lines = [r.message for r in caplog.records if "DBA config saved" in r.message]
+    assert len(lines) == 1
+    assert "rear_delay_ms" in lines[0] and "20.88" in lines[0] and "trim_db" in lines[0]
+    assert "caller=test_config_save_logs_dba_changes_with_caller" in lines[0]
