@@ -28,10 +28,10 @@ function roleBlock() {
   }));
   return block({
     id: "net-role",
-    title: "Node role",
+    title: "DBA role",
     summary: ROLES.find((r) => r.value === roleNow())?.label.split(" (")[0] || roleNow(),
     basic: [select("@system.node_role", "This box is", options, { disabled: Boolean(forced), hint: "A master and its rear slave form a dynamic bass array (DBA). Changing the role restarts sources and sync." })],
-    notes: forced ? [h("p", { class: "note" }, state.manifest.node_role_locked_message || "The node role is fixed in this install profile.")] : [],
+    notes: forced ? [h("p", { class: "note" }, state.manifest.node_role_locked_message || "The DBA role is fixed in this install profile.")] : [],
   });
 }
 
@@ -195,7 +195,7 @@ export function mount(el) {
   let budgetKey = "";
   const tuning = h("div", { id: "net-tuning" });
   const wifi = h("div", { id: "net-wifi" });
-  clear(el, h("h2", {}, "Network & sync"), strip, blocks, live, budgetHost, h("div", { class: "blocks" }, tuning, wifi));
+  clear(el, h("h2", {}, "Network & DBA"), strip, blocks, live, budgetHost, h("div", { class: "blocks" }, tuning, wifi));
   mountPtpTuning(tuning);
   const stopWifi = mountWifi(wifi);
 
@@ -315,7 +315,7 @@ export function mount(el) {
       );
     } else {
       sum.textContent = dba.paired_master_ip ? dba.paired_master_ip : "not paired";
-      clear(body, dba.paired_master_ip ? h("p", {}, `Paired with the master at ${dba.paired_master_ip}.`) : h("p", { class: "muted" }, "Not paired. Start the pairing from the master's Network & sync page."));
+      clear(body, dba.paired_master_ip ? h("p", {}, `Paired with the master at ${dba.paired_master_ip}.`) : h("p", { class: "muted" }, "Not paired. Start the pairing from the master's Network & DBA page."));
     }
   }
 

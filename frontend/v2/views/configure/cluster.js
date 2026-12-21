@@ -1,4 +1,4 @@
-// Configure -> Leader & followers: multi-unit LAN role, discovery, updates, and profile linkage.
+// Configure -> Cluster manager: multi-unit LAN role, discovery, updates, and profile linkage.
 
 import { del, get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
@@ -10,7 +10,7 @@ function profileName(profiles, id) {
 
 export function mount(el) {
   const root = h("div", { class: "blocks", id: "cluster-root" });
-  clear(el, h("h2", {}, "Leader & followers"), root);
+  clear(el, h("h2", {}, "Cluster manager"), root);
 
   let data = null;
   let linksDraft = [];

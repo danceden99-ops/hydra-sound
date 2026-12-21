@@ -198,7 +198,7 @@ export function mount(el) {
         {},
         h("p", {}, "The rear node must be paired and locked before any measurement: the master and the rear node keep time with PTP and the rear sub gets its audio over AES67."),
         list,
-        h("div", { class: "buttons" }, h("a", { class: "btn", href: "#/configure/network" }, "Network & sync (role, PTP, pairing)"), h("button", { class: "btn", type: "button", onclick: refresh }, "Check again"))
+        h("div", { class: "buttons" }, h("a", { class: "btn", href: "#/configure/network" }, "Network & DBA (role, PTP, pairing)"), h("button", { class: "btn", type: "button", onclick: refresh }, "Check again"))
       ),
       paint(d) {
         const stage = d.plan.stages.find((s) => s.id === "dba");
