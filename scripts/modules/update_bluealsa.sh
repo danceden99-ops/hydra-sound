@@ -41,7 +41,29 @@ EOF
     fi
   fi
 
+  if [[ ! -f /etc/dbus-1/system.d/bluealsa.conf ]]; then
+    mkdir -p /etc/dbus-1/system.d
+    cat << 'EOF' > /etc/dbus-1/system.d/bluealsa.conf
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root">
+    <allow own_prefix="org.bluealsa"/>
+    <allow send_destination="org.bluealsa"/>
+  </policy>
+  <policy group="audio">
+    <allow send_destination="org.bluealsa"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="org.bluealsa"/>
+  </policy>
+</busconfig>
+EOF
+  fi
+
+  mkdir -p /var/lib/bluealsa /usr/var/lib/bluealsa
   systemctl daemon-reload
+  systemctl reload dbus || true
   systemctl enable --now bluetooth.service
   systemctl restart bluealsa.service || systemctl enable --now bluealsa.service
 }

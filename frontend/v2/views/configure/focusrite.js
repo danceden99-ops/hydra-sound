@@ -1,7 +1,7 @@
 // Conditional Focusrite Scarlett hardware card (shown only when a Scarlett interface is detected).
 // Uses stock ALSA `scarlett2` kernel controls (and optional `scarlett2` CLI / 4th-Gen `fcp-server`).
 
-import { get, post } from "../../core/api.js";
+import { del, get, post } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 
 export function mountFocusrite(host) {
@@ -9,8 +9,11 @@ export function mountFocusrite(host) {
 
   async function refresh() {
     let data;
+    let snaps = [];
     try {
       data = await get("/api/v2/focusrite/status");
+      const snapRes = await get("/api/v2/focusrite/snapshots").catch(() => ({ snapshots: [] }));
+      snaps = snapRes?.snapshots || [];
     } catch {
       clear(host);
       return;
@@ -117,6 +120,67 @@ export function mountFocusrite(host) {
           { class: "field" },
           h("div", { class: "buttons" }, routeBtn, refreshBtn),
           h("p", { class: "muted small" }, "Maps physical inputs directly to USB capture and USB playback directly to outputs, with direct monitoring muted so CamillaDSP owns all DSP and routing.")
+        )
+      );
+
+      // Hardware snapshots (Hydra JSON copy of writable scarlett2/ALSA controls)
+      const snapNameInput = h("input", {
+        type: "text",
+        placeholder: "Snapshot name (e.g. Music 96k)",
+        "aria-label": "Snapshot name",
+      });
+      const saveSnapBtn = h("button", { class: "btn btn-sm", type: "button" }, "Save snapshot");
+      saveSnapBtn.addEventListener("click", async () => {
+        const name = snapNameInput.value.trim();
+        if (!name) return toast("Enter a snapshot name first", "error");
+        saveSnapBtn.disabled = true;
+        try {
+          const res = await post("/api/v2/focusrite/snapshots/save", { card: d.card, name });
+          toast(`Saved snapshot '${res.name}' (${res.control_count} controls)`);
+          refresh();
+        } catch (err) {
+          toast(`Save failed: ${err.message}`, "error");
+          saveSnapBtn.disabled = false;
+        }
+      });
+
+      const snapSel = h(
+        "select",
+        { "aria-label": "Saved Focusrite snapshots", disabled: !snaps.length },
+        snaps.length
+          ? snaps.map((s) => h("option", { value: s.name }, `${s.name} (${s.control_count} ctrls)`))
+          : h("option", { value: "" }, "No snapshots saved")
+      );
+      const loadSnapBtn = h("button", { class: "btn btn-sm btn-primary", type: "button", disabled: !snaps.length }, "Load");
+      loadSnapBtn.addEventListener("click", async () => {
+        loadSnapBtn.disabled = true;
+        try {
+          const res = await post("/api/v2/focusrite/snapshots/load", { card: d.card, name: snapSel.value });
+          toast(`Loaded '${res.name}' (${res.applied_count} controls)`);
+          refresh();
+        } catch (err) {
+          toast(`Load failed: ${err.message}`, "error");
+          loadSnapBtn.disabled = false;
+        }
+      });
+      const delSnapBtn = h("button", { class: "btn btn-sm btn-danger", type: "button", disabled: !snaps.length }, "Delete");
+      delSnapBtn.addEventListener("click", async () => {
+        if (!window.confirm(`Delete snapshot '${snapSel.value}'?`)) return;
+        try {
+          await del(`/api/v2/focusrite/snapshots/${encodeURIComponent(snapSel.value)}`);
+          toast(`Deleted '${snapSel.value}'`);
+          refresh();
+        } catch (err) {
+          toast(`Delete failed: ${err.message}`, "error");
+        }
+      });
+      basic.push(
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "field-label" }, "Hardware snapshots"),
+          h("div", { class: "buttons" }, snapNameInput, saveSnapBtn),
+          h("div", { class: "buttons", style: "margin-top:6px" }, snapSel, loadSnapBtn, delSnapBtn)
         )
       );
 

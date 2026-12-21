@@ -123,6 +123,74 @@ class FocusritePassthroughRequest(BaseModel):
     card: int
 
 
+class FocusriteSnapshotRequest(BaseModel):
+    card: int
+    name: str
+
+
+def _focusrite_snapshots_dir(request: Request):
+    return request.app.state.config_store.path.parent / "focusrite_snapshots"
+
+
+@router.get("/focusrite/snapshots")
+async def get_focusrite_snapshots(request: Request) -> dict:
+    from app.audio.focusrite import list_focusrite_snapshots
+
+    return {"snapshots": list_focusrite_snapshots(_focusrite_snapshots_dir(request))}
+
+
+@router.post("/focusrite/snapshots/save")
+async def save_focusrite_snapshot_endpoint(
+    payload: FocusriteSnapshotRequest, request: Request
+) -> dict:
+    import asyncio
+
+    from app.audio.focusrite import detect_focusrite_devices, save_focusrite_snapshot
+
+    devs = await asyncio.to_thread(detect_focusrite_devices)
+    hit = next((d for d in devs if d.get("card") == payload.card), {})
+    res = await asyncio.to_thread(
+        save_focusrite_snapshot,
+        payload.card,
+        payload.name,
+        _focusrite_snapshots_dir(request),
+        str(hit.get("model") or ""),
+        str(hit.get("generation") or ""),
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Snapshot save failed"))
+    return res
+
+
+@router.post("/focusrite/snapshots/load")
+async def load_focusrite_snapshot_endpoint(
+    payload: FocusriteSnapshotRequest, request: Request
+) -> dict:
+    import asyncio
+
+    from app.audio.focusrite import load_focusrite_snapshot
+
+    res = await asyncio.to_thread(
+        load_focusrite_snapshot,
+        payload.card,
+        payload.name,
+        _focusrite_snapshots_dir(request),
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Snapshot load failed"))
+    return res
+
+
+@router.delete("/focusrite/snapshots/{name}")
+async def delete_focusrite_snapshot_endpoint(name: str, request: Request) -> dict:
+    from app.audio.focusrite import delete_focusrite_snapshot
+
+    res = delete_focusrite_snapshot(name, _focusrite_snapshots_dir(request))
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=str(res.get("error") or "Snapshot not found"))
+    return res
+
+
 @router.get("/focusrite/status")
 async def get_focusrite_status() -> dict:
     """Detect attached Focusrite Scarlett interfaces and expose clock/routing/input controls."""

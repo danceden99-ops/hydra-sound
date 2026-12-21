@@ -351,3 +351,168 @@ def apply_transparent_passthrough(card: int) -> dict[str, Any]:
         "applied": applied[:40],
         "errors": errors[:10],
     }
+
+
+def _safe_snapshot_name(name: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._\- ]+", "", (name or "").strip()).strip()
+    return cleaned[:64]
+
+
+def parse_writable_controls_for_snapshot(text: str) -> list[dict[str, str]]:
+    """Extract writable ALSA controls from `amixer -c <card> contents` for snapshot export."""
+    out: list[dict[str, str]] = []
+    cur_name = ""
+    cur_type = ""
+    cur_writable = False
+    cur_items: list[str] = []
+    cur_val = ""
+
+    def _flush() -> None:
+        if cur_name and cur_writable and cur_val != "":
+            out.append({"name": cur_name, "type": cur_type, "value": cur_val})
+
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if line.startswith("numid="):
+            _flush()
+            m_name = re.search(r"name='([^']+)'", line)
+            cur_name = m_name.group(1) if m_name else ""
+            cur_type = ""
+            cur_writable = False
+            cur_items = []
+            cur_val = ""
+        elif line.startswith("; type="):
+            m_type = re.search(r"type=([A-Z]+)", line)
+            cur_type = m_type.group(1) if m_type else ""
+            m_acc = re.search(r"access=([A-Za-z\-]+)", line)
+            cur_writable = bool(m_acc and "w" in m_acc.group(1).lower())
+        elif line.startswith("; Item #"):
+            m_item = re.search(r"Item #\d+\s+'([^']+)'", line)
+            if m_item:
+                cur_items.append(m_item.group(1))
+        elif line.startswith(": values="):
+            raw_val = line.split("=", 1)[1].strip()
+            if cur_type == "ENUMERATED" and raw_val.isdigit():
+                idx = int(raw_val)
+                cur_val = cur_items[idx] if 0 <= idx < len(cur_items) else raw_val
+            else:
+                cur_val = raw_val
+    _flush()
+    return out
+
+
+def list_focusrite_snapshots(snapshots_dir: Path) -> list[dict[str, Any]]:
+    import json
+
+    if not snapshots_dir.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for p in sorted(snapshots_dir.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            items.append(
+                {
+                    "name": str(data.get("name") or p.stem),
+                    "model": str(data.get("model") or ""),
+                    "generation": str(data.get("generation") or ""),
+                    "saved_at": str(data.get("saved_at") or ""),
+                    "control_count": len(data.get("controls") or []),
+                }
+            )
+        except Exception:
+            continue
+    return items
+
+
+def save_focusrite_snapshot(
+    card: int,
+    name: str,
+    snapshots_dir: Path,
+    model: str = "",
+    generation: str = "",
+) -> dict[str, Any]:
+    import json
+    from datetime import datetime, timezone
+
+    safe = _safe_snapshot_name(name)
+    if not safe:
+        return {"ok": False, "error": "Snapshot name is required (letters, numbers, spaces, - or _)."}
+    try:
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    controls = parse_writable_controls_for_snapshot(res.stdout or "")
+    if not controls:
+        return {"ok": False, "error": "No writable ALSA controls found to snapshot."}
+
+    snapshots_dir.mkdir(parents=True, exist_ok=True)
+    snap = {
+        "name": safe,
+        "model": model,
+        "generation": generation,
+        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "controls": controls,
+    }
+    target = snapshots_dir / f"{safe}.json"
+    target.write_text(json.dumps(snap, indent=2), encoding="utf-8")
+    logger.info("[focusrite] Saved hardware snapshot '%s' (%d controls) from card %d", safe, len(controls), card)
+    return {"ok": True, "name": safe, "control_count": len(controls), "path": str(target)}
+
+
+def load_focusrite_snapshot(card: int, name: str, snapshots_dir: Path) -> dict[str, Any]:
+    import json
+
+    safe = _safe_snapshot_name(name)
+    target = snapshots_dir / f"{safe}.json"
+    if not safe or not target.is_file():
+        return {"ok": False, "error": f"Snapshot '{name}' not found."}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"ok": False, "error": f"Could not read snapshot: {exc}"}
+
+    applied = 0
+    errors: list[str] = []
+    for ctrl in data.get("controls") or []:
+        cname = str(ctrl.get("name") or "")
+        cval = str(ctrl.get("value") or "")
+        if not cname or cval == "":
+            continue
+        res = set_focusrite_control(card, cname, cval)
+        if res.get("ok"):
+            applied += 1
+        else:
+            errors.append(f"{cname}: {res.get('error')}")
+    logger.info(
+        "[focusrite] Loaded hardware snapshot '%s' onto card %d (applied=%d, errors=%d)",
+        safe,
+        card,
+        applied,
+        len(errors),
+    )
+    return {
+        "ok": applied > 0 or not errors,
+        "name": safe,
+        "applied_count": applied,
+        "errors": errors[:15],
+    }
+
+
+def delete_focusrite_snapshot(name: str, snapshots_dir: Path) -> dict[str, Any]:
+    safe = _safe_snapshot_name(name)
+    target = snapshots_dir / f"{safe}.json"
+    if not safe or not target.is_file():
+        return {"ok": False, "error": f"Snapshot '{name}' not found."}
+    target.unlink()
+    logger.info("[focusrite] Deleted hardware snapshot '%s'", safe)
+    return {"ok": True, "name": safe}
+

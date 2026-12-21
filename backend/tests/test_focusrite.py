@@ -57,3 +57,30 @@ numid=5,iface=MIXER,name='Line In 1 Level Capture Enum'
 def test_set_focusrite_control_rejects_injection() -> None:
     assert set_focusrite_control(1, "Clock Source; rm -rf /", "Internal")["ok"] is False
     assert set_focusrite_control(1, "Clock Source", "Internal && whoami")["ok"] is False
+
+
+def test_parse_writable_controls_for_snapshot() -> None:
+    from app.audio.focusrite import parse_writable_controls_for_snapshot
+
+    sample = """
+numid=1,iface=MIXER,name='Clock Source'
+  ; type=ENUMERATED,access=rw------,values=1,items=2
+  ; Item #0 'Internal'
+  ; Item #1 'S/PDIF'
+  : values=1
+numid=2,iface=MIXER,name='Sync Status'
+  ; type=ENUMERATED,access=r-------,values=1,items=2
+  ; Item #0 'Unlocked'
+  ; Item #1 'Locked'
+  : values=1
+numid=3,iface=MIXER,name='PCM 01 Capture Enum'
+  ; type=ENUMERATED,access=rw------,values=1,items=2
+  ; Item #0 'Off'
+  ; Item #1 'Analogue 1'
+  : values=1
+"""
+    ctrls = parse_writable_controls_for_snapshot(sample)
+    assert len(ctrls) == 2
+    assert ctrls[0] == {"name": "Clock Source", "type": "ENUMERATED", "value": "S/PDIF"}
+    assert ctrls[1] == {"name": "PCM 01 Capture Enum", "type": "ENUMERATED", "value": "Analogue 1"}
+
