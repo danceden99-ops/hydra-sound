@@ -2435,9 +2435,11 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     before = cfg.dba
+    changed = before.model_dump() != payload.model_dump()
     cfg.dba = payload
     state.config_store.save(cfg)
-    logger.info(
+    log_fn = logger.info if changed else logger.debug
+    log_fn(
         "DBA delay [profile received, role=%s]: rear_delay %.2fms -> %.2fms, front_fir %.2fms -> %.2fms, trim %.1f -> %.1fdB; %s",
         cfg.system.node_role,
         before.rear_delay_ms,
@@ -2451,7 +2453,7 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     yaml_text = render_rear_dba_camilladsp_yaml(
         cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
     )
-    logger.info(
+    log_fn(
         "DBA Rear profile updated (role=%s, enabled=%s, delay=%.2fms, trim=%.1fdB, lpf=%sHz, peq_bands=%d, polarity_inv=%s).",
         cfg.system.node_role,
         cfg.dba.enabled,

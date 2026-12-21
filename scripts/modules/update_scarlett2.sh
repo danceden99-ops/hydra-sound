@@ -14,7 +14,7 @@ LATEST_TAG="${LATEST_TAG:-master}"
 echo "Installing scarlett2 ($LATEST_TAG)..."
 
 apt-get update -qq
-apt-get install -y --no-install-recommends build-essential pkg-config git libasound2-dev libusb-1.0-0-dev
+apt-get install -y --no-install-recommends build-essential pkg-config git libasound2-dev libusb-1.0-0-dev libssl-dev
 
 git clone --depth 1 --branch "$LATEST_TAG" "https://github.com/$REPO.git" "$TMP/scarlett2" 2>/dev/null \
   || git clone --depth 1 "https://github.com/$REPO.git" "$TMP/scarlett2"

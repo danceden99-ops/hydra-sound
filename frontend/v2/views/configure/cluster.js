@@ -181,7 +181,7 @@ export function mount(el) {
             }
           },
         },
-        "Update"
+        "Update app"
       );
       const delBtn = h(
         "button",
