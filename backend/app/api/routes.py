@@ -2301,7 +2301,9 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
     right_name = payload.right_filename
     rear_name = payload.rear_filename
 
+    sweep_source = "uploaded"
     if not left_txt or not right_txt:
+        sweep_source = "stored"
         if not _has_saved_dba_sweeps(state):
             raise HTTPException(
                 status_code=400,
@@ -2314,6 +2316,29 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
         left_name = cfg.dba.rew_left_filename or left_name
         right_name = cfg.dba.rew_right_filename or right_name
         rear_name = cfg.dba.rew_rear_filename if rear_txt else ""
+
+    import hashlib
+
+    def _fp(txt: str | None) -> str:
+        return f"{len(txt.encode('utf-8'))}B/{hashlib.sha1(txt.encode('utf-8')).hexdigest()[:8]}" if txt else "none"
+
+    logger.info(
+        "DBA REW analysis input (%s): left=%s [%s] right=%s [%s] rear=%s [%s]",
+        sweep_source, left_name or "?", _fp(left_txt), right_name or "?", _fp(right_txt),
+        rear_name or "none", _fp(rear_txt),
+    )
+    if left_txt.strip() == right_txt.strip():
+        logger.warning(
+            "DBA REW analysis refused: the Left and Right sweeps have identical content (%s). "
+            "Choose two different measurements%s.",
+            _fp(left_txt),
+            "; clear the stored sweeps first" if sweep_source == "stored" else "",
+        )
+        raise HTTPException(
+            status_code=400,
+            detail="The Left and Right sweep files have identical content. Choose the Left+subs and Right+subs "
+            "measurements separately" + (" (the stored sweeps are identical too: clear them first)." if sweep_source == "stored" else "."),
+        )
 
     from app.audio.eq import get_active_eq_fir_latency_ms
 
@@ -2353,16 +2378,19 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
     state.config_store.save(cfg)
     state.dba_last_analysis = analysis
     logger.info(
-        "DBA REW analysis complete: files=[%s, %s, %s] room=(%.2fm x %.2fm x %.2fm) delay=%.2fms trim=%.1fdB peq_bands=%d.",
+        "DBA REW analysis complete: files=[%s, %s, %s] room=(%.2fm x %.2fm x %.2fm) "
+        "recommended: delay=%.2fms trim=%.1fdB polarity_inv=%s lowpass=%.0fHz peq_bands=%d.",
         cfg.dba.rew_left_filename,
         cfg.dba.rew_right_filename,
         cfg.dba.rew_rear_filename or "none",
         payload.room_length_m,
         payload.room_width_m,
         payload.room_height_m,
-        analysis.get("recommended_delay_ms", 0.0),
-        analysis.get("recommended_trim_db", 0.0),
-        len(analysis.get("peq_bands", [])),
+        float((analysis.get("recommended") or {}).get("rear_delay_ms", 0.0)),
+        float((analysis.get("recommended") or {}).get("absorption_trim_db", 0.0)),
+        bool((analysis.get("recommended") or {}).get("polarity_inverted", False)),
+        float((analysis.get("recommended") or {}).get("lowpass_hz", 0.0)),
+        len((analysis.get("recommended") or {}).get("peq_bands", [])),
     )
     return {"ok": True, "analysis": analysis, "dba": cfg.dba.model_dump()}
 

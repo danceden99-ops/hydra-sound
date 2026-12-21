@@ -326,11 +326,12 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
 
             # Analyze REW sweeps saves files so a follow-up analyze without txt works
             sweep_lines = "\n".join(f"{f}.0 {75.0 + (5.0 if f == 29 else 0.0):.2f} 0.0" for f in range(15, 251))
+            sweep_right = sweep_lines.replace("15.0 75.00", "15.0 75.01")
             res1 = asyncio.run(
                 analyze_dba_rew(
                     DBAAnalyzeRequest(
                         left_txt=sweep_lines,
-                        right_txt=sweep_lines,
+                        right_txt=sweep_right,
                         left_filename="L_test.txt",
                         right_filename="R_test.txt",
                         room_length_m=6.0,
