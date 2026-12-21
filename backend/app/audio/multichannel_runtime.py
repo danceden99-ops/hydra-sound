@@ -10,7 +10,6 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.audio.camilladsp import dba_tee_config
 from app.audio.multichannel import (
     aes67_targets,
     device_card,
@@ -87,6 +86,28 @@ def _stable_card_id(card: str, proc: Path = Path("/proc/asound")) -> str:
     return card
 
 
+DBA_CLOCK_MARKER = "Written by Hydra Sound (DBA Master)"
+
+
+def _remove_dba_loopback_clock(conf_path: Path) -> None:
+    """v6.5.1-6.5.2 clocked the loopback from the DAC for the DBA tee; v6.5.3 needs no loopback.
+
+    With that setting the loopback only runs while the DAC plays, which broke the tee. Remove the
+    file Hydra wrote (only ours, recognised by its comment); snd-aloop returns to its own timer
+    after the next reboot.
+    """
+    try:
+        if conf_path.exists() and DBA_CLOCK_MARKER in conf_path.read_text(encoding="utf-8"):
+            conf_path.unlink()
+            logger.info(
+                "DBA Master: removed the old loopback clock setting %s (the DBA tee no longer uses the loopback; "
+                "takes effect after a reboot).",
+                conf_path,
+            )
+    except OSError as exc:
+        logger.warning("DBA Master: could not remove %s: %s", conf_path, exc)
+
+
 def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, param_path: Path = TIMER_SOURCE_PARAM) -> dict:
     """Make the ALSA loopback follow the multichannel card's clock when AES67 buses exist.
 
@@ -95,22 +116,13 @@ def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, par
     """
     needed = enabled(cfg) and any(b.transport == "aes67" for b in cfg.outputs) and bool(device_card(cfg.multichannel.device_id))
     want = device_card(cfg.multichannel.device_id) if needed else ""
-    mc_needed = needed
-    if not needed and dba_tee_config() is not None:
-        # DBA Master: the stereo output is copied into the loopback for the AES67 sender.
-        want = _stable_card_id(device_card(cfg.audio.device_id))
-        needed = bool(want)
     try:
         active = param_path.read_text(encoding="utf-8").strip() if param_path.exists() else ""
     except OSError:
         active = ""
     configured = False
     if needed:
-        body = (
-            loopback_timer_conf(cfg)
-            if mc_needed
-            else f"# Written by Hydra Sound (DBA Master): clock the loopback from the output card.\noptions snd-aloop timer_source={want}\n"
-        )
+        body = loopback_timer_conf(cfg)
         try:
             stale = not conf_path.exists() or conf_path.read_text(encoding="utf-8") != body
             if stale and conf_path.parent.exists():
@@ -119,4 +131,9 @@ def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, par
             configured = conf_path.exists()
         except OSError as exc:
             logger.warning("Multichannel: could not write %s: %s", conf_path, exc)
-    return {"needed": needed, "configured": configured, "active": active, "reboot_needed": bool(needed and active != want)}
+    else:
+        _remove_dba_loopback_clock(conf_path)
+    live = active.split(",")[0].strip()
+    live = "" if live == "(null)" else live
+    same = bool(live) and bool(want) and _stable_card_id(live) == _stable_card_id(want)
+    return {"needed": needed, "configured": configured, "active": live, "reboot_needed": bool(needed and not same)}

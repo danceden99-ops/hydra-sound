@@ -65,6 +65,7 @@ from app.config import (
     VolumeConfig,
 )
 from app.features import build_manifest, node_role_conflict, room_eq_conflict
+from app.renderers.aes67_tx import TEE_SOURCE
 from app.system.backup import (
     create_backup_bytes,
     list_server_backups,
@@ -2472,7 +2473,7 @@ async def _apply_dba_master_and_slave(state, cfg: HydraConfig) -> dict:
             state.aes67_tx.start,
             cfg.dba,
             cfg.ptp,
-            "hw:Loopback,1,1",
+            TEE_SOURCE,  # the copy of the DAC stream from the DBA tee
             origin_ip,
             ptp_dict["status"].get("gm_id") or cfg.dba.ptp_gm_id,
         )

@@ -20,6 +20,8 @@ from app.api.v2 import router as v2_router
 from app.audio.alsa import get_usb_device_identity
 from app.audio.camilladsp import (
     CamillaDSPManager,
+    check_dba_tee_runtime,
+    disable_dba_tee_at_runtime,
     get_effective_max_volume,
     get_hard_max_volume,
     reap_orphan_camilladsp,
@@ -36,7 +38,7 @@ from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
 from app.network.manager import NetworkManager
 from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
-from app.renderers.aes67_tx import AES67Transmitter
+from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.health import HealthMonitor
 from app.system.logger import Rolling500FileHandler
 from app.system.monitor import (
@@ -202,7 +204,7 @@ async def lifespan(app: FastAPI):
                     aes67_tx.start,
                     cfg.dba,
                     cfg.ptp,
-                    "hw:Loopback,1,1",
+                    TEE_SOURCE,  # the copy of the DAC stream from the DBA tee
                     origin_ip,
                     gm_id,
                 )
@@ -438,6 +440,16 @@ async def lifespan(app: FastAPI):
         """Grade health every 2 s and log yellow/red events, even with no browser open."""
         while True:
             await asyncio.sleep(2.0)
+            try:
+                # DBA Master: if CamillaDSP gave up on the DAC + AES67 tee, go back to the DAC alone
+                # and restart the players, so a broken rear feed can never keep the music off.
+                tee_abort = await asyncio.to_thread(check_dba_tee_runtime)
+                if tee_abort:
+                    disable_dba_tee_at_runtime(tee_abort)
+                    await asyncio.to_thread(orchestrator.start_enabled_renderers, config_store.get())
+                    logger.warning("DBA Master: audio pipeline re-applied without the tee; players restarted.")
+            except Exception as exc:
+                logger.warning("DBA tee watchdog failed: %s", exc)
             try:
                 cur_cfg = config_store.get()
                 health = await get_audio_health(app.state, cur_cfg)

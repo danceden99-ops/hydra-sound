@@ -21,7 +21,7 @@ from app.audio.alsa import (
 )
 from app.audio.eq import compute_max_boost_db
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
-from app.system.os_tuning import CAMILLA_LOG_PATH, ensure_runtime_dirs
+from app.system.os_tuning import CAMILLA_LOG_PATH, RUNTIME_DIR, ensure_runtime_dirs
 
 logger = logging.getLogger(__name__)
 
@@ -47,18 +47,23 @@ def multichannel_config():
 
 
 DBA_TEE_PCM = "hydra_dba_out"
-DBA_TEE_LOOPBACK = "hw:Loopback,0,1"
-# Set when the DAC + loopback copy could not be opened. Playback then goes to the DAC alone,
-# so streaming never depends on the DBA loopback feed (the rear sub stays silent instead).
+# The AES67 sender listens here for the copy of the DAC stream (see scripts/dba_tee_sink.py).
+DBA_TEE_SOCKET = RUNTIME_DIR / "dba_tee.sock"
+DBA_TEE_SINK = Path(__file__).resolve().parents[3] / "scripts" / "dba_tee_sink.py"
+# Set when the DAC + tee could not be opened at startup. Playback then goes to the DAC alone,
+# so streaming never depends on the DBA feed (the rear sub stays silent instead).
 tee_failure: str = ""
+# Set when CamillaDSP failed while playing through the tee. Unlike ``tee_failure`` it is not
+# cleared by a reconfigure: the tee stays off until Hydra Sound restarts.
+tee_runtime_failure: str = ""
 
 
-def dba_tee_config():
+def dba_tee_config(include_failed: bool = False):
     """The current HydraConfig when this box is a DBA Master whose output must also feed the AES67 sender.
 
-    The sender records ``hw:Loopback,1,1``; CamillaDSP has to write the same audio into
-    ``hw:Loopback,0,1`` next to the DAC, or the rear subwoofer receives digital silence.
-    Multichannel mode has its own AES67 buses (``hydra_out``), so it is excluded here.
+    CamillaDSP plays to ``hydra_dba_out``: the DAC, plus a copy of every frame piped to the AES67
+    sender (ALSA ``file`` plugin -> dba_tee_sink.py -> Unix socket), or the rear subwoofer gets
+    nothing. Multichannel mode has its own AES67 buses (``hydra_out``), so it is excluded here.
     """
     if _config_provider is None:
         return None
@@ -66,7 +71,8 @@ def dba_tee_config():
         cfg = _config_provider()
     except Exception:
         return None
-    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False) or tee_failure:
+    failed = tee_failure or tee_runtime_failure
+    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False) or (failed and not include_failed):
         return None
     if getattr(cfg.system, "node_role", "") != "master" or not getattr(cfg.dba, "enabled", False):
         return None
@@ -84,14 +90,11 @@ def dba_slave_config():
     return cfg if cfg is not None and getattr(cfg.system, "node_role", "") == "slave_dba" else None
 
 
-def probe_dba_tee(timeout_s: float = 6.0) -> str:
-    """Try to open the DAC + loopback copy for one second. Returns "" when it works, else the reason.
-
-    "Device busy" is not a failure of the copy itself (another stream holds the DAC), so it passes.
-    """
+def _probe_pcm(device: str, timeout_s: float = 6.0) -> str:
+    """Play one second of silence to an ALSA device. Returns "" on success (or busy), else the reason."""
     try:
         proc = subprocess.run(
-            ["aplay", "-q", "-D", DBA_TEE_PCM, "-t", "raw", "-f", "S32_LE", "-r", "96000", "-c", "2", "-d", "1", "/dev/zero"],
+            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S32_LE", "-r", "96000", "-c", "2", "-d", "1", "/dev/zero"],
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -100,49 +103,106 @@ def probe_dba_tee(timeout_s: float = 6.0) -> str:
     except FileNotFoundError:
         return ""
     except subprocess.TimeoutExpired:
-        return f"aplay -D {DBA_TEE_PCM} did not finish within {timeout_s:.0f}s"
+        return f"aplay -D {device} did not finish within {timeout_s:.0f}s"
     if proc.returncode == 0:
         return ""
     err = (proc.stderr or proc.stdout or "").strip().replace("\n", " | ")[:300]
     if "busy" in err.lower():
         return ""
-    return f"aplay -D {DBA_TEE_PCM} failed (rc={proc.returncode}): {err}"
+    return f"aplay -D {device} failed (rc={proc.returncode}): {err}"
 
 
-def render_dba_tee_pcm(dac_device: str, loopback: str = DBA_TEE_LOOPBACK) -> str:
-    """asound.conf section for ``hydra_dba_out``: stereo in, copied to the DAC and to the loopback.
+def probe_dba_tee(timeout_s: float = 6.0) -> str:
+    """Play one second through the DAC + tee. Returns "" when it works, else the reason.
 
-    plug (format/rate) -> route (2 -> 4 channels, L/R copied) -> multi (DAC + loopback).
+    "Device busy" is not a failure of the copy itself (another stream holds the DAC), so it passes.
     """
+    return _probe_pcm(DBA_TEE_PCM, timeout_s)
+
+
+def tee_sink_command(sink: Path | None = None, sock: Path | None = None) -> str:
+    """Shell command the ALSA file plugin runs (popen) to receive the copy of the DAC stream."""
+    import shutil
+
+    py = shutil.which("python3") or "/usr/bin/python3"
+    return f"exec {py} -I -S {sink or DBA_TEE_SINK} {sock or DBA_TEE_SOCKET}"
+
+
+def diagnose_dba_tee(dac_device: str) -> str:
+    """After a failed tee test: does the DAC open on its own, and is the tee sink in place?"""
+    dac = _probe_pcm(dac_device, 4.0)
+    sink = "ok" if DBA_TEE_SINK.exists() else f"missing ({DBA_TEE_SINK})"
+    return f"DAC alone ({dac_device}): {dac or 'ok'}; tee sink script: {sink}; command: {tee_sink_command()}"
+
+
+def render_dba_tee_pcm(dac_device: str, sink_cmd: str | None = None) -> str:
+    """asound.conf section for ``hydra_dba_out``: the DAC, with a copy of every frame for AES67.
+
+    plug (format/rate) -> file (slave = the DAC). alsa-lib's ``file`` plugin writes each frame it
+    passes to the DAC into a pipe to ``dba_tee_sink.py`` (WAV header first, so the sink knows the
+    format). The copy is clocked by the DAC itself: no ALSA loopback, no second clock, no drift.
+    """
+    cmd = (sink_cmd or tee_sink_command()).replace('"', "")
     return (
         f"pcm.{DBA_TEE_PCM} {{\n"
         "    type plug\n"
-        f'    slave.pcm "{DBA_TEE_PCM}_route"\n'
+        f'    slave.pcm "{DBA_TEE_PCM}_tee"\n'
         "}\n"
-        f"pcm.{DBA_TEE_PCM}_route {{\n"
-        "    type route\n"
-        f'    slave.pcm "{DBA_TEE_PCM}_multi"\n'
-        "    slave.channels 4\n"
-        "    ttable.0.0 1\n"
-        "    ttable.1.1 1\n"
-        "    ttable.0.2 1\n"
-        "    ttable.1.3 1\n"
+        f"pcm.{DBA_TEE_PCM}_tee {{\n"
+        "    type file\n"
+        f'    slave.pcm "{dac_device}"\n'
+        f'    file "|{cmd}"\n'
+        '    format "wav"\n'
         "}\n"
-        f"pcm.{DBA_TEE_PCM}_multi {{\n"
-        "    type multi\n"
-        f'    slaves.dac.pcm "{dac_device}"\n'
-        "    slaves.dac.channels 2\n"
-        f'    slaves.lb.pcm "{loopback}"\n'
-        "    slaves.lb.channels 2\n"
-        "    bindings.0.slave dac\n"
-        "    bindings.0.channel 0\n"
-        "    bindings.1.slave dac\n"
-        "    bindings.1.channel 1\n"
-        "    bindings.2.slave lb\n"
-        "    bindings.2.channel 0\n"
-        "    bindings.3.slave lb\n"
-        "    bindings.3.channel 1\n"
-        "}\n"
+    )
+
+
+_tee_watch: dict = {"offset": None, "head": b""}
+TEE_ABORT_MARKERS = ("Aborting playback after too many write attempts",)
+
+
+def check_dba_tee_runtime(log_path: Path = CAMILLA_LOG_PATH) -> str:
+    """Scan new CamillaDSP log lines; return the line when playback through the tee aborted.
+
+    Called every 2 s by the health loop. Only a Master playing through the tee is checked. Each
+    CamillaDSP spawn rewrites the log, recognised by its first line (version + start time).
+    """
+    if dba_tee_config() is None:
+        _tee_watch["offset"] = None
+        return ""
+    try:
+        with log_path.open("rb") as fh:
+            head = fh.read(120)
+            size = fh.seek(0, os.SEEK_END)
+            off = _tee_watch["offset"]
+            if off is None:
+                off = size  # first look: skip what was logged before the tee was watched
+            elif head != _tee_watch["head"] or size < off:
+                off = 0  # a new CamillaDSP spawn: read its whole (short) log
+            _tee_watch["offset"], _tee_watch["head"] = size, head
+            if size <= off:
+                return ""
+            fh.seek(off)
+            text = fh.read(min(size - off, 1_000_000)).decode("utf-8", "replace")
+    except FileNotFoundError:
+        _tee_watch["offset"], _tee_watch["head"] = 0, b""  # no spawn yet: read the first one in full
+        return ""
+    except OSError:
+        return ""
+    for ln in text.splitlines():
+        if any(m in ln for m in TEE_ABORT_MARKERS):
+            return ln.strip()
+    return ""
+
+
+def disable_dba_tee_at_runtime(reason: str) -> None:
+    """Turn the tee off until Hydra Sound restarts (the caller re-applies the audio pipeline)."""
+    global tee_runtime_failure
+    tee_runtime_failure = reason
+    logger.warning(
+        "DBA Master: CamillaDSP failed while playing through the DAC + AES67 tee (%s). Switching to the DAC "
+        "only until Hydra Sound restarts; the rear subwoofer gets no audio meanwhile.",
+        reason,
     )
 
 
@@ -747,19 +807,20 @@ class CamillaDSPManager:
         if dba_tee_config() is not None:
             # The tee PCM must exist in asound.conf before it can be tested, so write it first.
             self._write_asound_conf(audio_cfg, asound_conf_path)
-            reason = probe_dba_tee()
-            from app.system.dba_diag import loopback_clock_lines
-
-            logger.info("DBA Master tee test: %s", reason or "ok (DAC + loopback copy opened)")
-            for ln in loopback_clock_lines():
-                logger.info("DBA Master loopback: %s", ln.strip())
+            reason = probe_dba_tee() if DBA_TEE_SINK.exists() else f"tee sink script missing: {DBA_TEE_SINK}"
+            logger.info(
+                "DBA Master tee test: %s", reason or f"ok (DAC + AES67 copy opened; sink {tee_sink_command()})"
+            )
             if reason:
                 tee_failure = reason
+                logger.warning("DBA Master tee diagnosis: %s", diagnose_dba_tee(audio_cfg.device_id))
                 logger.warning(
-                    "DBA Master: the DAC + loopback copy cannot be opened (%s). Playing to the DAC only; "
+                    "DBA Master: the DAC + AES67 tee cannot be opened (%s). Playing to the DAC only; "
                     "the rear subwoofer will get no audio until this is fixed.",
                     reason,
                 )
+        elif tee_runtime_failure:
+            logger.warning("DBA Master tee stays off since a playback failure: %s", tee_runtime_failure)
         _atomic_write_text(
             self.template_path,
             self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg),
@@ -774,7 +835,9 @@ class CamillaDSPManager:
                 d.subsonic_hpf_enabled, len([b for b in d.peq_bands if b.enabled]), d.aes67_sample_rate,
             )
         elif dba_tee_config() is not None:
-            logger.info("DBA Master output tee: DSP -> %s + %s", audio_cfg.device_id, DBA_TEE_LOOPBACK)
+            logger.info(
+                "DBA Master output tee: DSP -> %s + copy to the AES67 sender (%s)", audio_cfg.device_id, DBA_TEE_SOCKET
+            )
         if usb_safety_mute_needed(audio_cfg, volume_cfg):
             self.write_statefile(-80.0, True)
         else:
