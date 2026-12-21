@@ -207,6 +207,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature("volume", "Volume", "configure/output"),
     Feature("room_eq", "Room EQ / FIR", "configure/output", enabled_path="eq.enabled"),
     Feature("network_sync", "Network & sync", "configure/network"),
+    Feature("cluster", "Leader & followers", "configure/cluster"),
     Feature("ir", "IR remote", "configure/remote"),
     Feature("home_assistant", "Home Assistant", "configure/remote"),
     Feature("calibration_plan", "Calibration plan", "calibrate/plan"),
