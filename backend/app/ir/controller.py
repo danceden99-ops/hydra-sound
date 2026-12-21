@@ -31,11 +31,13 @@ FLIRC_ACTION_TO_KEY = {
     "input_select": "f10",
     "input_release": "f11",
     "input_toggle": "f12",
+    "profile_cycle": "f9",
 }
 
 _EV_KEY = 0x01
 _EV_MSC = 0x04
 _MSC_SCAN = 0x04
+_KEY_F9 = 67
 _KEY_F10 = 68
 _KEY_F11 = 87
 _KEY_F12 = 88
@@ -234,6 +236,8 @@ class IRManager:
                             action = "input_release"
                         elif code == _KEY_F12:
                             action = "input_toggle"
+                        elif code == _KEY_F9:
+                            action = "profile_cycle"
                     if not action:
                         continue
                     now = time.monotonic()

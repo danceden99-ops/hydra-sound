@@ -9,7 +9,7 @@ import { loadDevices } from "../../core/audio-info.js";
 import { get } from "../../core/api.js";
 import { dbaStatusClass, dbaStatusText, slaveLine } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
-import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
+import { eqQuickSelect, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
 let selected = null; // no panel until a block is clicked; clicking it again closes it
 
@@ -108,12 +108,13 @@ const dbaNode = () => {
 export function mount(el) {
   const vol = volumeControl();
   const eqq = eqQuickSelect();
+  const prof = profileQuickSelect();
   const release = releaseLockButton();
   const flow = h("div", { class: "flow", id: "flow" });
   const chips = h("div", { id: "source-chips" });
   const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
-  const controls = h("div", { class: "controls" }, vol?.el, eqq?.el, release.el);
+  const controls = h("div", { class: "controls" }, vol?.el, prof.el, eqq?.el, release.el);
 
   clear(
     el,
@@ -243,6 +244,7 @@ export function mount(el) {
   renderPanel();
   vol?.update(state.status);
   release.update(state.status);
+  prof.update(state.status);
 
   pollDba();
   const dbaTimer = setInterval(pollDba, 3000);
@@ -253,6 +255,7 @@ export function mount(el) {
       vol?.update(state.status);
       eqq?.update(state.status);
       release.update(state.status);
+      prof.update(state.status);
       if (selected === "source" || selected === "lock") renderPanel();
     } else if (kind === "config" || kind === "pending") {
       renderFlow();

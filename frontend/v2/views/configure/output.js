@@ -9,6 +9,7 @@ import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { mountMultichannel } from "./multichannel.js";
+import { mountProfiles } from "./profiles.js";
 
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
 const BITS = [16, 24, 32];
@@ -207,7 +208,11 @@ export function mount(el) {
   const summary = h("div", { class: "pathsummary", id: "path-summary" });
   const yamlBox = h("div", { class: "yaml" });
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
-  clear(el, h("h2", {}, "Output & DSP"), summary, body, mcHost, yamlBox);
+  const profHost = h("div", { class: "blocks", id: "profiles-host" });
+  clear(el, h("h2", {}, "Output & DSP"), summary, body, profHost, mcHost, yamlBox);
+  // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
+  const renderProfiles =
+    featureAvailable("output_dsp") && state.config?.system?.node_role !== "slave_dba" ? mountProfiles(profHost) : () => {};
   // Multichannel needs CamillaDSP and a real output; not offered on a rear slave or AES67 bridge.
   const mcAvailable = () => featureAvailable("output_dsp") && featureAvailable("room_eq") && state.config?.system?.node_role !== "slave_dba";
   const renderMc = mcAvailable() ? mountMultichannel(mcHost) : () => {};
@@ -261,6 +266,7 @@ export function mount(el) {
       renderSummary();
       if (!mcHost.contains(document.activeElement) || document.activeElement === document.body) renderMc();
       if (kind === "config" && yamlShown) renderYaml();
+      if (kind === "config" && !profHost.contains(document.activeElement)) renderProfiles();
     } else if (kind === "status") {
       renderSummary();
       const cap = `${state.status?.hard_max_volume ?? ""}/${state.status?.effective_max_volume ?? ""}`;

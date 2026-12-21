@@ -632,6 +632,12 @@ class USBInputRenderer(RendererAdapter):
                 "error": f"Output busy (locked by {ev_res.get('active_source') or 'another source'}).",
             }
 
+        if getattr(orchestrator, "profile_hook", None) is not None:
+            # DSP profiles: the input type decides the profile (e.g. S/PDIF from the AVR = Home Theater).
+            cfg = await orchestrator.profile_hook("input", eff_type, cfg)
+            uc = cfg.renderers.usb_input
+            needs_dsp = orchestrator.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
+
         mode = ""
         if uc.route_to_output and not uc.forward_aes67:
             if needs_dsp:
@@ -756,6 +762,8 @@ class USBInputRenderer(RendererAdapter):
     async def deactivate_routing(self, cfg: HydraConfig, orchestrator) -> dict[str, object]:
         """Stop input capture/relay/AES67 TX and release the priority lock back to streaming."""
         was_active = self.active_routing
+        if was_active and getattr(orchestrator, "profile_hook", None) is not None:
+            cfg = await orchestrator.profile_hook("release", None, cfg)  # back to the default profile
         self._relay.stop()
         self.active_routing = False
         self.active_mode = ""

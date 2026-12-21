@@ -42,6 +42,7 @@ from app.audio.eq import (
     target_curve_db,
 )
 from app.audio.pipeline import has_alsa_cdsp
+from app.audio.profiles import status as dsp_profile_status
 from app.audio.testtones import (
     MAX_TONE_BYTES,
     MAX_TONE_FILES,
@@ -181,6 +182,7 @@ async def get_status(request: Request) -> dict:
         "eq": cfg.eq.model_dump(),
         "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
         "crossover_safety": _crossover_safety(cfg),
+        "dsp_profile": dsp_profile_status(cfg),
         "hardware_volume_error": state.volume_controller.hardware_error,
         "volume_fallback_notice": state.volume_controller.fallback_notice,
         "test_tone_active": _is_test_tone_running(state),
