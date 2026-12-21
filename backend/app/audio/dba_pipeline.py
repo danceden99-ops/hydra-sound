@@ -116,8 +116,13 @@ def build_rear_dba_camilladsp_config(
     volume_cfg: VolumeConfig,
     sample_rate: int = 96000,
     capture_device: str = "hw:Loopback,1,0",
+    use_alsa_cdsp: bool = False,
 ) -> dict:
-    """Build the Rear DBA CamillaDSP configuration dictionary (Section 4.1 & 9.1)."""
+    """Build the Rear DBA CamillaDSP configuration dictionary (Section 4.1 & 9.1).
+
+    With ``use_alsa_cdsp`` the audio arrives on stdin from the alsa_cdsp plugin (the Slave's
+    AES67 player writes to the ``camilladsp`` PCM) instead of from a loopback capture device.
+    """
     out_fmt, dither_bits = resolve_output_format(audio_cfg)
 
     if dba_cfg.stereo_dba:
@@ -238,17 +243,17 @@ def build_rear_dba_camilladsp_config(
         {"type": "Filter", "channels": [0, 1], "names": filter_names_common},
     ]
 
+    capture: dict = (
+        {"type": "Stdin", "channels": "$channels$", "format": "$format$"}
+        if use_alsa_cdsp
+        else {"type": "Alsa", "channels": 2, "device": capture_device, "format": "S32_LE"}
+    )
     return {
         "devices": {
             "samplerate": sample_rate,
-            "chunksize": 1024,
+            "chunksize": 2048 if use_alsa_cdsp else 1024,
             "enable_rate_adjust": False,
-            "capture": {
-                "type": "Alsa",
-                "channels": 2,
-                "device": capture_device,
-                "format": "S32_LE",
-            },
+            "capture": capture,
             "playback": {
                 "type": "Alsa",
                 "channels": 2,

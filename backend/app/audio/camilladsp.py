@@ -46,6 +46,78 @@ def multichannel_config():
     return cfg if cfg is not None and getattr(getattr(cfg, "multichannel", None), "enabled", False) else None
 
 
+DBA_TEE_PCM = "hydra_dba_out"
+DBA_TEE_LOOPBACK = "hw:Loopback,0,1"
+
+
+def dba_tee_config():
+    """The current HydraConfig when this box is a DBA Master whose output must also feed the AES67 sender.
+
+    The sender records ``hw:Loopback,1,1``; CamillaDSP has to write the same audio into
+    ``hw:Loopback,0,1`` next to the DAC, or the rear subwoofer receives digital silence.
+    Multichannel mode has its own AES67 buses (``hydra_out``), so it is excluded here.
+    """
+    if _config_provider is None:
+        return None
+    try:
+        cfg = _config_provider()
+    except Exception:
+        return None
+    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False):
+        return None
+    if getattr(cfg.system, "node_role", "") != "master" or not getattr(cfg.dba, "enabled", False):
+        return None
+    return cfg
+
+
+def dba_slave_config():
+    """The current HydraConfig when this box is a DBA Slave, whose AES67 stream feeds the rear subs."""
+    if _config_provider is None:
+        return None
+    try:
+        cfg = _config_provider()
+    except Exception:
+        return None
+    return cfg if cfg is not None and getattr(cfg.system, "node_role", "") == "slave_dba" else None
+
+
+def render_dba_tee_pcm(dac_device: str, loopback: str = DBA_TEE_LOOPBACK) -> str:
+    """asound.conf section for ``hydra_dba_out``: stereo in, copied to the DAC and to the loopback.
+
+    plug (format/rate) -> route (2 -> 4 channels, L/R copied) -> multi (DAC + loopback).
+    """
+    return (
+        f"pcm.{DBA_TEE_PCM} {{\n"
+        "    type plug\n"
+        f'    slave.pcm "{DBA_TEE_PCM}_route"\n'
+        "}\n"
+        f"pcm.{DBA_TEE_PCM}_route {{\n"
+        "    type route\n"
+        f'    slave.pcm "{DBA_TEE_PCM}_multi"\n'
+        "    slave.channels 4\n"
+        "    ttable.0.0 1\n"
+        "    ttable.1.1 1\n"
+        "    ttable.0.2 1\n"
+        "    ttable.1.3 1\n"
+        "}\n"
+        f"pcm.{DBA_TEE_PCM}_multi {{\n"
+        "    type multi\n"
+        f'    slaves.dac.pcm "{dac_device}"\n'
+        "    slaves.dac.channels 2\n"
+        f'    slaves.lb.pcm "{loopback}"\n'
+        "    slaves.lb.channels 2\n"
+        "    bindings.0.slave dac\n"
+        "    bindings.0.channel 0\n"
+        "    bindings.1.slave dac\n"
+        "    bindings.1.channel 1\n"
+        "    bindings.2.slave lb\n"
+        "    bindings.2.channel 0\n"
+        "    bindings.3.slave lb\n"
+        "    bindings.3.channel 1\n"
+        "}\n"
+    )
+
+
 def _mc_build(cfg, input_id: str, **kwargs) -> dict:
     from app.audio.multichannel import (
         build_multichannel_camilladsp_config,
@@ -301,6 +373,18 @@ def build_camilladsp_config(
     eq_cfg: RoomEQConfig | None = None,
 ) -> dict:
     """Build a 64-bit float internal precision CamillaDSP YAML dictionary."""
+    slave_cfg = dba_slave_config() if use_alsa_cdsp else None
+    if slave_cfg is not None:
+        # DBA Slave: delay, trim, low-pass and modal PEQ for the rear subs run in CamillaDSP.
+        from app.audio.dba_pipeline import build_rear_dba_camilladsp_config
+
+        return build_rear_dba_camilladsp_config(
+            slave_cfg.dba,
+            audio_cfg,
+            volume_cfg,
+            sample_rate=slave_cfg.dba.aes67_sample_rate,
+            use_alsa_cdsp=True,
+        )
     preset = eq_cfg.get_active_preset() if (eq_cfg and eq_cfg.has_active_processing()) else None
     has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
     fir_rate = preset.impulse_sample_rate if (has_fir and preset and preset.impulse_sample_rate) else None
@@ -323,9 +407,15 @@ def build_camilladsp_config(
         if len(card_dev) == 2:
             playback_device = f"hdmi:CARD={card_dev[0]},DEV={card_dev[1]}"
 
+    tee_cfg = dba_tee_config() if use_alsa_cdsp else None
+    if tee_cfg is not None:
+        playback_device = DBA_TEE_PCM
+
     if use_alsa_cdsp:
         if fir_rate is not None:
             samplerate_val: int | str = fir_rate
+        elif tee_cfg is not None:
+            samplerate_val = tee_cfg.dba.aes67_sample_rate  # the sender records at this fixed rate
         elif audio_cfg.resample_enabled:
             samplerate_val = audio_cfg.resample_rate
         else:
@@ -351,7 +441,7 @@ def build_camilladsp_config(
                 "format": target_format,
             },
         }
-        if audio_cfg.resample_enabled or fir_rate is not None:
+        if audio_cfg.resample_enabled or fir_rate is not None or tee_cfg is not None:
             devices["resampler"] = {"type": "Synchronous"}
             devices["capture_samplerate"] = "$samplerate$"
     else:
@@ -628,6 +718,17 @@ class CamillaDSPManager:
             self.template_path,
             self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg),
         )
+        slave = dba_slave_config()
+        if slave is not None:
+            d = slave.dba
+            logger.info(
+                "DBA Slave rear DSP written to the alsa_cdsp template: delay=%.2fms trim=%.1fdB polarity_inv=%s "
+                "lowpass=%.0fHz/%s hpf=%s peq_bands=%d rate=%dHz",
+                d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, d.lowpass_hz, d.lowpass_slope,
+                d.subsonic_hpf_enabled, len([b for b in d.peq_bands if b.enabled]), d.aes67_sample_rate,
+            )
+        elif dba_tee_config() is not None:
+            logger.info("DBA Master output tee: DSP -> %s + %s", audio_cfg.device_id, DBA_TEE_LOOPBACK)
         if usb_safety_mute_needed(audio_cfg, volume_cfg):
             self.write_statefile(-80.0, True)
         else:
@@ -658,6 +759,8 @@ class CamillaDSPManager:
             f'-s "{self.statefile_path}" -o "{CAMILLA_LOG_PATH}" ]\n'
             "}\n"
         )
+        if dba_tee_config() is not None:
+            asound_body += "\n" + render_dba_tee_pcm(audio_cfg.device_id)
         write_output_pcm_conf(asound_conf_path, asound_body)
 
     async def swap_dsp_config_live(

@@ -72,7 +72,7 @@ from app.system.backup import (
     restore_backup_bytes,
     save_backup_to_server,
 )
-from app.system.dba_diag import clock_snapshot, collect_dba_diagnostics
+from app.system.dba_diag import clock_snapshot, collect_dba_diagnostics, delay_summary
 from app.system.diagnostics import (
     XRUNS,
     CamillaLogWatcher,
@@ -1485,17 +1485,22 @@ async def _sync_dba_fir_latency(state, cfg: HydraConfig, push_to_slave: bool = T
     fir_ms, fir_type = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
     old_fir = float(cfg.dba.front_extra_latency_ms or 0.0)
     if abs(fir_ms - old_fir) < 0.01:
+        logger.debug("DBA delay [front FIR sync]: no change (FIR %.2fms, %s)", fir_ms, delay_summary(cfg.dba))
         return fir_ms
 
+    old_rear = float(cfg.dba.rear_delay_ms)
     cfg.dba.front_extra_latency_ms = fir_ms
     cfg.dba.rear_delay_ms = round(max(0.0, cfg.dba.rear_delay_ms + (fir_ms - old_fir)), 2)
     state.config_store.save(cfg)
     logger.info(
-        "DBA Front FIR latency adjusted: type=%s (%.2fms -> %.2fms); rear_delay_ms=%.2fms.",
+        "DBA delay [front FIR sync, role=%s]: FIR type=%s %.2fms -> %.2fms, rear_delay %.2fms -> %.2fms; %s",
+        cfg.system.node_role,
         fir_type,
         old_fir,
         fir_ms,
+        old_rear,
         cfg.dba.rear_delay_ms,
+        delay_summary(cfg.dba),
     )
     if push_to_slave and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.paired_slave_ip:
         try:
@@ -1997,6 +2002,7 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
                 aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
                 rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
             )
+            logger.info("DBA delay [recompute from room size, fir=%.2fms]: %s", fir_ms, delay_summary(cfg.dba))
         elif payload.dba is not None:
             from app.audio.eq import get_active_eq_fir_latency_ms
 
@@ -2004,11 +2010,12 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
             cfg.dba.front_extra_latency_ms = fir_ms
         state.config_store.save(cfg)
         logger.info(
-            "DBA config updated: node_role=%s (was=%s), ptp_enabled=%s, interface=%s",
+            "DBA config updated: node_role=%s (was=%s), ptp_enabled=%s, interface=%s; %s",
             cfg.system.node_role,
             prev_role,
             cfg.ptp.enabled,
             cfg.ptp.interface,
+            delay_summary(cfg.dba),
         )
 
         if cfg.ptp.enabled and cfg.system.node_role in ("master", "slave_dba"):
@@ -2382,8 +2389,20 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     """Apply Rear DBA DSP profile locally (used by Master push or Slave GUI)."""
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
+    before = cfg.dba
     cfg.dba = payload
     state.config_store.save(cfg)
+    logger.info(
+        "DBA delay [profile received, role=%s]: rear_delay %.2fms -> %.2fms, front_fir %.2fms -> %.2fms, trim %.1f -> %.1fdB; %s",
+        cfg.system.node_role,
+        before.rear_delay_ms,
+        payload.rear_delay_ms,
+        before.front_extra_latency_ms,
+        payload.front_extra_latency_ms,
+        before.absorption_trim_db,
+        payload.absorption_trim_db,
+        delay_summary(payload),
+    )
     yaml_text = render_rear_dba_camilladsp_yaml(
         cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
     )
@@ -2445,9 +2464,10 @@ async def _apply_dba_master_and_slave(state, cfg: HydraConfig) -> dict:
             logger.warning("DBA Apply push to Slave %s failed: %s", cfg.dba.paired_slave_ip, exc)
 
     logger.info(
-        "DBA Apply completed (role=%s, delay=%.2fms, trim=%.1fdB, lpf=%sHz, peq_bands=%d, aes67_tx_started=%s, slave_ip=%s, slave_ok=%s).",
+        "DBA Apply completed (role=%s, delay=%.2fms [%s], trim=%.1fdB, lpf=%sHz, peq_bands=%d, aes67_tx_started=%s, slave_ip=%s, slave_ok=%s).",
         cfg.system.node_role,
         cfg.dba.rear_delay_ms,
+        delay_summary(cfg.dba),
         cfg.dba.absorption_trim_db,
         cfg.dba.lowpass_hz,
         len(cfg.dba.peq_bands),
@@ -2645,6 +2665,7 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     if payload.rear_delay_ms is not None:
+        logger.info("DBA delay [nudge]: rear_delay %.2fms -> %.2fms", cfg.dba.rear_delay_ms, payload.rear_delay_ms)
         cfg.dba.rear_delay_ms = round(payload.rear_delay_ms, 2)
     if payload.absorption_trim_db is not None:
         cfg.dba.absorption_trim_db = round(payload.absorption_trim_db, 2)

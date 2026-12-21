@@ -147,7 +147,29 @@ def _camilla_section() -> list[str]:
         if picked:
             lines.append(f"{name} devices:")
             lines += [f"  {ln}" for ln in picked[:16]]
+    lines += _camilla_dba_filters(path)
     return lines
+
+
+def _camilla_dba_filters(path) -> list[str]:
+    """The delay / gain / filter values CamillaDSP will actually run (names starting dba_ or delay)."""
+    try:
+        import yaml
+
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        return [f"active filters: unreadable ({exc})"]
+    filters = data.get("filters") or {}
+    out = ["active filters in camilladsp.yml (delay / trim / low-pass / PEQ):"]
+    found = False
+    for name, spec in filters.items():
+        if str(name).startswith(("dba_", "delay")) or (spec or {}).get("type") == "Delay":
+            out.append(f"  {name}: {spec.get('type')} {spec.get('parameters')}")
+            found = True
+    if not found:
+        out.append("  (none: this config has no DBA rear filters)")
+    out.append(f"pipeline steps: {len(data.get('pipeline') or [])}")
+    return out
 
 
 def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
@@ -158,6 +180,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         f"# clock: utc_epoch_s={snap['utc_epoch_s']} kernel_tai_minus_utc_s={snap['tai_minus_utc_s']} "
         f"role={cfg.system.node_role} dba_enabled={cfg.dba.enabled}"
     )
+    lines.append(f"# stored DBA delay: {delay_summary(cfg.dba)}")
     peer_ip = cfg.dba.paired_slave_ip if cfg.system.node_role == "master" else cfg.dba.paired_master_ip
     if peer_ip:
         lines.append(f"# {peer_clock_delta(peer_ip)}")
@@ -176,3 +199,21 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         lines += [f"#   {ln}" if ln.strip() else "#" for ln in body]
     lines.append("# ================================")
     return lines
+
+
+def delay_summary(dba) -> str:
+    """One line with every term of the rear delay, for the DBA delay log lines.
+
+    ``rear_delay_ms`` = alignment + front FIR latency, so the two parts show which one moved.
+    """
+    try:
+        rear = float(dba.rear_delay_ms)
+        fir = float(dba.front_extra_latency_ms or 0.0)
+        return (
+            f"rear_delay={rear:.2f}ms (alignment {rear - fir:.2f} + front_fir {fir:.2f}), "
+            f"trim={float(dba.absorption_trim_db):.1f}dB, pol_inv={bool(dba.polarity_inverted)}, "
+            f"room_length={float(dba.room_length_m):.2f}m, link_offset={float(dba.aes67_link_offset_ms):.2f}ms, "
+            f"rear_dac={float(dba.rear_dac_latency_ms):.2f}ms"
+        )
+    except Exception as exc:  # logging must never break a request
+        return f"(delay summary unavailable: {exc})"

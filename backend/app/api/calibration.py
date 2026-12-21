@@ -17,6 +17,7 @@ from app.api import routes as classic
 from app.config import HydraConfig
 from app.features import build_manifest
 from app.system.backup import list_server_backups
+from app.system.dba_diag import delay_summary
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -172,8 +173,15 @@ async def set_temporary(body: TempRequest, request: Request) -> dict:
             apply_value = value
         # Record first, then apply: if the box stops half-way, the ledger still knows the normal value.
         store.record(body.key, normal=normal, temp=value, step=body.step, label=spec.label)
+        if body.key.startswith("dba.") or spec.group == "eq":
+            logger.info(
+                "ledger: temporary %s requested (step=%s): value=%s normal=%s; before: %s",
+                body.key, body.step, apply_value, normal, delay_summary(cfg.dba),
+            )
         try:
             await _apply_group(request, spec.group, {body.key: apply_value})
+            if body.key.startswith("dba.") or spec.group == "eq":
+                logger.info("ledger: temporary %s applied; after: %s", body.key, delay_summary(state.config_store.get().dba))
         except HTTPException as exc:
             logger.warning("ledger: could not apply temporary %s: %s", body.key, exc.detail)
             if not existing:
@@ -236,8 +244,12 @@ async def restore(body: KeysRequest, request: Request) -> dict:
                 continue
             cfg: HydraConfig = state.config_store.get()
             values = {e["key"]: cal.restore_value(cfg, e["key"], e["normal"]) for e in items}
+            if group in ("dba", "eq"):
+                logger.info("restore: group %s values=%s; before: %s", group, values, delay_summary(cfg.dba))
             try:
                 await _apply_group(request, group, values)
+                if group in ("dba", "eq"):
+                    logger.info("restore: group %s applied; after: %s", group, delay_summary(state.config_store.get().dba))
             except HTTPException as exc:
                 logger.warning("restore: group %s failed: %s", group, exc.detail)
                 results += [{"key": e["key"], "status": "failed", "error": str(exc.detail)} for e in items]
@@ -342,6 +354,7 @@ async def accept_dba_analysis(body: DBAAcceptRequest, request: Request) -> dict:
             len(body.peq_bands),
             body.confirm_overwrite,
         )
+        logger.info("DBA analysis accept: values before: %s", delay_summary(cfg.dba))
         if cfg.system.node_role != "master":
             raise HTTPException(status_code=409, detail="Only the DBA master applies analyzer values.")
         snap = (store.marks().get("dba_analysis_applied") or {}).get("snapshot")
@@ -370,5 +383,9 @@ async def accept_dba_analysis(body: DBAAcceptRequest, request: Request) -> dict:
         warning = f"Saved here, but the rear node did not confirm ({slave.get('error') or 'no answer'}). It is re-sent when the link recovers."
     elif not cfg.dba.paired_slave_ip:
         warning = "No rear node is paired; the values are saved here only."
-    logger.info("DBA analysis accept: applied%s", f" (warning: {warning})" if warning else "")
+    logger.info(
+        "DBA analysis accept: applied%s; %s",
+        f" (warning: {warning})" if warning else "",
+        delay_summary(state.config_store.get().dba),
+    )
     return {"ok": True, "warning": warning, "dba": state.config_store.get().dba.model_dump(), "ledger": cal.ledger_view(store.ledger())}
