@@ -15,6 +15,7 @@ const LEARN = [
   ["input_select", "Input select"],
   ["input_release", "Input release"],
   ["input_toggle", "Input toggle"],
+  ["profile_cycle", "DSP profile (Music / Home Theater)"],
 ];
 
 const kv = (obj) =>
@@ -28,7 +29,7 @@ function irBlock() {
   const flirc = mode === "flirc";
   return block({
     sections: ["ir"],
-    skip: ["ir.gpio_pin", "ir.flirc_key_vol_up", "ir.flirc_key_vol_down", "ir.flirc_key_mute", "ir.flirc_key_input_select", "ir.flirc_key_input_release", "ir.flirc_key_input_toggle"],
+    skip: ["ir.gpio_pin", "ir.flirc_key_vol_up", "ir.flirc_key_vol_down", "ir.flirc_key_mute", "ir.flirc_key_input_select", "ir.flirc_key_input_release", "ir.flirc_key_input_toggle", "ir.flirc_key_profile_cycle"],
     id: "ir",
     title: "IR remote",
     summary: mode === "disabled" ? "Off" : mode === "gpio" ? `GPIO pin ${value("ir.gpio_pin")}` : "FLIRC USB receiver",
@@ -48,6 +49,7 @@ function irBlock() {
           text("@ir.flirc_key_input_select", "Input select key", { advanced: true }),
           text("@ir.flirc_key_input_release", "Input release key", { advanced: true }),
           text("@ir.flirc_key_input_toggle", "Input toggle key", { advanced: true }),
+          text("@ir.flirc_key_profile_cycle", "DSP profile key", { advanced: true, hint: "Cycles the DSP profiles (Music / Home Theater)." }),
         ]
       : [],
   });

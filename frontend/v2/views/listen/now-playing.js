@@ -4,7 +4,7 @@
 import { clear, h } from "../../core/dom.js";
 import { formatLine, sourceName } from "../../core/format.js";
 import { state, subscribe } from "../../core/store.js";
-import { eqQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
+import { eqQuickSelect, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
 export function mount(el) {
   const art = h("img", { class: "art", id: "np-art", alt: "Album cover", hidden: true });
@@ -17,6 +17,7 @@ export function mount(el) {
   const path = h("div", { class: "np-path", id: "np-path" });
   const vol = volumeControl();
   const eqq = eqQuickSelect();
+  const prof = profileQuickSelect();
   const release = releaseLockButton();
 
   clear(
@@ -29,7 +30,7 @@ export function mount(el) {
       h("div", { class: "np-meta" }, source, title, artist, album),
       h("dl", { class: "np-formats" }, h("dt", {}, "In"), h("dd", {}, inLine), h("dt", {}, "Out"), h("dd", {}, outLine)),
       path,
-      h("div", { class: "controls" }, vol?.el, eqq?.el, release.el)
+      h("div", { class: "controls" }, vol?.el, prof.el, eqq?.el, release.el)
     )
   );
 
@@ -59,6 +60,7 @@ export function mount(el) {
     vol?.update(st);
     eqq?.update(st);
     release.update(st);
+    prof.update(st);
   }
 
   update();

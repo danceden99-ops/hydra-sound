@@ -48,6 +48,10 @@ ADDED_KEYS = {
     "system": {"ui_preference", "ui_preference_chosen", "length_unit"},
     "renderers.vban": {"rate_match"},
     "renderers.aes67": {"rate_match"},
+    # v6.6.0 DSP profiles
+    "audio": {"latency_mode"},
+    "dba": {"rear_output_enabled"},
+    "ir": {"flirc_key_profile_cycle"},
 }
 
 
@@ -217,10 +221,10 @@ def test_classic_constructor_keywords_still_work() -> None:
 
 
 def test_bus_list_rules() -> None:
-    # Up to four buses (multichannel); bus1 first, unique ids bus1..bus4.
+    # Up to six buses (multichannel); bus1 first, unique ids bus1..bus6.
     assert len(HydraConfig.model_validate({"outputs": [{"id": "bus1"}, {"id": "bus2"}]}).outputs) == 2
     with pytest.raises(ValueError):
-        HydraConfig.model_validate({"outputs": [{"id": f"bus{i}"} for i in range(1, 6)]})
+        HydraConfig.model_validate({"outputs": [{"id": f"bus{i}"} for i in range(1, 8)]})
     with pytest.raises(ValueError):
         HydraConfig.model_validate({"outputs": [{"id": "bus1"}, {"id": "bus1"}]})
     with pytest.raises(ValueError):

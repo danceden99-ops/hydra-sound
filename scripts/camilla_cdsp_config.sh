@@ -29,6 +29,12 @@ if [[ "$RATE" -le 48000 ]]; then
 elif [[ "$RATE" -gt 96000 ]]; then
   CHUNKSIZE=4096
 fi
+# DSP profile latency mode: Hydra writes "# hydra-chunk-divisor: N" into the template (2 = low, 4 = lowest).
+DIV="$(sed -n 's/^# hydra-chunk-divisor: \([0-9][0-9]*\)$/\1/p' "$TMPL" | head -n 1)"
+if [[ -n "$DIV" && "$DIV" -gt 1 ]]; then
+  CHUNKSIZE=$(( CHUNKSIZE / DIV ))
+  if [[ "$CHUNKSIZE" -lt 64 ]]; then CHUNKSIZE=64; fi
+fi
 
 sed \
   -e "s/\\\$format\\\$/${FMT}/g" \

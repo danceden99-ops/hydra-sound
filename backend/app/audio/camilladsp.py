@@ -20,12 +20,13 @@ from app.audio.alsa import (
     supported_camilla_formats,
 )
 from app.audio.eq import compute_max_boost_db
+from app.audio.latency import chunk_frames, divisor
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 from app.system.os_tuning import CAMILLA_LOG_PATH, RUNTIME_DIR, ensure_runtime_dirs
 
 logger = logging.getLogger(__name__)
 
-# Multichannel (2 in / 4 out) switch. main.py points this at the config store; while it is
+# Multichannel (2 in / 6 out) switch. main.py points this at the config store; while it is
 # unset or multichannel is off, every method below behaves exactly as the stereo path.
 _config_provider = None
 
@@ -56,6 +57,8 @@ tee_failure: str = ""
 # Set when CamillaDSP failed while playing through the tee. Unlike ``tee_failure`` it is not
 # cleared by a reconfigure: the tee stays off until Hydra Sound restarts.
 tee_runtime_failure: str = ""
+# True once asound.conf holds the hydra_dba_out PCM (the line-input bridge can only use it then).
+tee_pcm_written: bool = False
 
 
 def dba_tee_config(include_failed: bool = False):
@@ -76,6 +79,8 @@ def dba_tee_config(include_failed: bool = False):
         return None
     if getattr(cfg.system, "node_role", "") != "master" or not getattr(cfg.dba, "enabled", False):
         return None
+    if not getattr(cfg.dba, "rear_output_enabled", True):
+        return None  # a DSP profile switched the rear subwoofer off
     return cfg
 
 
@@ -459,8 +464,13 @@ def build_camilladsp_config(
     capture_rate: int = 44100,
     use_alsa_cdsp: bool = False,
     eq_cfg: RoomEQConfig | None = None,
+    feed_dba_tee: bool = False,
 ) -> dict:
-    """Build a 64-bit float internal precision CamillaDSP YAML dictionary."""
+    """Build a 64-bit float internal precision CamillaDSP YAML dictionary.
+
+    ``feed_dba_tee`` (the line-input bridge): on a DBA Master also play through the DAC + AES67
+    tee, as the streaming path (alsa_cdsp) always does, so the rear subwoofer gets the line input too.
+    """
     slave_cfg = dba_slave_config() if use_alsa_cdsp else None
     if slave_cfg is not None:
         # DBA Slave: delay, trim, low-pass and modal PEQ for the rear subs run in CamillaDSP.
@@ -478,8 +488,11 @@ def build_camilladsp_config(
     fir_rate = preset.impulse_sample_rate if (has_fir and preset and preset.impulse_sample_rate) else None
 
     target_format, dither_bits = resolve_output_format(audio_cfg)
+    tee_cfg = dba_tee_config() if (use_alsa_cdsp or (feed_dba_tee and tee_pcm_written)) else None
     if fir_rate is not None:
         target_rate: int | str = fir_rate
+    elif tee_cfg is not None and not use_alsa_cdsp:
+        target_rate = tee_cfg.dba.aes67_sample_rate  # the AES67 sender sends at this fixed rate
     elif audio_cfg.resample_enabled:
         target_rate = audio_cfg.resample_rate
     else:
@@ -495,7 +508,6 @@ def build_camilladsp_config(
         if len(card_dev) == 2:
             playback_device = f"hdmi:CARD={card_dev[0]},DEV={card_dev[1]}"
 
-    tee_cfg = dba_tee_config() if use_alsa_cdsp else None
     if tee_cfg is not None:
         playback_device = DBA_TEE_PCM
 
@@ -509,9 +521,7 @@ def build_camilladsp_config(
         else:
             samplerate_val = "$samplerate$"
         chunksize_val: int | str = (
-            (1024 if samplerate_val <= 48000 else (4096 if samplerate_val > 96000 else 2048))
-            if isinstance(samplerate_val, int)
-            else "$chunksize$"
+            chunk_frames(samplerate_val, audio_cfg.latency_mode) if isinstance(samplerate_val, int) else "$chunksize$"
         )
         devices: dict = {
             "samplerate": samplerate_val,
@@ -533,9 +543,7 @@ def build_camilladsp_config(
             devices["resampler"] = {"type": "Synchronous"}
             devices["capture_samplerate"] = "$samplerate$"
     else:
-        chunksize = (
-            1024 if target_rate <= 48000 else (2048 if target_rate <= 96000 else 4096)
-        )
+        chunksize = chunk_frames(target_rate, audio_cfg.latency_mode)
         devices = {
             "samplerate": target_rate,
             "chunksize": chunksize,
@@ -553,7 +561,7 @@ def build_camilladsp_config(
                 "format": target_format,
             },
         }
-        if (audio_cfg.resample_enabled or fir_rate is not None) and capture_rate != target_rate:
+        if (audio_cfg.resample_enabled or fir_rate is not None or tee_cfg is not None) and capture_rate != target_rate:
             profile = RESAMPLER_PROFILES.get(
                 audio_cfg.resample_algorithm, RESAMPLER_PROFILES["SincVeryHigh"]
             )
@@ -711,10 +719,11 @@ def build_camilladsp_bridge_config(
         capture_rate=capture_rate,
         use_alsa_cdsp=False,
         eq_cfg=eq_cfg,
+        feed_dba_tee=True,
     )
     devices = cfg["devices"]
     target_rate = int(devices["samplerate"])
-    chunksize = 1024 if target_rate <= 48000 else (2048 if target_rate <= 96000 else 4096)
+    chunksize = chunk_frames(target_rate, audio_cfg.latency_mode)
     profile = RESAMPLER_PROFILES.get(
         audio_cfg.resample_algorithm, RESAMPLER_PROFILES["SincVeryHigh"]
     )
@@ -790,6 +799,10 @@ class CamillaDSPManager:
         dumped = yaml.safe_dump(data, sort_keys=False)
         for tok in ("$samplerate$", "$channels$", "$format$", "$chunksize$"):
             dumped = dumped.replace(f"'{tok}'", tok).replace(f'"{tok}"', tok)
+        div = divisor(audio_cfg.latency_mode)
+        if div > 1:
+            # camilla_cdsp_config.sh fills $chunksize$ from the stream rate and divides it by this.
+            dumped = f"# hydra-chunk-divisor: {div}\n" + dumped
         return dumped
 
     def configure_alsa_cdsp(
@@ -871,7 +884,9 @@ class CamillaDSPManager:
             f'-s "{self.statefile_path}" -o "{CAMILLA_LOG_PATH}" ]\n'
             "}\n"
         )
-        if dba_tee_config() is not None:
+        global tee_pcm_written
+        tee_pcm_written = dba_tee_config() is not None
+        if tee_pcm_written:
             asound_body += "\n" + render_dba_tee_pcm(audio_cfg.device_id)
         write_output_pcm_conf(asound_conf_path, asound_body)
 

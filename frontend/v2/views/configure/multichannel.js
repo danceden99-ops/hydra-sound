@@ -1,7 +1,7 @@
-// Configure -> Output & DSP -> Multichannel (2 in / 4 out).
+// Configure -> Output & DSP -> Multichannel (2 in / 6 out).
 //
 // Off by default: the block shows one switch and the page stays 1 in / 1 out. When on, it edits
-// the multichannel device, the clock, up to four output buses and the 2 x 4 routing grid.
+// the multichannel device, the clock, up to six output buses and the 2 x N routing grid.
 // Edits are one pending change ("multichannel": the whole draft) applied by the Apply bar
 // (section "multichannel" of POST /api/v2/apply); the draft is checked as you edit.
 
@@ -17,7 +17,7 @@ export const INPUTS = [
   ["input_a", "A", "Streaming sources"],
   ["input_b", "B", "Line / S/PDIF / USB input"],
 ];
-const MAX_BUSES = 4;
+const MAX_BUSES = 6;
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
 const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass"];
 export const ROLES = [
@@ -295,11 +295,11 @@ export function mountMultichannel(host) {
     const on = Boolean(mc.enabled);
     const pending = state.pending.has(MC_PATH);
     const toggleEl = h("span", { class: "switch" }, checkbox(on, (v) => edit((x) => { x.multichannel.enabled = v; }), { id: "mc-enabled" }), h("span", { class: "slider" }));
-    const head = h("header", {}, h("h3", {}, "Multichannel (2 in / 4 out)"), h("span", { class: "summary" }, describeDraft(d)));
+    const head = h("header", {}, h("h3", {}, "Multichannel (2 in / 6 out)"), h("span", { class: "summary" }, describeDraft(d)));
     const intro = h(
       "div",
       { class: "fields" },
-      h("label", { class: `field${pending ? " is-pending" : ""}` }, h("span", { class: "field-label" }, "Use multichannel routing", help("Route the streaming sources (Input A) and the line / S/PDIF / USB input (Input B) to up to four stereo output buses, each with its own Room EQ, trim, delay and polarity. One input plays at a time. Off keeps the normal single output.")), toggleEl)
+      h("label", { class: `field${pending ? " is-pending" : ""}` }, h("span", { class: "field-label" }, "Use multichannel routing", help("Route the streaming sources (Input A) and the line / S/PDIF / USB input (Input B) to up to six stereo output buses, each with its own Room EQ, trim, delay and polarity. One input plays at a time. Off keeps the normal single output.")), toggleEl)
     );
     if (!on) {
       clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."))));

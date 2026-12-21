@@ -205,3 +205,9 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .xo-fields input { width: 90px; }
 .note.bad { border-color: var(--danger); color: var(--danger); }
 .xo-route .mcgrid { margin: 8px 0; } .mcgrid td.bad { color: var(--danger); font-weight: 600; }
+.toast-warn { border-left-color: #d29922; }
+.proftable { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.proftable th, .proftable td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.proftable input[type="text"], .proftable select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px; }
+.proftable .badge { margin-left: 6px; }
+.proftable .btn { margin-right: 6px; }

@@ -29,7 +29,7 @@ expect(/Multichannel routing/.test(await p.textContent("#applybar")), "enabling 
 await p.selectOption("#mc-device", DEV);
 for (let i = 0; i < 3; i++) await p.click("#mc-add-bus");
 expect((await p.$$(".mcbus")).length === 4, "four buses after adding three");
-expect(!(await p.$("#mc-add-bus")), "no add button at four buses");
+expect(Boolean(await p.$("#mc-add-bus")), "add button still offered below six buses");
 // bus4 -> remote node over AES67
 await p.selectOption('select[data-bus-transport="bus4"]', "aes67");
 await p.waitForSelector('[data-bus="bus4"] input[aria-label$="multicast group"]');

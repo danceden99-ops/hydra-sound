@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.features import InstallProfile, UiPreference, apply_profile_to_config
 
+LatencyMode = Literal["standard", "low", "lowest"]
+
 
 class AudioOutputConfig(BaseModel):
     device_id: str = "hw:0,0"
@@ -38,6 +40,9 @@ class AudioOutputConfig(BaseModel):
     # Digital headroom (dB) kept free when resampling or EQ/FIR is active, so
     # inter-sample overs aren't clipped. Folded into the Software volume max limit.
     dsp_headroom_db: float = Field(default=3.0, ge=0.0, le=12.0)
+    # CamillaDSP block size (see app.audio.latency): "standard" ~21 ms blocks (best for FIR),
+    # "low" ~11 ms and "lowest" ~5 ms for video lip-sync (IIR EQ / crossovers, no long FIR).
+    latency_mode: LatencyMode = "standard"
 
 
 class VolumeConfig(BaseModel):
@@ -61,6 +66,7 @@ class IRConfig(BaseModel):
     flirc_key_input_select: str = "KEY_F10"
     flirc_key_input_release: str = "KEY_F11"
     flirc_key_input_toggle: str = "KEY_F12"
+    flirc_key_profile_cycle: str = "KEY_F9"
     gpio_keymap: dict[str, int] = Field(default_factory=dict)
 
 
@@ -370,6 +376,9 @@ class DBAConfig(BaseModel):
     """Double Bass Array (DBA) Master/Slave topology, room acoustics, and DSP settings."""
 
     enabled: bool = False
+    # Master only: send the audio to the rear DBA slave (a DSP profile can switch it off; the
+    # slave then idles). Off also lets the Master run at the source rate, not the AES67 rate.
+    rear_output_enabled: bool = True
     # Pairing metadata
     paired_slave_ip: str = ""
     paired_slave_hostname: str = ""
@@ -492,7 +501,7 @@ _SECTION_ORDER = (
 
 
 BusTransport = Literal["local", "aes67"]
-MULTICHANNEL_MAX_BUSES = 4
+MULTICHANNEL_MAX_BUSES = 6  # AES67 buses use loopback substreams 2..7 (snd-aloop has 8)
 MULTICHANNEL_RATES = (44100, 48000, 88200, 96000, 176400, 192000)
 
 
@@ -536,7 +545,7 @@ class OutputBusConfig(BaseModel):
 
     Names follow docs/Hydra Sound Multichannel Enhancement Architecture.md. Without
     multichannel there is exactly one active bus, ``bus1`` ("Main"). With multichannel on
-    (``HydraConfig.multichannel``) up to four buses are used; ``bus1``'s device and volume
+    (``HydraConfig.multichannel``) up to six buses are used; ``bus1``'s device and volume
     settings then act as the master settings (resampling, headroom, master volume) and the
     per-bus fields below choose where the bus goes and how it is trimmed. The DSP chain is
     derived from these settings (see ``app.audio.bus`` / ``app.audio.multichannel``).
@@ -587,7 +596,7 @@ ClockSource = Literal["follow_active", "input_a", "input_b"]
 
 
 class MultichannelConfig(BaseModel):
-    """2 stereo inputs / up to 4 stereo output buses (off by default: 1 in / 1 out).
+    """2 stereo inputs / up to 6 stereo output buses (off by default: 1 in / 1 out).
 
     Input A is the streaming sources (Spotify, Qobuz, AirPlay, ...); Input B is the
     Line / S/PDIF / USB / Dante input. One input plays at a time (the normal stream lock);
@@ -763,9 +772,101 @@ def is_legacy_config_dict(data: object) -> bool:
     )
 
 
+PROFILE_INPUTS = ("analog", "spdif")
+
+
+class DspProfileBus(BaseModel):
+    """What a DSP profile remembers for one output bus (never its crossover or destination)."""
+
+    eq_enabled: bool = False
+    eq_preset_id: str | None = None
+    trim_db: float = Field(default=0.0, ge=-40.0, le=0.0)
+    delay_ms: float = Field(default=0.0, ge=0.0, le=500.0)
+    muted: bool = False
+
+
+class DspProfileRear(BaseModel):
+    """The DBA rear subwoofer's DSP for one profile (run on the Slave; pushed on a switch).
+
+    Music can keep the DBA settings (inverted, absorption trim, modal PEQ) and Home Theater use
+    the same sub as a plain subwoofer (normal polarity, its own delay and PEQ).
+    """
+
+    rear_delay_ms: float = Field(default=14.49, ge=0.0, le=600.0)
+    front_extra_latency_ms: float = Field(default=0.0, ge=0.0, le=500.0)
+    absorption_trim_db: float = Field(default=-3.0, ge=-30.0, le=6.0)
+    polarity_inverted: bool = True
+    lowpass_hz: float = Field(default=80.0, ge=30.0, le=200.0)
+    lowpass_slope: Literal[12, 24, 48] = 24
+    subsonic_hpf_enabled: bool = True
+    subsonic_hpf_hz: float = Field(default=22.0, ge=10.0, le=40.0)
+    peq_bands: list[EQBand] = Field(default_factory=list)
+
+
+DBA_REAR_PROFILE_FIELDS = tuple(DspProfileRear.model_fields)
+
+
+class DspProfile(BaseModel):
+    """A named set of DSP settings (Music, Home Theater, ...); see app.audio.profiles.
+
+    ``captured`` is False until the profile has been active once: an uncaptured profile only
+    applies its latency / resampling / DBA fields and leaves the per-bus settings as they are.
+    """
+
+    id: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=1, max_length=40)
+    latency_mode: LatencyMode = "standard"
+    resample_enabled: bool | None = None  # None: leave as is
+    resample_rate: int | None = None
+    dba_rear_enabled: bool = True
+    captured: bool = False
+    buses: dict[str, DspProfileBus] = Field(default_factory=dict)
+    matrix: dict[str, list[str]] | None = None  # multichannel routing (input -> buses)
+    dba_rear: DspProfileRear | None = None  # DBA rear sub DSP (Master with DBA only)
+
+
+def _default_profiles() -> list[DspProfile]:
+    return [
+        DspProfile(id="music", name="Music", latency_mode="standard"),
+        DspProfile(id="home_theater", name="Home Theater", latency_mode="low", resample_enabled=False),
+    ]
+
+
+class ProfilesConfig(BaseModel):
+    """DSP profiles and when they switch (off by default: settings behave as before)."""
+
+    enabled: bool = False
+    active_id: str = "music"
+    # Used whenever no line input is selected (streaming sources) and after an input is released.
+    default_id: str = "music"
+    # Which profile a selected line input loads ("analog" / "spdif" -> profile id).
+    input_map: dict[str, str] = Field(default_factory=lambda: {"analog": "home_theater", "spdif": "home_theater"})
+    profiles: list[DspProfile] = Field(default_factory=_default_profiles)
+
+    @model_validator(mode="after")
+    def _check_refs(self) -> ProfilesConfig:
+        ids = [p.id for p in self.profiles]
+        if not ids:
+            raise ValueError("at least one DSP profile is needed")
+        if len(set(ids)) != len(ids):
+            raise ValueError("DSP profile ids must be unique")
+        if len(ids) > 8:
+            raise ValueError("at most 8 DSP profiles")
+        for ref in (self.active_id, self.default_id, *self.input_map.values()):
+            if ref not in ids:
+                raise ValueError(f"unknown DSP profile '{ref}'")
+        bad = set(self.input_map) - set(PROFILE_INPUTS)
+        if bad:
+            raise ValueError(f"unknown input(s) in the profile map: {', '.join(sorted(bad))}")
+        return self
+
+    def get(self, pid: str) -> DspProfile | None:
+        return next((p for p in self.profiles if p.id == pid), None)
+
+
 class HydraConfig(BaseModel):
     config_version: int = CONFIG_VERSION
-    # Bus 1 ("Main") always; up to four buses with multichannel (see MultichannelConfig).
+    # Bus 1 ("Main") always; up to six buses with multichannel (see MultichannelConfig).
     outputs: list[OutputBusConfig] = Field(default_factory=lambda: [OutputBusConfig()])
     multichannel: MultichannelConfig = Field(default_factory=MultichannelConfig)
     # Shared Room EQ / FIR preset library; a bus references one by id.
@@ -778,6 +879,7 @@ class HydraConfig(BaseModel):
     # DBA settings keep their storage; Bus 1's DBA role is derived from node_role.
     dba: DBAConfig = Field(default_factory=DBAConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
+    profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -794,7 +896,7 @@ class HydraConfig(BaseModel):
         ids = [b.id for b in value]
         allowed = {f"bus{i}" for i in range(1, MULTICHANNEL_MAX_BUSES + 1)}
         if len(set(ids)) != len(ids) or not set(ids) <= allowed:
-            raise ValueError("bus ids must be unique and one of bus1..bus4")
+            raise ValueError(f"bus ids must be unique and one of bus1..bus{MULTICHANNEL_MAX_BUSES}")
         return value
 
     @model_validator(mode="after")

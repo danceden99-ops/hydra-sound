@@ -1,4 +1,4 @@
-"""Multichannel routing: 2 stereo inputs, up to 4 stereo output buses (one input at a time).
+"""Multichannel routing: 2 stereo inputs, up to 6 stereo output buses (one input at a time).
 
 Off by default (``HydraConfig.multichannel.enabled``); everything here is only used when it
 is on. One CamillaDSP config does all of it:
@@ -33,6 +33,7 @@ from app.audio.camilladsp import (
     build_camilladsp_config,
     usb_safety_mute_needed,
 )
+from app.audio.latency import chunk_frames
 from app.config import (
     TWEETER_MIN_HPF_HZ,
     AudioOutputConfig,
@@ -266,7 +267,7 @@ def build_multichannel_camilladsp_config(
         rate_val: int | str = target if target is not None else "$samplerate$"
         devices: dict = {
             "samplerate": rate_val,
-            "chunksize": _chunksize(rate_val),
+            "chunksize": _chunksize(rate_val, master_dev.latency_mode),
             "enable_rate_adjust": False,
             "capture": {"type": "Stdin", "channels": "$channels$", "format": "$format$"},
         }
@@ -277,7 +278,7 @@ def build_multichannel_camilladsp_config(
         rate_i = int(target if target is not None else capture_rate)
         devices = {
             "samplerate": rate_i,
-            "chunksize": _chunksize(rate_i),
+            "chunksize": _chunksize(rate_i, master_dev.latency_mode),
             "enable_rate_adjust": True,
             "capture": {"type": "Alsa", "channels": 2, "device": capture_device, "format": capture_format},
         }
@@ -353,10 +354,10 @@ def build_multichannel_camilladsp_config(
     return {"devices": devices, "mixers": mixers, "filters": filters, "pipeline": pipeline}
 
 
-def _chunksize(rate: int | str) -> int | str:
+def _chunksize(rate: int | str, mode: str = "standard") -> int | str:
     if not isinstance(rate, int):
         return "$chunksize$"
-    return 1024 if rate <= 48000 else (2048 if rate <= 96000 else 4096)
+    return chunk_frames(rate, mode)
 
 
 # --------------------------------------------------------------------------- ALSA

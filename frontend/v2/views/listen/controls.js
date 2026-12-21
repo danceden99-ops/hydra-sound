@@ -131,6 +131,51 @@ export function eqQuickSelect() {
   };
 }
 
+export function profileQuickSelect() {
+  // DSP profile (Music / Home Theater ...). Hidden until profiles are turned on in Output & DSP.
+  const sel = h("select", { id: "profile-quick", "aria-label": "DSP profile" });
+  const el = h("label", { class: "eqquick", hidden: true }, h("span", {}, "Profile"), sel);
+  let busy = false;
+  let sig = "";
+
+  function fill() {
+    const p = state.status?.dsp_profile;
+    el.hidden = !p?.enabled;
+    if (!p?.enabled) return;
+    const next = JSON.stringify(p.profiles);
+    if (next !== sig) {
+      sig = next;
+      sel.replaceChildren(...p.profiles.map((x) => h("option", { value: x.id }, x.name)));
+    }
+    sel.value = p.active_id;
+    el.title = (p.warnings || []).join("\n");
+  }
+
+  sel.addEventListener("change", async () => {
+    busy = true;
+    sel.disabled = true;
+    try {
+      const res = await post("/api/v2/profiles/activate", { id: sel.value });
+      if (state.status) state.status.dsp_profile = res.status;
+      await refreshConfig();
+      for (const w of res.status?.warnings || []) toast(w, "warn");
+    } catch (err) {
+      toast(`Profile: ${errText(err)}`, "error");
+    }
+    sel.disabled = false;
+    busy = false;
+    fill();
+  });
+
+  fill();
+  return {
+    el,
+    update() {
+      if (!busy && document.activeElement !== sel) fill();
+    },
+  };
+}
+
 export function releaseLockButton() {
   const btn = h("button", { class: "btn", id: "btn-release-lock", type: "button", hidden: true }, "Release input lock");
   btn.addEventListener("click", async () => {

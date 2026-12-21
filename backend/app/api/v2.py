@@ -366,3 +366,116 @@ async def apply_sections(body: ApplyRequest, request: Request) -> dict:
         ", ".join(f"{r['section']}={r['status']}" for r in results),
     )
     return {"ok": not failed, "results": results}
+
+
+# --------------------------------------------------------------------------- DSP profiles
+
+
+class ProfileEdit(BaseModel):
+    id: str
+    name: str
+    latency_mode: Literal["standard", "low", "lowest"] = "standard"
+    resample_enabled: bool | None = None
+    resample_rate: int | None = None
+    dba_rear_enabled: bool = True
+
+
+class ProfilesUpdate(BaseModel):
+    enabled: bool
+    default_id: str
+    input_map: dict[str, str]
+    profiles: list[ProfileEdit]
+
+
+@router.get("/profiles")
+async def get_profiles(request: Request) -> dict:
+    from app.audio import profiles as prof
+
+    cfg: HydraConfig = request.app.state.config_store.get()
+    sw = getattr(request.app.state, "profile_switcher", None)
+    return {
+        "settings": cfg.profiles.model_dump(),
+        "status": prof.status(cfg),
+        "summary": prof.summary(cfg),
+        "inputs": {"analog": "Analog line in", "spdif": "S/PDIF in"},
+        "last_reason": sw.last_reason if sw else "",
+    }
+
+
+@router.put("/profiles")
+async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
+    """Save the profile list, names, per-profile latency/resampling/rear-sub and the input map.
+
+    Per-bus settings are not edited here: they are captured from the normal settings while a
+    profile is active. Changes to the active profile's own fields take effect immediately.
+    """
+    from app.audio import profiles as prof
+    from app.config import DspProfile, ProfilesConfig
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    old = {p.id: p for p in cfg.profiles.profiles}
+    merged: list[DspProfile] = []
+    for e in body.profiles:
+        base = old.get(e.id)
+        data = base.model_dump() if base else {"id": e.id}
+        data.update(e.model_dump())
+        merged.append(DspProfile.model_validate(data))
+    try:
+        new_pc = ProfilesConfig(
+            enabled=body.enabled,
+            active_id=cfg.profiles.active_id,
+            default_id=body.default_id,
+            input_map=body.input_map,
+            profiles=merged,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=[str(e["msg"]).removeprefix("Value error, ") for e in exc.errors()]) from exc
+    active = new_pc.get(new_pc.active_id)
+    live_changes: list[str] = []
+    if new_pc.enabled and active is not None:
+        a = cfg.audio
+        if a.latency_mode != active.latency_mode:
+            live_changes.append(f"latency {a.latency_mode} -> {active.latency_mode}")
+            a.latency_mode = active.latency_mode
+        if active.resample_enabled is not None and a.resample_enabled != active.resample_enabled:
+            live_changes.append(f"resample {a.resample_enabled} -> {active.resample_enabled}")
+            a.resample_enabled = active.resample_enabled
+        if active.resample_rate and a.resample_rate != active.resample_rate:
+            live_changes.append(f"resample_rate {a.resample_rate} -> {active.resample_rate}")
+            a.resample_rate = active.resample_rate
+        if cfg.dba.rear_output_enabled != active.dba_rear_enabled:
+            live_changes.append(f"dba_rear {cfg.dba.rear_output_enabled} -> {active.dba_rear_enabled}")
+            cfg.dba.rear_output_enabled = active.dba_rear_enabled
+    was_enabled = cfg.profiles.enabled
+    cfg.profiles = new_pc
+    state.config_store.save(cfg)
+    logger.info(
+        "DSP profiles saved: %s, default=%s, inputs %s, profiles %s%s",
+        "on" if new_pc.enabled else "off",
+        new_pc.default_id,
+        ", ".join(f"{k}->{v}" for k, v in new_pc.input_map.items()),
+        ", ".join(f"{p.id}({p.latency_mode}{'' if p.dba_rear_enabled else ', rear off'})" for p in new_pc.profiles),
+        f"; active profile changed live: {'; '.join(live_changes)}" if live_changes else "",
+    )
+    if not was_enabled and new_pc.enabled:
+        logger.info("DSP profiles turned on; the current settings belong to '%s'.", new_pc.active_id)
+    if live_changes and getattr(state, "profile_switcher", None) is not None:
+        await state.profile_switcher.apply_live_fields("profiles page edit")
+    cur = state.config_store.get()
+    return {"ok": True, "settings": cur.profiles.model_dump(), "status": prof.status(cur), "applied": live_changes}
+
+
+class ProfileActivate(BaseModel):
+    id: str
+
+
+@router.post("/profiles/activate")
+async def activate_profile(body: ProfileActivate, request: Request) -> dict:
+    from app.audio import profiles as prof
+
+    sw = request.app.state.profile_switcher
+    res = await sw.activate(body.id, "web UI")
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("error") or "Switch failed")
+    return {**res, "status": prof.status(request.app.state.config_store.get())}

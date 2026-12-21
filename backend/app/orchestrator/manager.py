@@ -72,6 +72,9 @@ class StreamOrchestrator:
         self._current_alsa_device: str = "hw:0,0"
         self._active_capture_rate: int = 44100
         self._on_pipeline_restarted: Callable[[HydraConfig], Awaitable[None]] | None = None
+        # DSP profiles (app.audio.profile_switch): called by the line input when it is selected
+        # ("input", type) or released ("release", None); returns the config to continue with.
+        self.profile_hook: Callable[[str, str | None, HydraConfig], Awaitable[HydraConfig]] | None = None
 
     def set_volume_reapply_callback(
         self, cb: Callable[[HydraConfig], Awaitable[None]] | None

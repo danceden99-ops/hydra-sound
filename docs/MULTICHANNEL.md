@@ -1,6 +1,6 @@
-# Multichannel: 2 inputs, up to 4 output buses
+# Multichannel: 2 inputs, up to 6 output buses
 
-Off by default. With it off, Hydra Sound is the usual one input to one output. Turn it on in **Configure → Output & DSP → Multichannel (2 in / 4 out)**.
+Off by default. With it off, Hydra Sound is the usual one input to one output. Turn it on in **Configure → Output & DSP → Multichannel (2 in / 6 out)**.
 
 Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_Sound_Multichannel_Enhancement_Architecture.md).
 
@@ -8,8 +8,8 @@ Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_
 
 ## What it does
 - **Inputs.** **A** is the streaming sources (Spotify, Qobuz, AirPlay, DLNA, ...). **B** is the Line / S/PDIF / USB / Dante input. One plays at a time: the normal stream lock decides which, and activating Input B still takes over the output until it is released.
-- **Routing grid (2 × 4).** It sets which buses each input plays to. A bus that the playing input doesn't feed is silent.
-- **Output buses (up to 4).** Each bus has:
+- **Routing grid (2 × up to 6).** It sets which buses each input plays to. A bus that the playing input doesn't feed is silent.
+- **Output buses (up to 6).** Each bus has:
   - its destination: a **channel pair** on the multichannel device, or a **remote Hydra node over AES67**;
   - a **Room EQ preset** (Bus 1 uses the normal Room EQ setting);
   - **trim** (down to -40 dB), **delay**, **polarity** and **mute**.

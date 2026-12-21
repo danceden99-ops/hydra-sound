@@ -32,6 +32,7 @@ from app.audio.hotplug import (
     reconcile_audio_device_identity,
 )
 from app.audio.pipeline import AudioPipelineManager
+from app.audio.profiles import status as dsp_profile_status
 from app.config import ConfigStore
 from app.ir.controller import IRManager
 from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
@@ -84,11 +85,10 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
     cfg = config_store.get()
-    # Multichannel (2 in / 4 out): CamillaDSP and the pipeline read it from here; off by default.
+    # Multichannel (2 in / 6 out): CamillaDSP and the pipeline read it from here; off by default.
     from app.audio.camilladsp import set_config_provider
 
     set_config_provider(config_store.get)
-
     log_handler = Rolling500FileHandler(
         max_entries=2000, enabled=cfg.system.logging_enabled
     )
@@ -97,6 +97,21 @@ async def lifespan(app: FastAPI):
     )
     root_logger = logging.getLogger()
     root_logger.addHandler(log_handler)
+    # DSP profiles: no line input is selected at startup, so start in the default profile (Music).
+    if cfg.profiles.enabled and cfg.profiles.active_id != cfg.profiles.default_id:
+        from app.audio import profiles as dsp_profiles
+
+        old_profile = cfg.profiles.active_id
+        cfg, startup_changes = dsp_profiles.switch(cfg, cfg.profiles.default_id)
+        config_store.save(cfg)
+        cfg = config_store.get()
+        logger.info(
+            "DSP profile: %s -> %s (startup: no line input selected): %s",
+            old_profile,
+            cfg.profiles.active_id,
+            "; ".join(startup_changes) or "no setting differs",
+        )
+
     ver_info = await get_app_version_info(configured_repo=cfg.system.github_repo)
     logger.info(
         "Hydra Sound starting (version=%s, tag=%s, commit=%s, node_role=%s, ptp_enabled=%s)",
@@ -157,6 +172,18 @@ async def lifespan(app: FastAPI):
     app.state.camilla = camilla
     app.state.pipeline = pipeline
     app.state.orchestrator = orchestrator
+    from app.audio.profile_switch import ProfileSwitcher
+
+    profile_switcher = ProfileSwitcher(app.state)
+    app.state.profile_switcher = profile_switcher
+    orchestrator.profile_hook = profile_switcher.on_input
+    if cfg.profiles.enabled:
+
+        async def _profile_dba_sync_on_boot() -> None:
+            await asyncio.sleep(20.0)  # once PTP / the Slave link are up
+            await profile_switcher._sync_dba(config_store.get())
+
+        asyncio.create_task(_profile_dba_sync_on_boot())
     app.state.volume_controller = volume_controller
     app.state.ir_manager = ir_manager
     app.state.network_manager = network_manager
@@ -298,6 +325,10 @@ async def lifespan(app: FastAPI):
             else:
                 res = await usb_in.deactivate_routing(cur_cfg, orchestrator)
                 logger.info("IR %s -> deactivate_routing: %s", action, res)
+            return
+        if action == "profile_cycle":
+            res = await profile_switcher.cycle("IR key")
+            logger.info("IR profile_cycle -> %s", res)
             return
         if cur_cfg.volume.mode == "disabled":
             logger.info("Ignoring IR %s because Volume Mode is Disabled.", action)
@@ -554,6 +585,7 @@ async def ws_status(websocket: WebSocket) -> None:
                     "eq": cfg.eq.model_dump(),
                     "usb_safety_muted": state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume),
                     "crossover_safety": crossover_safety(cfg),
+                    "dsp_profile": dsp_profile_status(cfg),
                     "hardware_volume_error": state.volume_controller.hardware_error,
                     "volume_fallback_notice": state.volume_controller.fallback_notice,
                     "test_tone_active": (
