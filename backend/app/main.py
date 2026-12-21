@@ -201,6 +201,15 @@ async def lifespan(app: FastAPI):
     app.state.dba_last_analysis = None
     app.state.last_audio_health = None
 
+    from app.network.cluster import ClusterManager
+
+    app.state.cluster_version_info = ver_info
+    cluster_manager = ClusterManager(
+        config_store, version_getter=lambda: app.state.cluster_version_info
+    )
+    app.state.cluster_manager = cluster_manager
+    cluster_manager.start()
+
     from app.network.home_assistant import HomeAssistantPusher
 
     ha_pusher = HomeAssistantPusher(app.state)
@@ -520,6 +529,7 @@ async def lifespan(app: FastAPI):
 
     idle_watchdog_task.cancel()
     health_task.cancel()
+    cluster_manager.stop()
     await ha_pusher.stop()
     hotplug_monitor.stop()
     ir_manager.stop_listener()

@@ -30,6 +30,7 @@ const VIEWS = {
   "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),
   "configure/network": () => import("./views/configure/network.js"),
+  "configure/cluster": () => import("./views/configure/cluster.js"),
   "configure/remote": () => import("./views/configure/remote.js"),
   "maintain/updates": () => import("./views/maintain/updates.js"),
   "maintain/backup": () => import("./views/maintain/backup.js"),

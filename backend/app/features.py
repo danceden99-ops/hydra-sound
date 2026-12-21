@@ -163,6 +163,7 @@ NAVIGATION: tuple[NavMode, ...] = (
             NavPage("configure/sources", "Sources"),
             NavPage("configure/output", "Output & DSP"),
             NavPage("configure/network", "Network & sync"),
+            NavPage("configure/cluster", "Leader & followers"),
             NavPage("configure/remote", "Remote & HA"),
         ),
     ),

@@ -534,4 +534,149 @@ async def activate_profile(body: ProfileActivate, request: Request) -> dict:
     res = await sw.activate(body.id, "web UI")
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=res.get("error") or "Switch failed")
-    return {**res, "status": prof.status(request.app.state.config_store.get())}
+    cm = getattr(request.app.state, "cluster_manager", None)
+    cluster_results = []
+    if cm is not None:
+        try:
+            cluster_results = await cm.propagate_profile_change(body.id)
+        except Exception as exc:
+            logger.warning("Cluster profile propagation failed: %s", exc)
+    return {
+        **res,
+        "status": prof.status(request.app.state.config_store.get()),
+        "cluster_profile_switches": cluster_results,
+    }
+
+
+# --------------------------------------------------------------------------- cluster (leader / follower)
+
+
+class ClusterProfileLinkPayload(BaseModel):
+    leader_profile_id: str
+    follower_uuid: str = "*"
+    follower_profile_id: str
+
+
+class ClusterConfigUpdate(BaseModel):
+    role: Literal["standalone", "leader", "follower"]
+    unit_name: str = ""
+    profile_links: list[ClusterProfileLinkPayload] | None = None
+
+
+class FollowerProfileSwitchRequest(BaseModel):
+    profile_id: str
+
+
+class FollowerUpdateRequest(BaseModel):
+    tag: str = ""
+
+
+@router.get("/cluster/self")
+async def get_cluster_self(request: Request) -> dict:
+    """Compact summary of this node (polled by the LAN Leader)."""
+    from app.network.cluster import build_self_summary
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ver = getattr(state, "cluster_version_info", {}) or {}
+    return build_self_summary(cfg, ver)
+
+
+@router.get("/cluster/status")
+async def get_cluster_status(request: Request) -> dict:
+    cm = getattr(request.app.state, "cluster_manager", None)
+    if cm is None:
+        raise HTTPException(status_code=503, detail="Cluster manager unavailable.")
+    return cm.get_status()
+
+
+@router.put("/cluster/config")
+async def update_cluster_config(body: ClusterConfigUpdate, request: Request) -> dict:
+    from app.config import ClusterProfileLink
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cm = getattr(state, "cluster_manager", None)
+    if body.role == "leader" and cm is not None:
+        conflicts = cm.get_conflicting_leaders()
+        if conflicts:
+            other = conflicts[0]
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Another Leader is already active on the LAN: "
+                    f"{other.get('name') or other.get('ip')} ({other.get('ip')}). "
+                    "Only one unit can be Leader."
+                ),
+            )
+    cfg.cluster.role = body.role
+    cfg.cluster.unit_name = body.unit_name.strip()
+    if body.profile_links is not None:
+        cfg.cluster.profile_links = [
+            ClusterProfileLink(
+                leader_profile_id=lnk.leader_profile_id.strip(),
+                follower_uuid=(lnk.follower_uuid or "*").strip() or "*",
+                follower_profile_id=lnk.follower_profile_id.strip(),
+            )
+            for lnk in body.profile_links
+            if lnk.leader_profile_id.strip() and lnk.follower_profile_id.strip()
+        ]
+    state.config_store.save(cfg)
+    logger.info(
+        "[cluster] config saved: role=%s, name='%s', profile_links=%d",
+        cfg.cluster.role,
+        cfg.cluster.unit_name or cfg.renderers.device_name,
+        len(cfg.cluster.profile_links),
+    )
+    return {"ok": True, **(cm.get_status() if cm is not None else {})}
+
+
+@router.post("/cluster/refresh")
+async def refresh_cluster_followers(request: Request) -> dict:
+    cm = getattr(request.app.state, "cluster_manager", None)
+    if cm is None:
+        raise HTTPException(status_code=503, detail="Cluster manager unavailable.")
+    await cm.poll_followers_once()
+    return cm.get_status()
+
+
+@router.delete("/cluster/followers/{follower_uuid}")
+async def delete_cluster_follower(follower_uuid: str, request: Request) -> dict:
+    cm = getattr(request.app.state, "cluster_manager", None)
+    if cm is None:
+        raise HTTPException(status_code=503, detail="Cluster manager unavailable.")
+    removed = cm.delete_follower(follower_uuid)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Follower not found.")
+    return {"ok": True, **cm.get_status()}
+
+
+@router.post("/cluster/followers/{follower_uuid}/update")
+async def update_cluster_follower(
+    follower_uuid: str,
+    request: Request,
+    body: FollowerUpdateRequest | None = None,
+) -> dict:
+    cm = getattr(request.app.state, "cluster_manager", None)
+    if cm is None:
+        raise HTTPException(status_code=503, detail="Cluster manager unavailable.")
+    tag = body.tag if body is not None else ""
+    res = await cm.trigger_follower_update(follower_uuid, tag=tag)
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=str(res.get("error") or "Update failed."))
+    return res
+
+
+@router.post("/cluster/followers/{follower_uuid}/profile")
+async def switch_cluster_follower_profile(
+    follower_uuid: str,
+    body: FollowerProfileSwitchRequest,
+    request: Request,
+) -> dict:
+    cm = getattr(request.app.state, "cluster_manager", None)
+    if cm is None:
+        raise HTTPException(status_code=503, detail="Cluster manager unavailable.")
+    res = await cm.switch_follower_profile(follower_uuid, body.profile_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=str(res.get("error") or "Profile switch failed."))
+    return res

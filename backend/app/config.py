@@ -472,6 +472,39 @@ class RoomEQConfig(BaseModel):
         return has_bands or has_delay or has_fir
 
 
+class ClusterProfileLink(BaseModel):
+    """Maps a Leader profile change to a Follower profile switch."""
+
+    leader_profile_id: str
+    follower_uuid: str = "*"  # "*" = all followers, or a specific follower node UUID
+    follower_profile_id: str
+
+
+class ClusterFollowerRecord(BaseModel):
+    """Persisted metadata for a discovered follower so offline units stay visible until deleted."""
+
+    uuid: str
+    name: str = ""
+    ip: str = ""
+    port: int = 8000
+    app_version: str = ""
+    git_tag: str = ""
+    available_profiles: list[dict[str, str]] = Field(default_factory=list)
+    active_profile_id: str = ""
+    status: Literal["online", "offline"] = "offline"
+    last_seen: float = 0.0
+
+
+class ClusterConfig(BaseModel):
+    """Multi-unit LAN Leader / Follower role, naming, discovery, and profile linkage."""
+
+    role: Literal["standalone", "leader", "follower"] = "standalone"
+    unit_name: str = ""
+    port: int = Field(default=8000, ge=1, le=65535)
+    profile_links: list[ClusterProfileLink] = Field(default_factory=list)
+    known_followers: list[ClusterFollowerRecord] = Field(default_factory=list)
+
+
 class HomeAssistantConfig(BaseModel):
     """Home Assistant REST API push integration."""
 
@@ -878,6 +911,7 @@ class HydraConfig(BaseModel):
     ptp: PTPConfig = Field(default_factory=PTPConfig)
     # DBA settings keep their storage; Bus 1's DBA role is derived from node_role.
     dba: DBAConfig = Field(default_factory=DBAConfig)
+    cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
 

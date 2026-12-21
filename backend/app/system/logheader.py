@@ -120,5 +120,25 @@ def build_log_header(
                 if key != "enabled":
                     lines.append(f"#       {key} = {value!r}")
     lines.append(f"# renderer lock mode: {cfg.renderers.lock_mode}")
+    cluster_name = (
+        (cfg.cluster.unit_name or "").strip()
+        or (cfg.renderers.device_name or "").strip()
+        or platform.node()
+        or "unknown"
+    )
+    lines.append(
+        f"# cluster: role={cfg.cluster.role} | name={cluster_name} | "
+        f"followers={len(cfg.cluster.known_followers)} | profile_links={len(cfg.cluster.profile_links)}"
+    )
+    if cfg.cluster.role == "leader":
+        for f in cfg.cluster.known_followers:
+            prof_names = ", ".join(
+                p.get("name") or p.get("id", "") for p in (f.available_profiles or [])
+            ) or "none"
+            lines.append(
+                f"#   follower: {f.name or f.ip} ({f.ip}:{f.port}) | status={f.status} | "
+                f"version={f.git_tag or f.app_version or 'unknown'} | "
+                f"active={f.active_profile_id or '-'} | profiles=[{prof_names}]"
+            )
     lines.append("# ===========================")
     return lines
