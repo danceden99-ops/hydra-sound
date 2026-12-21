@@ -8,6 +8,7 @@ import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
+import { mountFocusrite } from "./focusrite.js";
 import { mountMultichannel } from "./multichannel.js";
 import { mountProfiles } from "./profiles.js";
 
@@ -207,9 +208,11 @@ export function mount(el) {
   const body = h("div", { class: "blocks" });
   const summary = h("div", { class: "pathsummary", id: "path-summary" });
   const yamlBox = h("div", { class: "yaml" });
+  const frHost = h("div", { class: "blocks", id: "focusrite-host" });
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
   const profHost = h("div", { class: "blocks", id: "profiles-host" });
-  clear(el, h("h2", {}, "Output & DSP"), summary, body, profHost, mcHost, yamlBox);
+  clear(el, h("h2", {}, "Output & DSP"), summary, body, frHost, profHost, mcHost, yamlBox);
+  mountFocusrite(frHost);
   // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
   const renderProfiles =
     featureAvailable("output_dsp") && state.config?.system?.node_role !== "slave_dba" ? mountProfiles(profHost) : () => {};

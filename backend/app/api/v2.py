@@ -110,6 +110,62 @@ async def get_output_yaml(
     return PlainTextResponse(header + text, media_type="text/yaml")
 
 
+# --------------------------------------------------------------------------- focusrite scarlett
+
+
+class FocusriteControlRequest(BaseModel):
+    card: int
+    control: str
+    value: str
+
+
+class FocusritePassthroughRequest(BaseModel):
+    card: int
+
+
+@router.get("/focusrite/status")
+async def get_focusrite_status() -> dict:
+    """Detect attached Focusrite Scarlett interfaces and expose clock/routing/input controls."""
+    import asyncio
+
+    from app.audio.focusrite import detect_focusrite_devices, get_fcp_version, get_scarlett2_version
+
+    devices = await asyncio.to_thread(detect_focusrite_devices)
+    return {
+        "devices": devices,
+        "scarlett2_cli": get_scarlett2_version(),
+        "fcp_server": get_fcp_version(),
+    }
+
+
+@router.post("/focusrite/control")
+async def update_focusrite_control(payload: FocusriteControlRequest) -> dict:
+    """Set a single Focusrite Scarlett ALSA control (clock source, phantom, Air, Pad, etc.)."""
+    import asyncio
+
+    from app.audio.focusrite import set_focusrite_control
+
+    res = await asyncio.to_thread(
+        set_focusrite_control, payload.card, payload.control, payload.value
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Control update failed"))
+    return res
+
+
+@router.post("/focusrite/apply-passthrough")
+async def apply_focusrite_passthrough(payload: FocusritePassthroughRequest) -> dict:
+    """Apply transparent Hydra pass-through routing on a Focusrite Scarlett interface."""
+    import asyncio
+
+    from app.audio.focusrite import apply_transparent_passthrough
+
+    res = await asyncio.to_thread(apply_transparent_passthrough, payload.card)
+    if not res.get("ok"):
+        raise HTTPException(status_code=500, detail=str(res.get("error") or "Passthrough failed"))
+    return res
+
+
 # --------------------------------------------------------------------------- multichannel
 
 # Bus fields the multichannel settings own. Bus 1's Room EQ stays with the Room EQ settings, and

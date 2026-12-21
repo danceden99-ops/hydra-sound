@@ -1411,6 +1411,20 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
             on_complete=_finish_camilla,
         )
 
+    if module_id == "scarlett2":
+        return start_module_update(
+            "scarlett2",
+            "scripts/modules/update_scarlett2.sh",
+            display_name="Focusrite Scarlett2 CLI",
+        )
+
+    if module_id == "fcp":
+        return start_module_update(
+            "fcp",
+            "scripts/modules/update_fcp.sh",
+            display_name="Focusrite 4th Gen FCP (16i16 / 18i16 / 18i20)",
+        )
+
     renderers = state.orchestrator.renderers
     if module_id not in renderers:
         raise HTTPException(status_code=404, detail="Unknown module")

@@ -279,6 +279,46 @@ async def check_all_module_updates(
             "quality_note": "64-bit floating-point resampling & software volume engine.",
         }
     )
+
+    from app.audio.focusrite import get_fcp_version, get_scarlett2_version
+
+    s2_installed = get_scarlett2_version()
+    s2_latest = await check_github_latest_release("geoffreybennett/scarlett2") or "Unknown"
+    s2_update = bool(
+        s2_latest != "Unknown"
+        and (not s2_installed or s2_latest.lstrip("v") not in s2_installed)
+    )
+    results.append(
+        {
+            "id": "scarlett2",
+            "display_name": "Focusrite Scarlett2 CLI (Optional)",
+            "github_repo": "geoffreybennett/scarlett2",
+            "installed_version": s2_installed or "Not installed",
+            "latest_version": s2_latest,
+            "update_available": s2_update,
+            "update_script": "scripts/modules/update_scarlett2.sh",
+            "quality_note": "Optional CLI for Focusrite Scarlett MSD exit & firmware updates (kernel driver is built into Pi OS).",
+        }
+    )
+
+    fcp_installed = get_fcp_version()
+    fcp_latest = await check_github_latest_release("geoffreybennett/fcp-support") or "Unknown"
+    fcp_update = bool(
+        fcp_latest != "Unknown"
+        and (not fcp_installed or fcp_latest.lstrip("v") not in fcp_installed)
+    )
+    results.append(
+        {
+            "id": "fcp",
+            "display_name": "Focusrite 4th Gen FCP (16i16 / 18i16 / 18i20)",
+            "github_repo": "geoffreybennett/fcp-support",
+            "installed_version": fcp_installed or "Not installed",
+            "latest_version": fcp_latest,
+            "update_available": fcp_update,
+            "update_script": "scripts/modules/update_fcp.sh",
+            "quality_note": "Optional FCP server for mixer/routing control on large 4th Gen Scarlett interfaces.",
+        }
+    )
     return results
 
 
