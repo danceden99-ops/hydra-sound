@@ -40,12 +40,12 @@ def test_no_tee_unless_master_with_dba(monkeypatch, role, dba) -> None:
     assert data["devices"]["playback"]["device"] != cdsp.DBA_TEE_PCM
 
 
-def test_tee_pcm_copies_left_and_right_to_dac_and_loopback() -> None:
-    text = cdsp.render_dba_tee_pcm("hw:1,0")
-    assert 'slaves.dac.pcm "hw:1,0"' in text
-    assert 'slaves.lb.pcm "hw:Loopback,0,1"' in text
-    for line in ("ttable.0.0 1", "ttable.1.1 1", "ttable.0.2 1", "ttable.1.3 1"):
-        assert line in text
+def test_tee_pcm_is_the_dac_with_a_file_plugin_copy() -> None:
+    text = cdsp.render_dba_tee_pcm("hw:1,0", "exec /usr/bin/python3 -I -S /x/dba_tee_sink.py /run/hydrasound/dba_tee.sock")
+    assert f"pcm.{cdsp.DBA_TEE_PCM} {{" in text and "type plug" in text
+    assert "type file" in text and 'slave.pcm "hw:1,0"' in text and 'format "wav"' in text
+    assert 'file "|exec /usr/bin/python3 -I -S /x/dba_tee_sink.py /run/hydrasound/dba_tee.sock"' in text
+    assert "Loopback" not in text and "type multi" not in text
 
 
 def test_master_with_dba_always_runs_dsp(monkeypatch) -> None:
@@ -80,16 +80,26 @@ def test_slave_runs_the_rear_filters_in_camilladsp(monkeypatch) -> None:
     assert data["devices"]["samplerate"] == cfg.dba.aes67_sample_rate
 
 
-def test_loopback_clock_follows_the_dac_on_a_dba_master(monkeypatch, tmp_path) -> None:
+def test_dba_master_no_longer_clocks_the_loopback_and_removes_the_old_file(monkeypatch, tmp_path) -> None:
     cfg = _cfg("master")
     cfg.audio.device_id = "hw:CARD=AUDIO,DEV=0"
     _use(monkeypatch, cfg)
     conf = tmp_path / "hydra-aloop.conf"
+    conf.write_text("# Written by Hydra Sound (DBA Master): clock the loopback from the output card.\noptions snd-aloop timer_source=AUDIO\n")
     param = tmp_path / "timer_source"
-    param.write_text("")
+    param.write_text("AUDIO" + ",(null)" * 31 + "\n")
     out = ensure_loopback_clock(cfg, conf_path=conf, param_path=param)
-    assert out["needed"] and out["reboot_needed"]
-    assert "timer_source=AUDIO" in conf.read_text()
+    assert not out["needed"] and not out["reboot_needed"]
+    assert not conf.exists()
+
+
+def test_loopback_clock_cleanup_leaves_other_files_alone(monkeypatch, tmp_path) -> None:
+    cfg = _cfg("master")
+    _use(monkeypatch, cfg)
+    conf = tmp_path / "hydra-aloop.conf"
+    conf.write_text("options snd-aloop timer_source=hw:2\n")  # not written by the DBA code
+    ensure_loopback_clock(cfg, conf_path=conf, param_path=tmp_path / "timer_source")
+    assert conf.exists()
 
 
 def test_delay_summary_splits_alignment_and_front_fir() -> None:
@@ -172,7 +182,7 @@ def test_loopback_clock_lines_compare_live_and_configured(tmp_path) -> None:
     conf.write_text("# x\noptions snd-aloop timer_source=3\n")
     assert "reboot" in " ".join(loopback_clock_lines(param, conf, tmp_path))
     param.write_text("3\n")
-    assert "matches the DAC" in " ".join(loopback_clock_lines(param, conf, tmp_path))
+    assert "matches the configured card" in " ".join(loopback_clock_lines(param, conf, tmp_path))
 
 
 def test_config_save_logs_dba_changes_with_caller(tmp_path, caplog) -> None:
@@ -189,3 +199,18 @@ def test_config_save_logs_dba_changes_with_caller(tmp_path, caplog) -> None:
     assert len(lines) == 1
     assert "rear_delay_ms" in lines[0] and "20.88" in lines[0] and "trim_db" in lines[0]
     assert "caller=test_config_save_logs_dba_changes_with_caller" in lines[0]
+
+
+def test_loopback_clock_reads_the_first_instance_of_the_module_parameter(tmp_path) -> None:
+    from app.system.dba_diag import loopback_clock_lines
+
+    (tmp_path / "card1").mkdir()
+    (tmp_path / "card1" / "id").write_text("AUDIO\n")
+    (tmp_path / "card3").mkdir()
+    (tmp_path / "card3" / "id").write_text("vc4hdmi1\n")
+    param, conf = tmp_path / "timer_source", tmp_path / "hydra-aloop.conf"
+    conf.write_text("options snd-aloop timer_source=AUDIO\n")
+    param.write_text("1" + ",(null)" * 31 + "\n")
+    assert "matches the configured card" in " ".join(loopback_clock_lines(param, conf, tmp_path))
+    param.write_text("3" + ",(null)" * 31 + "\n")  # a stale card number that now belongs to HDMI
+    assert "NOT active" in " ".join(loopback_clock_lines(param, conf, tmp_path))

@@ -161,12 +161,45 @@ def loopback_clock_lines(
                 return ""
         return x
 
-    out = [f"  snd-aloop timer_source now: {live or '(not set: system timer)'}; modprobe file: {wanted or '(none)'}"]
-    if wanted and card_id(live) == card_id(wanted) and live:
-        out.append("  loopback clock: matches the DAC card (no reboot needed)")
+    live = live.split(",")[0].strip()  # the module parameter prints one entry per loopback instance
+    live = "" if live == "(null)" else live
+    out = [f"  snd-aloop timer_source now: {live or '(not set: system timer)'} (card {card_id(live) or '?'}); modprobe file: {wanted or '(none)'} (card {card_id(wanted) or '?'})"]
+    if wanted and live and card_id(live) == card_id(wanted):
+        out.append("  loopback clock: matches the configured card (no reboot needed)")
     elif wanted:
-        out.append("  loopback clock: NOT active yet, reboot (or reload snd-aloop) needed for the DAC clock")
+        out.append("  loopback clock: NOT active yet, reboot (or reload snd-aloop) needed for the configured card")
     return out
+
+
+def _dba_tee_section(cfg: HydraConfig) -> list[str]:
+    """DBA Master: the DAC + AES67 copy (ALSA file plugin -> dba_tee_sink.py -> AES67 sender)."""
+    from app.audio import camilladsp as cdsp
+    from app.renderers.aes67_tx import active_transmitter_status
+
+    if cfg.system.node_role != "master" or not cfg.dba.enabled:
+        return ["(not a DBA Master: no tee)"]
+    lines = [
+        (
+            f"tee in use: {cdsp.dba_tee_config() is not None}; startup failure: {cdsp.tee_failure or 'none'}; "
+            f"runtime failure: {cdsp.tee_runtime_failure or 'none'}"
+        ),
+        (
+            f"sink script: {cdsp.DBA_TEE_SINK} ({'present' if cdsp.DBA_TEE_SINK.exists() else 'MISSING'}); "
+            f"socket: {cdsp.DBA_TEE_SOCKET} ({'present' if cdsp.DBA_TEE_SOCKET.exists() else 'absent'})"
+        ),
+    ]
+    st = active_transmitter_status()
+    if st is None:
+        lines.append("AES67 sender: not running")
+    else:
+        tee = st.get("tee") or {}
+        lines.append(
+            f"AES67 sender: running={st.get('running')} source={st.get('source')} packets={st.get('packets_sent')} "
+            f"error={st.get('error') or 'none'}"
+        )
+        if tee:
+            lines.append("tee receive: " + ", ".join(f"{k}={v}" for k, v in tee.items()))
+    return lines
 
 
 def _camilla_section() -> list[str]:
@@ -228,6 +261,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
     sections: list[tuple[str, Callable[[], list[str]]]] = [
         ("processes", lambda: _processes()),
         ("ptp", lambda: _ptp_section(cfg)),
+        ("dba tee", lambda: _dba_tee_section(cfg)),
         ("loopback", _loopback_section),
         ("camilladsp", _camilla_section),
     ]

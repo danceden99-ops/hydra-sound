@@ -261,7 +261,7 @@ def build_dba_filter_package_zip(
         "sample_rate": dba_cfg.aes67_sample_rate,
         "encoding": dba_cfg.aes67_encoding,
         "ptime_ms": dba_cfg.aes67_ptime_ms,
-        "capture_device": "hw:Loopback,1,1",
+        "capture_device": "DAC tee (hydra_dba_out -> /run/hydrasound/dba_tee.sock)",
     }
     master_yml = yaml.safe_dump(master_tap, sort_keys=False)
 

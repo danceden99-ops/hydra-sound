@@ -148,6 +148,47 @@ def ptp_rtp_timestamp(sample_rate: int, clock_ns: int | None = None) -> int:
     return ((ns * sample_rate) // 1_000_000_000) & 0xFFFFFFFF
 
 
+# ``capture_device`` value that selects the DBA Master tee (ALSA file plugin -> dba_tee_sink.py ->
+# Unix datagram socket) instead of recording an ALSA device with arecord.
+TEE_SOURCE = "tee"
+TEE_GAP_S = 0.3  # no audio for this long = the stream paused/stopped; the next audio re-stamps from PTP
+TEE_STATS_EVERY_S = 60.0
+_TEE_HDR = struct.Struct("<IHHH")
+
+_active_tx: AES67Transmitter | None = None
+
+
+def active_transmitter_status() -> dict | None:
+    """Status of the running DBA AES67 sender (for the log header), or None."""
+    tx = _active_tx
+    return tx.get_status() if tx is not None and tx._running else None
+
+
+def tee_pcm_to_s32(pcm: bytes, channels: int, bits: int, frame_bytes: int) -> bytes:
+    """Little-endian PCM from the tee (16-, 24- or 32-bit) -> stereo S32_LE, left-justified."""
+    if channels <= 0 or frame_bytes % channels:
+        raise ValueError(f"bad tee format: {channels} ch, {frame_bytes} B/frame")
+    width = frame_bytes // channels
+    n = len(pcm) // frame_bytes
+    if width == 4:
+        x = np.frombuffer(pcm[: n * frame_bytes], dtype="<i4")
+        if bits == 24:
+            x = x << 8  # S24_LE: 24 valid bits in the low bytes
+    elif width == 3:
+        b = np.frombuffer(pcm[: n * frame_bytes], dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        x = (b[:, 0] << 8) | (b[:, 1] << 16) | (b[:, 2] << 24)
+    elif width == 2:
+        x = np.frombuffer(pcm[: n * frame_bytes], dtype="<i2").astype(np.int32) << 16
+    else:
+        raise ValueError(f"unsupported tee sample width: {width} bytes")
+    x = x.reshape(n, channels)
+    if channels == 1:
+        x = np.repeat(x, 2, axis=1)
+    elif channels > 2:
+        x = x[:, :2]
+    return np.ascontiguousarray(x, dtype="<i4").tobytes()
+
+
 class AES67Transmitter:
     """Captures post-FIR stereo monitor audio and streams PTP-stamped AES67 multicast."""
 
@@ -171,6 +212,10 @@ class AES67Transmitter:
         self._sap_thread: threading.Thread | None = None
         self._arecord_proc: subprocess.Popen | None = None
         self._sock: socket.socket | None = None
+        self._tee_rx: socket.socket | None = None
+        self._tee_path = ""
+        self._source = ""
+        self._tee_stats: dict = {}
         self._ssrc = random.randint(1, 0xFFFFFFFF)
         self._seq = 0
         self._packets_sent = 0
@@ -187,10 +232,16 @@ class AES67Transmitter:
         ptp_gm_id: str = "",
         stream_name: str = "Hydra Sound DBA Master",
     ) -> bool:
-        """Start capturing post-FIR audio and streaming AES67 multicast."""
+        """Start streaming the Master's post-DSP audio as AES67 multicast.
+
+        ``capture_device="tee"`` (the DBA Master default) receives the copy of the DAC stream
+        from the ALSA tee (scripts/dba_tee_sink.py); any other value is an ALSA capture device
+        recorded with arecord.
+        """
         self.stop()
+        use_tee = capture_device == TEE_SOURCE
         arecord_bin = shutil.which("arecord")
-        if not arecord_bin:
+        if not use_tee and not arecord_bin:
             with self._lock:
                 self._last_error = "arecord not found; AES67 TX inactive."
             logger.warning(self._last_error)
@@ -240,6 +291,9 @@ class AES67Transmitter:
             logger.warning(self._last_error)
             return False
 
+        if use_tee:
+            return self._start_tee(sock, dba_cfg, rate, frames_per_pkt, encoding, sdp, origin_ip)
+
         try:
             proc = subprocess.Popen(
                 [
@@ -259,7 +313,7 @@ class AES67Transmitter:
                     "-q",
                 ],
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 bufsize=0,
             )
         except Exception as exc:
@@ -271,7 +325,10 @@ class AES67Transmitter:
 
         self._stop_event.clear()
         self.signal.reset()
+        global _active_tx
+        _active_tx = self
         with self._lock:
+            self._source = f"arecord {capture_device}"
             self._sock = sock
             self._arecord_proc = proc
             self._last_sdp = sdp
@@ -323,6 +380,15 @@ class AES67Transmitter:
             raw = proc.stdout.read(read_bytes)
             if not raw or len(raw) < read_bytes:
                 if proc.poll() is not None:
+                    err = ""
+                    try:
+                        err = (proc.stderr.read() or b"").decode("utf-8", "replace") if proc.stderr else ""
+                    except Exception:
+                        pass
+                    msg = f"arecord exited (rc={proc.returncode}): {err.strip().replace(chr(10), ' | ')[:300] or 'no message'}"
+                    with self._lock:
+                        self._last_error = msg
+                    logger.warning("AES67 TX: %s; nothing is sent until the sender is restarted.", msg)
                     break
                 continue
             self.signal.feed(raw, in_sample_bytes)  # before encoding: TX dither is never silent
@@ -342,6 +408,226 @@ class AES67Transmitter:
                 break
             self._seq = (self._seq + 1) & 0xFFFF
             ts = (ts + frames_per_pkt) & 0xFFFFFFFF
+
+    def _start_tee(
+        self,
+        sock: socket.socket,
+        dba_cfg: DBAConfig,
+        rate: int,
+        frames_per_pkt: int,
+        encoding: str,
+        sdp: str,
+        origin_ip: str,
+    ) -> bool:
+        from app.audio.camilladsp import DBA_TEE_SOCKET
+
+        path = str(DBA_TEE_SOCKET)
+        try:
+            DBA_TEE_SOCKET.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            try:
+                rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+            except OSError:
+                pass
+            rx.bind(path)
+            os.chmod(path, 0o666)  # the tee sink runs inside CamillaDSP, started by each renderer's user
+            rx.settimeout(0.25)
+        except OSError as exc:
+            sock.close()
+            with self._lock:
+                self._last_error = f"AES67 TX tee socket {path}: {exc}"
+            logger.warning(self._last_error)
+            return False
+        self._stop_event.clear()
+        self.signal.reset()
+        self.signal.hint = (
+            "The sender receives the Master's post-DSP audio from the DAC tee (hydra_dba_out -> "
+            f"{path}); no audio is arriving, so the rear DBA slave receives nothing. Check the "
+            "'DBA Master tee' and 'AES67 TX tee' log lines."
+        )
+        global _active_tx
+        _active_tx = self
+        with self._lock:
+            self._sock = sock
+            self._tee_rx = rx
+            self._tee_path = path
+            self._source = f"tee {path}"
+            self._last_sdp = sdp
+            self._last_error = ""
+            self._running = True
+            self._packets_sent = 0
+            self._bytes_sent = 0
+            self._tee_stats = {"streams": 0, "datagrams": 0, "dropped_format": 0, "state": "waiting for audio"}
+        dest = (dba_cfg.aes67_multicast_group, dba_cfg.aes67_port)
+        self._tx_thread = threading.Thread(
+            target=self._tee_loop,
+            args=(rx, sock, dest, rate, frames_per_pkt, encoding),
+            daemon=True,
+            name="aes67-tx-tee",
+        )
+        self._tx_thread.start()
+        self._sap_thread = threading.Thread(target=self._sap_loop, args=(origin_ip, sdp), daemon=True, name="aes67-tx-sap")
+        self._sap_thread.start()
+        logger.info(
+            "AES67 TX started -> %s:%d (%d Hz, %s, %.2f ms ptime), source: DAC tee via %s",
+            dest[0],
+            dest[1],
+            rate,
+            encoding,
+            dba_cfg.aes67_ptime_ms,
+            path,
+        )
+        return True
+
+    def _tee_loop(
+        self,
+        rx: socket.socket,
+        sock: socket.socket,
+        dest: tuple[str, int],
+        rate: int,
+        frames_per_pkt: int,
+        encoding: str,
+        clock=time.monotonic,
+    ) -> None:
+        """Receive the DAC copy from the tee sink and send it as RTP, re-stamping each new stream from PTP."""
+        pkt_bytes = frames_per_pkt * 2 * 4  # stereo S32_LE
+        buf = bytearray()
+        ts = 0
+        streaming = False
+        last_rx = 0.0
+        warned_formats: set[tuple] = set()
+        st: dict = {}
+        next_stats = 0.0
+
+        def end_stream(why: str) -> None:
+            nonlocal streaming
+            if not streaming:
+                return
+            streaming = False
+            dur = clock() - st["t0"]
+            logger.info(
+                "AES67 TX tee: audio stopped (%s) after %.1fs: %d packets, %.1fs of audio, largest gap between "
+                "tee chunks %.0f ms, %d chunks",
+                why,
+                dur,
+                st["packets"],
+                st["frames"] / rate,
+                st["max_gap_s"] * 1000,
+                st["datagrams"],
+            )
+            with self._lock:
+                self._tee_stats["state"] = f"idle ({why})"
+            buf.clear()
+
+        while not self._stop_event.is_set():
+            try:
+                data = rx.recv(1 << 18)
+            except TimeoutError:
+                data = None
+            except OSError as exc:
+                if not self._stop_event.is_set():
+                    logger.warning("AES67 TX tee: receive failed: %s", exc)
+                break
+            now = clock()
+            if data is None or not data:
+                if streaming and now - last_rx > TEE_GAP_S:
+                    end_stream("no tee audio")
+                continue
+            kind = data[:1]
+            if kind == b"L":
+                logger.info("AES67 TX tee: %s", data[1:].decode("utf-8", "replace"))
+                continue
+            if kind != b"A" or len(data) < 1 + _TEE_HDR.size:
+                continue
+            in_rate, ch, bits, frame_bytes = _TEE_HDR.unpack_from(data, 1)
+            pcm = data[1 + _TEE_HDR.size :]
+            with self._lock:
+                self._tee_stats["datagrams"] += 1
+                self._tee_stats["format"] = f"{in_rate} Hz {ch} ch {bits}-bit"
+            if in_rate != rate:
+                with self._lock:
+                    self._tee_stats["dropped_format"] += 1
+                key = (in_rate, ch, bits, frame_bytes)
+                if key not in warned_formats:
+                    warned_formats.add(key)
+                    logger.warning(
+                        "AES67 TX tee: the DAC plays %d Hz but the AES67 link is %d Hz; this audio is NOT sent "
+                        "(the Master DSP should resample to %d Hz).",
+                        in_rate,
+                        rate,
+                        rate,
+                    )
+                continue
+            try:
+                s32 = tee_pcm_to_s32(pcm, ch, bits, frame_bytes)
+            except ValueError as exc:
+                key = ("bad", in_rate, ch, bits, frame_bytes)
+                if key not in warned_formats:
+                    warned_formats.add(key)
+                    logger.warning("AES67 TX tee: cannot use this audio: %s", exc)
+                continue
+            if streaming and now - last_rx > TEE_GAP_S:
+                end_stream(f"gap of {(now - last_rx) * 1000:.0f} ms")
+            if not streaming:
+                streaming = True
+                ts = ptp_rtp_timestamp(rate)
+                buf.clear()
+                st = {"t0": now, "packets": 0, "frames": 0, "max_gap_s": 0.0, "datagrams": 0}
+                next_stats = now + TEE_STATS_EVERY_S
+                with self._lock:
+                    self._tee_stats["streams"] += 1
+                    self._tee_stats["state"] = "streaming"
+                logger.info(
+                    "AES67 TX tee: audio started (%d Hz, %d ch, %d-bit from the DAC tee) -> %s:%d, RTP ts from PTP",
+                    in_rate,
+                    ch,
+                    bits,
+                    dest[0],
+                    dest[1],
+                )
+            else:
+                st["max_gap_s"] = max(st["max_gap_s"], now - last_rx)
+            last_rx = now
+            st["datagrams"] += 1
+            buf += s32
+            while len(buf) >= pkt_bytes:
+                raw = bytes(buf[:pkt_bytes])
+                del buf[:pkt_bytes]
+                self.signal.feed(raw, 4)
+                pkt = build_rtp_packet(
+                    payload_type=96,
+                    sequence=self._seq,
+                    timestamp=ts,
+                    ssrc=self._ssrc,
+                    payload=encode_pcm_to_aes67(raw, in_sample_bytes=4, encoding=encoding),
+                )
+                try:
+                    sock.sendto(pkt, dest)
+                    self._packets_sent += 1
+                    self._bytes_sent += len(pkt)
+                    st["packets"] += 1
+                except OSError as exc:
+                    with self._lock:
+                        self._last_error = f"send failed: {exc}"
+                self._seq = (self._seq + 1) & 0xFFFF
+                ts = (ts + frames_per_pkt) & 0xFFFFFFFF
+                st["frames"] += frames_per_pkt
+            if now >= next_stats:
+                next_stats = now + TEE_STATS_EVERY_S
+                logger.info(
+                    "AES67 TX tee: streaming %.0fs: %d packets, %.1fs of audio, largest gap between tee chunks "
+                    "%.0f ms, peak %s dBFS",
+                    now - st["t0"],
+                    st["packets"],
+                    st["frames"] / rate,
+                    st["max_gap_s"] * 1000,
+                    self.signal.status().get("peak_dbfs"),
+                )
+        end_stream("sender stopped")
 
     def _sap_loop(self, origin_ip: str, sdp: str) -> None:
         try:
@@ -373,6 +659,18 @@ class AES67Transmitter:
                 except Exception:
                     pass
         self._arecord_proc = None
+        if self._tee_rx is not None:
+            try:
+                self._tee_rx.close()
+            except OSError:
+                pass
+            self._tee_rx = None
+        if self._tee_path:
+            try:
+                os.unlink(self._tee_path)
+            except OSError:
+                pass
+            self._tee_path = ""
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -384,6 +682,9 @@ class AES67Transmitter:
                 t.join(timeout=1.5)
         self._tx_thread = None
         self._sap_thread = None
+        global _active_tx
+        if _active_tx is self:
+            _active_tx = None
         with self._lock:
             self._running = False
 
@@ -395,5 +696,7 @@ class AES67Transmitter:
                 "bytes_sent": self._bytes_sent,
                 "sdp": self._last_sdp,
                 "error": self._last_error,
+                "source": self._source,
+                "tee": dict(self._tee_stats) if self._tee_path else None,
                 "signal": self.signal.status() if self._running else None,
             }
