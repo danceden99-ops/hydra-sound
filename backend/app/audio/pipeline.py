@@ -11,7 +11,13 @@ from __future__ import annotations
 import logging
 
 from app.audio.alsa import is_usb_audio_device
-from app.audio.camilladsp import CamillaDSPManager, has_alsa_cdsp, multichannel_config
+from app.audio.camilladsp import (
+    CamillaDSPManager,
+    dba_slave_config,
+    dba_tee_config,
+    has_alsa_cdsp,
+    multichannel_config,
+)
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 
 logger = logging.getLogger(__name__)
@@ -45,6 +51,10 @@ class AudioPipelineManager:
     ) -> bool:
         if multichannel_config() is not None:
             return True  # the routing matrix always runs in CamillaDSP
+        if dba_slave_config() is not None:
+            return True  # the rear DBA filters (delay, trim, low-pass, PEQ) run in CamillaDSP
+        if dba_tee_config() is not None:
+            return True  # the DBA Master copies its output to the AES67 sender's loopback
         return bool(
             audio_cfg.resample_enabled
             or volume_cfg.mode == "software"
