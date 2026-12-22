@@ -562,7 +562,15 @@ class SlaveHealthMonitor:
                     f"http://{slave_ip}:8000/api/dba/profile",
                     json=cfg.dba.model_dump(),
                 ).raise_for_status()
-            logger.info(
+            sig = (slave_ip, was_offline, slave_role, aes_status or "unknown")
+            changed = (
+                was_offline
+                or (slave_role is not None and slave_role != "slave_dba")
+                or getattr(self, "_last_resync_log_sig", None) != sig
+            )
+            self._last_resync_log_sig = sig
+            logger.log(
+                logging.INFO if changed else logging.DEBUG,
                 "Auto-resynced DBA Slave %s (was_offline=%s, slave_role=%s, aes67=%s).",
                 slave_ip,
                 was_offline,

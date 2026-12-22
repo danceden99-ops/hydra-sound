@@ -7,14 +7,21 @@ import { clear, h, toast } from "../../core/dom.js";
 
 export function mountAvrHelper(host) {
   let avr = { brand: "yamaha", ip: "", pattern: "Pattern_2", baseline: null, last_read: null };
+  let estimatedFrontMs = null;
   let lastResult = null;
   let lastError = "";
   let busy = false;
 
   async function load() {
     try {
-      const res = await get("/api/v2/avr/config");
+      const [res, delays] = await Promise.all([
+        get("/api/v2/avr/config"),
+        get("/api/v2/calibration/delays").catch(() => null),
+      ]);
       if (res?.avr) avr = res.avr;
+      if (delays?.front && Number.isFinite(delays.front.total_ms)) {
+        estimatedFrontMs = delays.front.total_ms;
+      }
     } catch {
       // ignore initial error
     }
@@ -165,7 +172,8 @@ export function mountAvrHelper(host) {
       step: "0.5",
       min: "0",
       max: "500",
-      placeholder: "e.g. 35",
+      placeholder: estimatedFrontMs !== null ? `est. ${estimatedFrontMs.toFixed(1)}` : "e.g. 35",
+      title: estimatedFrontMs !== null ? `Estimated from current profile: ~${estimatedFrontMs.toFixed(1)} ms` : "",
       style: "width:100px;",
     });
 

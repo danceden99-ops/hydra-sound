@@ -163,6 +163,9 @@ def get_scarlett2_version() -> str | None:
     """Return installed `scarlett2` CLI version if present."""
     bin_path = shutil.which("scarlett2")
     if not bin_path:
+        fallback = Path("/usr/local/bin/scarlett2")
+        bin_path = str(fallback) if fallback.is_file() else None
+    if not bin_path:
         return None
     ver_file = Path("/usr/local/bin/scarlett2.version")
     if ver_file.is_file():
@@ -182,6 +185,9 @@ def get_scarlett2_version() -> str | None:
 def get_fcp_version() -> str | None:
     """Return installed `fcp-server` version if present."""
     bin_path = shutil.which("fcp-server")
+    if not bin_path:
+        fallback = Path("/usr/local/bin/fcp-server")
+        bin_path = str(fallback) if fallback.is_file() else None
     if not bin_path:
         return None
     ver_file = Path("/usr/local/bin/fcp-server.version")

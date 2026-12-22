@@ -114,6 +114,44 @@ def _newest_backup_at(state) -> str | None:
     return newest
 
 
+def _live_front_context(state, cfg: HydraConfig) -> tuple[int | None, bool | None]:
+    """Best-effort active sample rate and DSP state for front_delay_budget."""
+    rate: int | None = None
+    dsp_on: bool | None = None
+    try:
+        sm = getattr(state, "stream_manager", None)
+        if sm is not None:
+            st = sm.get_status() if hasattr(sm, "get_status") else None
+            if isinstance(st, dict):
+                out_rate = st.get("outgoing_sample_rate") or st.get("incoming_sample_rate")
+                if out_rate and int(out_rate) > 0:
+                    rate = int(out_rate)
+    except Exception:
+        pass
+    try:
+        pm = getattr(state, "pipeline_manager", None)
+        if pm is not None and hasattr(pm, "is_dsp_active"):
+            dsp_on = bool(pm.is_dsp_active())
+    except Exception:
+        pass
+    return rate, dsp_on
+
+
+@router.get("/delays")
+async def get_delay_budgets(request: Request) -> dict:
+    """Lightweight Front & Rear delay budget summary (for Signal Flow and Logs & Health)."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    features = {f["id"]: f for f in build_manifest(cfg)["features"]}
+    dba_available = bool(features.get("dba", {}).get("available"))
+    uses_dba = dba_available and cfg.system.node_role == "master" and bool(cfg.dba.enabled)
+    rate, dsp_on = _live_front_context(state, cfg)
+    return {
+        "front": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on),
+        "rear": cal.rear_delay_budget(cfg) if uses_dba else None,
+    }
+
+
 @router.get("")
 async def get_calibration(request: Request) -> dict:
     state = request.app.state
@@ -137,11 +175,13 @@ async def get_calibration(request: Request) -> dict:
         ledger=ledger,
     )
     analysis_snapshot = (marks.get("dba_analysis_applied") or {}).get("snapshot")
+    rate, dsp_on = _live_front_context(state, cfg)
     return {
         "ledger": cal.ledger_view(ledger),
         "plan": plan,
         "marks": marks,
         "budget": cal.rear_delay_budget(cfg) if plan["uses_dba"] else None,
+        "front_budget": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on),
         "dba_alignment": cal.dba_alignment(cfg),
         # The analyzer overwrite warning: True when delay/trim/polarity were changed (live
         # nulled) after the last analysis was applied, so a new analysis would replace them.

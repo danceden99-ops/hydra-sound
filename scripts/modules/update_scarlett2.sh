@@ -23,4 +23,5 @@ cd "$TMP/scarlett2"
 make -j"$(nproc)"
 install -m 0755 scarlett2 /usr/local/bin/scarlett2
 printf "%s\n" "$LATEST_TAG" > /usr/local/bin/scarlett2.version
+chmod 0644 /usr/local/bin/scarlett2.version
 echo "Installed scarlett2 $LATEST_TAG to /usr/local/bin/scarlett2"

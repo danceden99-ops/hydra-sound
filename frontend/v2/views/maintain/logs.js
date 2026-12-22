@@ -2,6 +2,7 @@
 
 import { get, post } from "../../core/api.js";
 import { actionButton, card, errText, every, facts, flat, fmtUptime } from "../../core/actions.js";
+import { delaySummaryTableView } from "../../core/budget.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { block, toggle } from "../../core/forms.js";
 import { rerender } from "../../core/render.js";
@@ -12,10 +13,11 @@ export function mount(el) {
   const stops = [];
   const hw = h("div", { id: "slot-hw" });
   const dsp = h("div", { id: "slot-dsp" });
+  const delays = h("div", { id: "slot-delays" });
   const speed = h("div", { id: "slot-speed" });
   const logs = h("div", { id: "slot-logs" });
   const settings = h("div", { class: "blocks", id: "logs-settings" });
-  clear(el, h("h2", {}, "Logs & Health"), h("div", { class: "blocks" }, hw, dsp, speed, settings, logs));
+  clear(el, h("h2", {}, "Logs & Health"), h("div", { class: "blocks" }, hw, dsp, delays, speed, settings, logs));
 
   // ---------------------------------------------------------------- hardware
   (async () => {
@@ -63,6 +65,20 @@ export function mount(el) {
     );
   }, { id: "cdsp-inspect" });
   clear(dsp, card("dsp", "Active DSP", "CamillaDSP", dspOut, inspect));
+
+  // ---------------------------------------------------------------- delay summary (Front & Rear)
+  const delayOut = h("div", { id: "delay-summary-out" }, h("p", { class: "muted small" }, "Loading delay budgets\u2026"));
+  async function loadDelays() {
+    try {
+      const r = await get("/api/v2/calibration/delays");
+      clear(delayOut, delaySummaryTableView(r.front, r.rear));
+    } catch (err) {
+      clear(delayOut, h("p", { class: "note warn" }, errText(err)));
+    }
+  }
+  const refreshDelays = actionButton("Refresh delays", loadDelays, { id: "delays-refresh" });
+  clear(delays, card("delays", "Delay budget", "Front & Rear", delayOut, refreshDelays));
+  loadDelays();
 
   // ---------------------------------------------------------------- speed test
   const out = h("div", { class: "muted small", id: "speed-out", "aria-live": "polite" });

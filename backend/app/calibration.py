@@ -338,6 +338,141 @@ def rear_delay_budget(cfg: HydraConfig) -> dict:
     }
 
 
+def front_delay_budget(
+    cfg: HydraConfig,
+    *,
+    sample_rate: int | None = None,
+    dsp_active: bool | None = None,
+) -> dict:
+    """Estimated front L/R path delay term by term, plus optional AVR lip-sync summary."""
+    from app.audio import latency as cdsp_latency
+    from app.audio.avr_reader import FEET_PER_MS
+
+    mode = str(getattr(cfg.audio, "latency_mode", "standard") or "standard")
+    if mode not in cdsp_latency.LATENCY_MODES:
+        mode = "standard"
+
+    if sample_rate and int(sample_rate) > 0:
+        rate = int(sample_rate)
+        rate_source = "live"
+    elif cfg.audio.resample_enabled and cfg.audio.resample_rate > 0:
+        rate = int(cfg.audio.resample_rate)
+        rate_source = "resample"
+    else:
+        rate = 48000
+        rate_source = "assumed"
+
+    if dsp_active is None:
+        dsp_on = bool(
+            cfg.eq.enabled
+            or cfg.audio.resample_enabled
+            or cfg.volume.mode == "software"
+            or cfg.dba.enabled
+        )
+    else:
+        dsp_on = bool(dsp_active)
+
+    frames = cdsp_latency.chunk_frames(rate, mode)
+    blk_ms = cdsp_latency.block_ms(rate, mode)
+    queue_ms = round(2.0 * blk_ms, 2) if dsp_on else 0.0
+
+    preset = cfg.eq.get_active_preset() if cfg.eq.enabled else None
+    has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
+    fir_ms = round(float(cfg.dba.front_extra_latency_ms or 0.0), 2) if has_fir else 0.0
+
+    eq_l_ms = round(float(preset.left_delay_ms or 0.0), 2) if preset else 0.0
+    eq_r_ms = round(float(preset.right_delay_ms or 0.0), 2) if preset else 0.0
+    eq_delay_ms = max(eq_l_ms, eq_r_ms)
+
+    terms: list[dict] = [
+        {
+            "id": "dsp_queue",
+            "label": (
+                f"CamillaDSP queue ({mode}, 2\u00d7{frames} @ {rate} Hz)"
+                if dsp_on
+                else "CamillaDSP bypassed (bit-perfect)"
+            ),
+            "ms": queue_ms,
+            "source": "automatic",
+        },
+        {
+            "id": "front_fir",
+            "label": "Front FIR filter latency" if has_fir else "Front FIR (off / IIR)",
+            "ms": fir_ms,
+            "source": "automatic",
+        },
+    ]
+    if eq_delay_ms > 0.0:
+        terms.append(
+            {
+                "id": "eq_lr_delay",
+                "label": f"Room EQ delay (L {eq_l_ms:.2f} / R {eq_r_ms:.2f} ms)",
+                "ms": eq_delay_ms,
+                "source": "configured",
+            }
+        )
+
+    total_ms = round(queue_ms + fir_ms + eq_delay_ms, 2)
+    warnings: list[str] = []
+    if mode != "standard" and has_fir:
+        warnings.append(
+            f"Latency mode is '{mode}' while a FIR preset is active. Use IIR Room EQ for video to avoid dropouts and excess delay."
+        )
+
+    avr_summary: dict | None = None
+    baseline = getattr(cfg, "avr", None) and cfg.avr.baseline
+    if isinstance(baseline, dict):
+        base_lip = baseline.get("lipsync_ms")
+        base_mode = str(baseline.get("lipsync_mode") or "")
+        dists = baseline.get("distances_ft") or {}
+        front_vals = [float(dists[k]) for k in ("Front_L", "Front_R") if k in dists]
+        center_ft = float(dists["Center"]) if "Center" in dists else None
+        front_avg_ft = round(sum(front_vals) / len(front_vals), 1) if front_vals else None
+        delta_hydra_ft = round(total_ms * FEET_PER_MS, 1)
+        suggested_lip: int | None = None
+        if base_lip is not None:
+            lip_val = float(base_lip)
+            suggested_lip = max(0, int(round(lip_val - total_ms)))
+            if total_ms > lip_val:
+                warnings.append(
+                    f"Estimated front delay ({total_ms:.1f} ms) exceeds AVR baseline Lip Sync ({lip_val:.0f} ms). Switch to lower latency or disable FIR for video."
+                )
+        avr_summary = {
+            "brand": cfg.avr.brand,
+            "pattern": baseline.get("pattern") or cfg.avr.pattern,
+            "active_pattern": baseline.get("active_pattern") or "",
+            "baseline_lipsync_ms": int(round(float(base_lip))) if base_lip is not None else None,
+            "baseline_lipsync_mode": base_mode,
+            "suggested_lipsync_ms": suggested_lip,
+            "front_avg_ft": front_avg_ft,
+            "center_ft": round(center_ft, 1) if center_ft is not None else None,
+            "front_vs_center_ft": round(front_avg_ft - center_ft, 1) if (front_avg_ft is not None and center_ft is not None) else None,
+            "delta_hydra_ft": delta_hydra_ft,
+        }
+
+    active_profile = None
+    for p in getattr(cfg, "profiles", []) or []:
+        if p.id == getattr(cfg, "active_profile_id", None):
+            active_profile = p.name
+            break
+
+    return {
+        "dsp_active": dsp_on,
+        "latency_mode": mode,
+        "profile_name": active_profile,
+        "sample_rate": rate,
+        "rate_source": rate_source,
+        "chunk_frames": frames,
+        "block_ms": round(blk_ms, 2),
+        "terms": terms,
+        "total_ms": total_ms,
+        "eq_left_delay_ms": eq_l_ms,
+        "eq_right_delay_ms": eq_r_ms,
+        "avr": avr_summary,
+        "warnings": warnings,
+    }
+
+
 # ---------------------------------------------------------------------------- plan
 
 

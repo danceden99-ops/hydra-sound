@@ -152,7 +152,7 @@ def ptp_rtp_timestamp(sample_rate: int, clock_ns: int | None = None) -> int:
 # Unix datagram socket) instead of recording an ALSA device with arecord.
 TEE_SOURCE = "tee"
 TEE_GAP_S = 0.3  # no audio for this long = the stream paused/stopped; the next audio re-stamps from PTP
-TEE_STATS_EVERY_S = 60.0
+TEE_STATS_EVERY_S = 600.0
 _TEE_HDR = struct.Struct("<IHHH")
 
 _active_tx: AES67Transmitter | None = None

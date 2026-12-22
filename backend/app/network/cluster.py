@@ -386,11 +386,49 @@ class ClusterManager:
                     if rel.status_code == 200:
                         items = rel.json()
                         if isinstance(items, list) and items:
-                            target_tag = str(items[0].get("tag") or "")
+                            target_tag = str(items[0].get("tag") or items[0].get("tag_name") or "").strip()
+                    else:
+                        logger.warning(
+                            "[cluster] follower %s /api/system/releases returned HTTP %s",
+                            follower.name,
+                            rel.status_code,
+                        )
                 except Exception as exc:
-                    return {"ok": False, "error": f"Could not query follower releases: {exc}"}
+                    logger.warning(
+                        "[cluster] could not query follower %s releases (%s); falling back to leader",
+                        follower.name,
+                        exc,
+                    )
+            if not target_tag and cfg.system.github_repo.strip():
+                try:
+                    from app.system.monitor import list_github_releases
+
+                    leader_items = await list_github_releases(cfg.system.github_repo)
+                    if leader_items:
+                        target_tag = str(leader_items[0].get("tag") or "").strip()
+                        if target_tag:
+                            logger.info(
+                                "[cluster] follower %s using leader GitHub release tag %s",
+                                follower.name,
+                                target_tag,
+                            )
+                except Exception as exc:
+                    logger.warning("[cluster] leader release lookup failed: %s", exc)
             if not target_tag:
-                return {"ok": False, "error": "No release tag found to install."}
+                try:
+                    vi = self._version_getter() or {}
+                    leader_tag = str(vi.get("git_tag") or "").strip()
+                    if leader_tag and leader_tag.lower() not in ("unknown", "none", "dev"):
+                        target_tag = leader_tag
+                        logger.info(
+                            "[cluster] follower %s falling back to leader installed tag %s",
+                            follower.name,
+                            target_tag,
+                        )
+                except Exception:
+                    pass
+            if not target_tag:
+                return {"ok": False, "error": "No release tag found to install (follower and leader release checks both returned empty)."}
             try:
                 res = await client.post(
                     f"http://{follower.ip}:{follower.port}/api/system/install-release",

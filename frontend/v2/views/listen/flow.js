@@ -7,6 +7,7 @@ import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { loadDevices } from "../../core/audio-info.js";
 import { get } from "../../core/api.js";
+import { formatDelayOneLiner } from "../../core/budget.js";
 import { dbaStatusClass, dbaStatusText, slaveLine } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
 import { eqQuickSelect, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
@@ -111,6 +112,7 @@ export function mount(el) {
   const prof = profileQuickSelect();
   const release = releaseLockButton();
   const flow = h("div", { class: "flow", id: "flow" });
+  const delayLine = h("p", { class: "muted small", id: "flow-delay-line", hidden: true, style: "margin:6px 2px 0;" });
   const chips = h("div", { id: "source-chips" });
   const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
@@ -119,7 +121,7 @@ export function mount(el) {
   clear(
     el,
     h("h2", {}, "Signal Flow"),
-    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, dbaBanner, controls), panel)
+    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, delayLine, chips, dbaBanner, controls), panel)
   );
 
   let flowSig = "";
@@ -171,6 +173,19 @@ export function mount(el) {
     );
   }
   let alive = true;
+  async function pollDelays() {
+    try {
+      const r = await get("/api/v2/calibration/delays");
+      if (!alive) return;
+      const text = formatDelayOneLiner(r?.front, r?.rear);
+      delayLine.hidden = !text;
+      if (text) {
+        clear(delayLine, `Delay \u2014 ${text} \u00b7 `, h("a", { href: "#/maintain/logs" }, "Details"));
+      }
+    } catch {
+      // keep previous line
+    }
+  }
   async function pollDba() {
     if (!dbaNode()) {
       dbaStatus = null;
@@ -247,9 +262,14 @@ export function mount(el) {
   prof.update(state.status);
 
   pollDba();
+  pollDelays();
   const dbaTimer = setInterval(pollDba, 3000);
+  const delayTimer = setInterval(pollDelays, 10000);
   const off = subscribe((kind) => {
-    if (kind === "config") pollDba();
+    if (kind === "config") {
+      pollDba();
+      pollDelays();
+    }
     if (kind === "status") {
       renderFlow();
       vol?.update(state.status);
@@ -266,6 +286,7 @@ export function mount(el) {
   return () => {
     alive = false;
     clearInterval(dbaTimer);
+    clearInterval(delayTimer);
     off();
   };
 }

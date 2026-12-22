@@ -254,6 +254,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         f"# clock: utc_epoch_s={snap['utc_epoch_s']} kernel_tai_minus_utc_s={snap['tai_minus_utc_s']} "
         f"role={cfg.system.node_role} dba_enabled={cfg.dba.enabled}"
     )
+    lines.append(f"# front delay budget: {front_delay_summary(cfg)}")
     lines.append(f"# stored DBA delay: {delay_summary(cfg.dba)}")
     peer_ip = cfg.dba.paired_slave_ip if cfg.system.node_role == "master" else cfg.dba.paired_master_ip
     if peer_ip:
@@ -274,6 +275,41 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         lines += [f"#   {ln}" if ln.strip() else "#" for ln in body]
     lines.append("# ================================")
     return lines
+
+
+def front_delay_summary(cfg: HydraConfig) -> str:
+    """One line with every term of the estimated front delay budget, for logs & diagnostics."""
+    try:
+        from app.calibration import front_delay_budget
+
+        fb = front_delay_budget(cfg)
+        parts = [
+            f"total={fb['total_ms']:.2f}ms",
+            f"mode={fb['latency_mode']}",
+            f"dsp={fb['dsp_active']}",
+            f"rate={fb['sample_rate']}Hz({fb['rate_source']})",
+            f"chunk={fb['chunk_frames']}",
+        ]
+        for t in fb.get("terms") or []:
+            parts.append(f"{t['id']}={t['ms']:.2f}ms")
+        if fb.get("eq_left_delay_ms") or fb.get("eq_right_delay_ms"):
+            parts.append(f"eq_lr={fb['eq_left_delay_ms']:.2f}/{fb['eq_right_delay_ms']:.2f}ms")
+        avr = fb.get("avr")
+        if isinstance(avr, dict):
+            avr_bits = [f"pat={avr.get('pattern') or '?'}"]
+            if avr.get("front_vs_center_ft") is not None:
+                avr_bits.append(f"f_vs_c={avr['front_vs_center_ft']:+.1f}ft")
+            if avr.get("baseline_lipsync_ms") is not None:
+                avr_bits.append(
+                    f"lip={avr['baseline_lipsync_ms']}ms({avr.get('baseline_lipsync_mode') or '?'})->{avr.get('suggested_lipsync_ms')}ms"
+                )
+            parts.append("avr[" + " ".join(avr_bits) + "]")
+        warns = fb.get("warnings") or []
+        if warns:
+            parts.append("warn=" + "; ".join(warns))
+        return ", ".join(parts)
+    except Exception as exc:  # logging must never break a request or log download
+        return f"(front delay summary unavailable: {exc})"
 
 
 def delay_summary(dba) -> str:

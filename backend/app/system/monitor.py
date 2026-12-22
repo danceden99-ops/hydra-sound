@@ -284,10 +284,14 @@ async def check_all_module_updates(
 
     s2_installed = get_scarlett2_version()
     s2_latest = await check_github_latest_release("geoffreybennett/scarlett2") or "Unknown"
-    s2_update = bool(
-        s2_latest != "Unknown"
-        and (not s2_installed or s2_latest.lstrip("v") not in s2_installed)
-    )
+    if s2_latest == "Unknown":
+        s2_update = False
+    elif not s2_installed:
+        s2_update = True
+    elif version_tuple(s2_latest) and version_tuple(s2_installed):
+        s2_update = is_newer_version(s2_latest, s2_installed)
+    else:
+        s2_update = s2_latest.lstrip("v").strip() not in s2_installed.strip()
     results.append(
         {
             "id": "scarlett2",
@@ -303,10 +307,14 @@ async def check_all_module_updates(
 
     fcp_installed = get_fcp_version()
     fcp_latest = await check_github_latest_release("geoffreybennett/fcp-support") or "Unknown"
-    fcp_update = bool(
-        fcp_latest != "Unknown"
-        and (not fcp_installed or fcp_latest.lstrip("v") not in fcp_installed)
-    )
+    if fcp_latest == "Unknown":
+        fcp_update = False
+    elif not fcp_installed:
+        fcp_update = True
+    elif version_tuple(fcp_latest) and version_tuple(fcp_installed):
+        fcp_update = is_newer_version(fcp_latest, fcp_installed)
+    else:
+        fcp_update = fcp_latest.lstrip("v").strip() not in fcp_installed.strip()
     results.append(
         {
             "id": "fcp",
@@ -532,6 +540,10 @@ async def list_github_releases(repo: str, limit: int = 15) -> list[dict[str, obj
                     for r in resp.json()
                     if r.get("tag_name")
                 ]
+            elif resp.status_code != 404:
+                logger.warning(
+                    "GitHub releases lookup for %s returned HTTP %s", clean_repo, resp.status_code
+                )
             if not items:
                 tag_resp = await client.get(
                     f"https://api.github.com/repos/{clean_repo}/tags?per_page={limit}",

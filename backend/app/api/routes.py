@@ -81,7 +81,7 @@ from app.system.diagnostics import (
     get_camilla_runtime,
     get_throttled,
 )
-from app.system.health import evaluate_health
+from app.system.health import PEAKS, evaluate_health
 from app.system.logheader import build_log_header
 from app.system.monitor import (
     check_all_module_updates,
@@ -207,15 +207,30 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     if now - _camilla_runtime_cache["at"] >= 0.9:
         _camilla_runtime_cache["at"] = now
         _camilla_runtime_cache["value"] = await get_camilla_runtime(CAMILLA_WS_PORT)
+    temp_c = get_cpu_temperature_c()
+    cpu_pct = None
+    try:
+        import psutil
+
+        cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
+    except Exception:
+        pass
+    cam_val = _camilla_runtime_cache["value"]
+    peaks = PEAKS.update(
+        dsp_load=cam_val.get("processing_load") if isinstance(cam_val, dict) else None,
+        temp_c=temp_c,
+        cpu_pct=cpu_pct,
+    )
     health = {
         "xruns": XRUNS.snapshot(),
-        "camilladsp": _camilla_runtime_cache["value"],
+        "camilladsp": cam_val,
         "throttled": await asyncio.to_thread(get_throttled),
+        "peaks": peaks,
     }
     if state is not None and cfg is not None:
         health["overall"] = evaluate_health(
             health,
-            {"temperature_c": get_cpu_temperature_c()},
+            {"temperature_c": temp_c, "cpu_percent": cpu_pct},
             state.orchestrator.get_renderers_status(cfg),
             state.volume_controller.hardware_error or state.volume_controller.fallback_notice,
             loopback_fallback=_dsp_uses_loopback(state, cfg),

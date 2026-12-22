@@ -52,7 +52,16 @@ class ProfileSwitcher:
         for w in prof.warnings(new):
             logger.warning("DSP profile '%s': %s", target_id, w)
         await self._sync_dba(new)
-        return store.get()
+        final_cfg = store.get()
+        try:
+            from app.system.dba_diag import delay_summary, front_delay_summary
+
+            logger.info("DSP profile delay budget: front=[%s]", front_delay_summary(final_cfg))
+            if final_cfg.system.node_role == "master" and final_cfg.dba.enabled:
+                logger.info("DSP profile delay budget: rear=[%s]", delay_summary(final_cfg.dba))
+        except Exception:
+            pass
+        return final_cfg
 
     async def _sync_dba(self, cfg: HydraConfig) -> None:
         """Re-sync the rear delay with the front FIR latency, then push the rear settings to the Slave.

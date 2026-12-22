@@ -2,7 +2,7 @@
 // live checks, what is temporarily changed, and the rear-delay budget.
 
 import { post } from "../../core/api.js";
-import { budgetView } from "../../core/budget.js";
+import { budgetView, frontBudgetView } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { mountAvrHelper } from "./avr-helper.js";
@@ -113,6 +113,9 @@ export function mount(el) {
         ? h("section", { class: "block ledger-block", id: "block-ledger" }, h("header", {}, h("h3", {}, "Temporarily changed"), h("span", { class: "summary" }, `${ledger.length} item${ledger.length === 1 ? "" : "s"}`)), h("div", { class: "block-body" }, h("p", { class: "muted small" }, "Put these back when you finish, or now if you stopped half-way."), ledgerList(ledger, { onChange: () => { last = ""; load(); } })))
         : null,
       data.plan.stages.map((s, i) => stageCard(s, i, data)),
+      data.front_budget
+        ? h("section", { class: "block", id: "block-front-budget" }, h("header", {}, h("h3", {}, "Front delay budget"), h("span", { class: "summary" }, `~${data.front_budget.total_ms.toFixed(1)} ms (${data.front_budget.latency_mode})`)), h("div", { class: "block-body" }, frontBudgetView(data.front_budget)))
+        : null,
       data.budget
         ? h("section", { class: "block", id: "block-budget" }, h("header", {}, h("h3", {}, "Rear delay budget"), h("span", { class: "summary" }, `${data.budget.rear_delay_ms.toFixed(2)} ms`)), h("div", { class: "block-body" }, budgetView(data.budget)))
         : null,

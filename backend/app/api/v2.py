@@ -925,4 +925,18 @@ async def compare_avr_endpoint(body: AvrCompareRequest, request: Request) -> dic
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from app.system.dba_diag import front_delay_summary
+
+    logger.info(
+        "[avr] compare: pattern=%s active=%s hydra_delay=%.2fms (measured=%s) lip=%s(%s)->%sms warns=%d; front=[%s]",
+        result.get("pattern") or "?",
+        result.get("active_pattern") or "?",
+        float(result.get("hydra_delay_ms") or 0.0),
+        result.get("measured_delta_ms"),
+        result.get("baseline_lipsync_ms"),
+        result.get("baseline_lipsync_mode") or "?",
+        result.get("suggested_lipsync_ms"),
+        len(result.get("warnings") or []),
+        front_delay_summary(cfg),
+    )
     return {"ok": True, **result}

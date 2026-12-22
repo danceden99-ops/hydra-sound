@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 
@@ -17,9 +18,77 @@ XRUN_RED_WINDOW_S = 60  # an XRUN in the last minute is an active problem
 XRUN_YELLOW_WINDOW_S = 600  # within 10 minutes: degraded, then back to green
 DSP_LOAD_YELLOW = 50.0
 DSP_LOAD_RED = 80.0
+CPU_YELLOW_PCT = 80.0
+CPU_RED_PCT = 92.0
 TEMP_YELLOW_C = 75.0
 TEMP_RED_C = 82.0  # Pi 5 firmware starts throttling around 85 °C
 SNAPSHOT_MIN_INTERVAL_S = 30.0
+
+
+class PeakTracker:
+    """Tracks since-start high-water marks for DSP load, SoC temperature, and CPU %."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._dsp_load_max: float | None = None
+        self._dsp_load_max_at: float | None = None
+        self._temp_max_c: float | None = None
+        self._temp_max_at: float | None = None
+        self._cpu_max_pct: float | None = None
+        self._cpu_max_at: float | None = None
+
+    def update(
+        self,
+        *,
+        dsp_load: float | None = None,
+        temp_c: float | None = None,
+        cpu_pct: float | None = None,
+        now: float | None = None,
+    ) -> dict[str, object]:
+        ts = time.time() if now is None else now
+        with self._lock:
+            if isinstance(dsp_load, (int, float)):
+                val = float(dsp_load)
+                if self._dsp_load_max is None or val > self._dsp_load_max:
+                    self._dsp_load_max = round(val, 1)
+                    self._dsp_load_max_at = ts
+            if isinstance(temp_c, (int, float)):
+                val = float(temp_c)
+                if self._temp_max_c is None or val > self._temp_max_c:
+                    self._temp_max_c = round(val, 1)
+                    self._temp_max_at = ts
+            if isinstance(cpu_pct, (int, float)):
+                val = float(cpu_pct)
+                if self._cpu_max_pct is None or val > self._cpu_max_pct:
+                    self._cpu_max_pct = round(val, 1)
+                    self._cpu_max_at = ts
+            return self._snapshot_locked()
+
+    def _snapshot_locked(self) -> dict[str, object]:
+        return {
+            "dsp_load_max": self._dsp_load_max,
+            "dsp_load_max_at": self._dsp_load_max_at,
+            "temp_max_c": self._temp_max_c,
+            "temp_max_at": self._temp_max_at,
+            "cpu_max_pct": self._cpu_max_pct,
+            "cpu_max_at": self._cpu_max_at,
+        }
+
+    def snapshot(self) -> dict[str, object]:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def reset(self) -> None:
+        with self._lock:
+            self._dsp_load_max = None
+            self._dsp_load_max_at = None
+            self._temp_max_c = None
+            self._temp_max_at = None
+            self._cpu_max_pct = None
+            self._cpu_max_at = None
+
+
+PEAKS = PeakTracker()
 
 
 def _issue(key: str, readout: str, level: str, message: str) -> dict[str, str]:
@@ -93,6 +162,14 @@ def evaluate_health(
             issues.append(_issue("temperature", "temp", "red", f"SoC temperature {temp:.1f} °C"))
         elif temp >= TEMP_YELLOW_C:
             issues.append(_issue("temperature", "temp", "yellow", f"SoC temperature {temp:.1f} °C"))
+
+    # Overall CPU usage.
+    cpu = system.get("cpu_percent")
+    if isinstance(cpu, (int, float)):
+        if cpu >= CPU_RED_PCT:
+            issues.append(_issue("cpu", "cpu", "red", f"CPU usage {cpu:.1f}%"))
+        elif cpu >= CPU_YELLOW_PCT:
+            issues.append(_issue("cpu", "cpu", "yellow", f"CPU usage {cpu:.1f}%"))
 
     # Renderer and hardware-volume errors.
     for rid, info in (renderers or {}).items():
@@ -182,6 +259,7 @@ def build_snapshot(context: dict[str, object]) -> list[str]:
     )
     ah = context.get("audio_health") or {}
     cam = ah.get("camilladsp") or {}
+    peaks = ah.get("peaks") or PEAKS.snapshot()
     lines.append(
         f"camilladsp: state={cam.get('state')} load={cam.get('processing_load')} clipped={cam.get('clipped_samples')}"
     )
@@ -190,9 +268,13 @@ def build_snapshot(context: dict[str, object]) -> list[str]:
     sysm = context.get("system") or {}
     t = ah.get("throttled") or {}
     lines.append(
-        f"system: mem={sysm.get('memory_percent')}% "
+        f"system: cpu={sysm.get('cpu_percent')}% mem={sysm.get('memory_percent')}% "
         f"temp={sysm.get('temperature_c')}C throttled={t.get('raw', 'n/a')} "
         f"load_avg={tuple(round(v, 2) for v in psutil.getloadavg())}"
+    )
+    lines.append(
+        f"peaks: dsp_load_max={peaks.get('dsp_load_max')}% "
+        f"temp_max={peaks.get('temp_max_c')}C cpu_max={peaks.get('cpu_max_pct')}%"
     )
     rend = context.get("renderers") or {}
     lines.append(
