@@ -1,8 +1,8 @@
 # Hydra Sound DBA — REW Measurement, Alignment & Live Nulling Procedure
 
-> **UI references are for the v6 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals). (The classic interface was removed in v6.3.0.)
+> **UI references are for the v6.8.5 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals; Configure → Network & DBA · Cluster manager · Output & DSP). (The classic interface was removed in v6.3.0; **Network & sync** was renamed to **Network & DBA** in v6.8.2.)
 
-This guide covers the complete workflow for calibrating a Rear Double Bass Array (DBA) in Hydra Sound (`v4.0.27+`):
+This guide covers the complete workflow for calibrating a Rear Double Bass Array (DBA) in Hydra Sound (`v6.8.5`, `v4.0.27+` DBA workflow):
 1. **Measuring** your Front array (Mains + Front Subs) and Rear DBA Sub(s) in REW (both with and without an Acoustic Timing Reference).
 2. **Computing & refining** Rear Delay and Absorption Trim via Hydra Sound's Automated REW Analyzer and/or REW's Alignment Tool.
 3. **Live Nulling** in `0.1 ms` / `0.5 dB` steps at the Main Listening Position (MLP) and verifying the final result.
@@ -11,11 +11,11 @@ This guide covers the complete workflow for calibrating a Rear Double Bass Array
 
 ## Part 1: Pre-Checks Before You Start
 
-- **PTP & AES67 Link Stability:** In **Calibrate → DBA wizard**, step 1 (Link check) must pass; its link badge stays at the top of every later step (also on **Configure → Network & sync**). Confirm:
+- **PTP & AES67 Link Stability:** In **Calibrate → DBA wizard**, step 1 (Link check) must pass; its link badge stays at the top of every later step (also on **Configure → Network & DBA**). Confirm:
   `Slave: <IP> (ONLINE · SLAVE_LOCKED · AES67 RX)` and `AES67 TX: ON` with packets incrementing.
   *(Clock sync between Master and Slave is handled by hardware/SW PTP and the AES67 link; the Slave's CamillaDSP pipeline runs with `enable_rate_adjust: False` and `subsample: True` delay.)*
 - **Lock Room EQ & Output Modes First:**
-  - Set your Master **Room EQ** (e.g., `FIR DecayCore Gentle 1k` or Bypassed) **before** measuring and nulling. Starting in `v4.0.25+`, Hydra Sound automatically measures active linear-phase FIR latency (`front_extra_latency_ms`) and adds it to `rear_delay_ms` (supported up to `600 ms` in `v4.0.27+`). If you toggle or switch FIR presets afterward, Hydra Sound automatically shifts `rear_delay_ms` by the FIR latency delta.
+  - Set your Master **Room EQ** (e.g., `FIR DecayCore Gentle 1k` or Bypassed) **before** measuring and nulling. Hydra Sound automatically measures active linear-phase FIR latency (`front_extra_latency_ms`, up to `500 ms`) and adds it to `rear_delay_ms` (supported up to `600 ms`, `absorption_trim_db` range `-30.0` to `+6.0 dB`). If you toggle or switch FIR presets afterward, Hydra Sound automatically shifts `rear_delay_ms` by the FIR latency delta.
   - Keep any USB DAC/bridge filter or oversampling mode fixed before nulling—changing buffer or DSP settings afterward shifts `rear_dac_latency_ms`.
 - **Mic & Volume Consistency:** Place a calibrated measurement mic (e.g., UMIK-1) at ear height at the MLP and keep it stationary for all sweeps. Set Hydra Sound to a consistent measurement volume (e.g., `65–75%`) and do not change it between sweeps. Avoid standing directly behind the mic where your body reflects bass.
 
@@ -117,9 +117,9 @@ Live nulling fine-tunes **Rear Delay (ms)** and **Absorption Trim (dB)** in real
 
 ---
 
-## Part 6: Additional Steps for 2 Rear DBA Subs (`rear_sub_count = 2`)
+## Part 6: Additional Steps for 2 or 4 Rear DBA Subs (`rear_sub_count = 2` or `4`)
 
-When running **2 Rear DBA Subs** (placed at `1/4` and `3/4` width along the back wall), Hydra Sound still drives both Slave output channels (`[0, 1]`) with a **single shared `rear_delay_ms` and `absorption_trim_db`**. Because the two rear subs must act together as one coherent plane wave—and because `rear_sub_count = 2` doubles `planar_cutoff_hz` (allowing `recommended_lowpass_hz` up to `80–150 Hz`)—add these four adjustments to the workflow above:
+Hydra Sound supports `rear_sub_count` values of `1`, `2`, or `4`. When running **2 Rear DBA Subs** (placed at `1/4` and `3/4` width along the back wall; for 4 subs, a `2×2` grid on the back wall), Hydra Sound still drives both Slave output channels (`[0, 1]`) with a **single shared `rear_delay_ms` and `absorption_trim_db`**. Because the rear subs must act together as one coherent plane wave—and because `rear_sub_count = 2` doubles `planar_cutoff_hz` (allowing `recommended_lowpass_hz` up to `80–150 Hz`)—add these four adjustments to the workflow above:
 
 1. **Pre-Step — Match the Two Rear Subs to Each Other First:**
    - Set both rear subs to the exact same polarity, bypass any onboard plate-amp LPF (let Hydra Sound handle the LPF), and set identical physical gain knobs (if identical models).
