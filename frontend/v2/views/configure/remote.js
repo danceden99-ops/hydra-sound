@@ -11,8 +11,7 @@ import { featureAvailable, state, subscribe } from "../../core/store.js";
 const LEARN = [
   ["vol_up", "Volume +"],
   ["vol_down", "Volume \u2212"],
-  ["mute_on", "Mute ON"],
-  ["mute_off", "Mute OFF"],
+  ["mute", "Mute (toggle)"],
   ["input_select", "External Input ON"],
   ["input_release", "External Input OFF"],
   ["profile_music", "Profile: Music"],
@@ -72,14 +71,12 @@ function irBlock() {
       ? [
           text("@ir.flirc_key_vol_up", "Volume + key", { advanced: true }),
           text("@ir.flirc_key_vol_down", "Volume \u2212 key", { advanced: true }),
-          text("@ir.flirc_key_mute_on", "Mute ON key", { advanced: true }),
-          text("@ir.flirc_key_mute_off", "Mute OFF key", { advanced: true }),
+          text("@ir.flirc_key_mute", "Mute (toggle) key", { advanced: true }),
           text("@ir.flirc_key_input_select", "External Input ON key", { advanced: true }),
           text("@ir.flirc_key_input_release", "External Input OFF key", { advanced: true }),
           text("@ir.flirc_key_profile_music", "Profile: Music key", { advanced: true }),
           text("@ir.flirc_key_profile_home_theater", "Profile: Home Theater key", { advanced: true }),
           text("@ir.flirc_key_profile_custom", "Profile: Custom key", { advanced: true }),
-          text("@ir.flirc_key_mute", "Legacy mute toggle key", { advanced: true }),
           text("@ir.flirc_key_input_toggle", "Legacy input toggle key", { advanced: true }),
           text("@ir.flirc_key_profile_cycle", "Legacy profile cycle key", { advanced: true }),
         ]
@@ -170,7 +167,7 @@ export function mount(el) {
         h("header", {}, h("h3", {}, "Teach the remote"), h("span", { class: "summary" }, "discrete commands \u00b7 acts immediately")),
         h("div", { class: "block-body" },
           modeChanged ? h("p", { class: "note" }, "Apply the receiver change first, then teach the keys.") : null,
-          h("p", { class: "muted small", style: "margin:0 0 8px" }, "All commands are discrete (no toggles) so universal remotes and macros stay deterministic. Choose which profile 'Profile: Custom' triggers in the IR remote card above."),
+          h("p", { class: "muted small", style: "margin:0 0 8px" }, "Inputs and DSP profiles use discrete commands (no toggles) so universal remotes and macros stay deterministic. Choose which profile 'Profile: Custom' triggers in the IR remote card above."),
           h("div", { class: "buttons" }, buttons, clearBtn),
           msg,
           h("p", { class: "muted small", id: "ir-activity", dataset: { live: "1" } }, "")))

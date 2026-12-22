@@ -5,6 +5,7 @@ import { post } from "../../core/api.js";
 import { budgetView } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { mountAvrHelper } from "./avr-helper.js";
 import { featureAvailable } from "../../core/store.js";
 
 const STATUS = {
@@ -38,12 +39,15 @@ function checkRow(c) {
 
 export function mount(el) {
   const body = h("div", { class: "blocks", id: "plan" });
+  const avrHost = h("div", { id: "avr-helper-host" });
   clear(
     el,
     h("h2", {}, "Calibration Plan"),
     h("p", { class: "muted" }, "Calibrate in this order: the rear DBA first (Room EQ bypassed), then measure for the FIR with the DBA on, then load and verify the FIR, then save a backup. Changing an earlier stage marks the later ones out of date."),
-    body
+    body,
+    avrHost
   );
+  mountAvrHelper(avrHost);
   let last = "";
   let stopped = false;
 

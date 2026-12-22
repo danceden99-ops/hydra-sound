@@ -849,3 +849,80 @@ async def switch_cluster_follower_profile(
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=str(res.get("error") or "Profile switch failed."))
     return res
+
+
+# --------------------------------------------------------------------------- AVR calibration helper (read-only)
+
+
+class AvrReadRequest(BaseModel):
+    brand: Literal["yamaha", "denon_marantz"] = "yamaha"
+    ip: str
+    pattern: Literal["Pattern_1", "Pattern_2"] = "Pattern_2"
+    save_baseline: bool = False
+
+
+class AvrCompareRequest(BaseModel):
+    manual_hydra_ms: float | None = None
+    exclude_channels: list[str] | None = None
+
+
+@router.get("/avr/config")
+async def get_avr_config(request: Request) -> dict:
+    """Return saved read-only AVR helper config, baseline snapshot, and last read."""
+    cfg: HydraConfig = request.app.state.config_store.get()
+    return {"ok": True, "read_only": True, "avr": cfg.avr.model_dump()}
+
+
+@router.post("/avr/read")
+async def read_avr_endpoint(body: AvrReadRequest, request: Request) -> dict:
+    """Strictly read-only query of a Yamaha or Denon/Marantz AVR for distances and lip-sync."""
+    import asyncio
+
+    from app.audio.avr_reader import read_avr
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    try:
+        res = await asyncio.to_thread(read_avr, body.brand, body.ip, body.pattern)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    cfg.avr.brand = body.brand
+    cfg.avr.ip = body.ip.strip()
+    cfg.avr.pattern = body.pattern
+    if body.save_baseline:
+        cfg.avr.baseline = res
+    else:
+        cfg.avr.last_read = res
+    state.config_store.save(cfg)
+    logger.info(
+        "[avr] read-only %s %s (%s): %d channels, lipsync=%s ms (baseline=%s)",
+        body.brand,
+        body.ip.strip(),
+        body.pattern,
+        len(res.get("distances_ft") or {}),
+        res.get("lipsync_ms"),
+        body.save_baseline,
+    )
+    return {"ok": True, "read_only": True, "snapshot": res, "avr": cfg.avr.model_dump()}
+
+
+@router.post("/avr/compare")
+async def compare_avr_endpoint(body: AvrCompareRequest, request: Request) -> dict:
+    """Compute Before/After speaker distances and suggested lip-sync (read-only)."""
+    from app.audio.avr_reader import compute_avr_calibration
+
+    cfg: HydraConfig = request.app.state.config_store.get()
+    if not cfg.avr.baseline:
+        raise HTTPException(status_code=400, detail="Read & Save a baseline snapshot from your AVR first.")
+    excl = set(body.exclude_channels) if body.exclude_channels is not None else None
+    try:
+        result = compute_avr_calibration(
+            baseline=cfg.avr.baseline,
+            after=cfg.avr.last_read,
+            manual_hydra_ms=body.manual_hydra_ms,
+            exclude_channels=excl,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **result}

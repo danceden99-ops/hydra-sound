@@ -478,6 +478,16 @@ class RoomEQConfig(BaseModel):
         return has_bands or has_delay or has_fir
 
 
+class AvrConfig(BaseModel):
+    """Read-only AVR calibration helper config (never writes to the receiver)."""
+
+    brand: Literal["yamaha", "denon_marantz"] = "yamaha"
+    ip: str = ""
+    pattern: Literal["Pattern_1", "Pattern_2"] = "Pattern_2"
+    baseline: dict | None = None
+    last_read: dict | None = None
+
+
 class ClusterProfileLink(BaseModel):
     """Maps a Leader profile change to a Follower profile switch."""
 
@@ -918,6 +928,7 @@ class HydraConfig(BaseModel):
     # DBA settings keep their storage; Bus 1's DBA role is derived from node_role.
     dba: DBAConfig = Field(default_factory=DBAConfig)
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
+    avr: AvrConfig = Field(default_factory=AvrConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
 
