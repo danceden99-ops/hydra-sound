@@ -451,10 +451,13 @@ def front_delay_budget(
         }
 
     active_profile = None
-    for p in getattr(cfg, "profiles", []) or []:
-        if p.id == getattr(cfg, "active_profile_id", None):
-            active_profile = p.name
-            break
+    profs_cfg = getattr(cfg, "profiles", None)
+    if profs_cfg is not None and getattr(profs_cfg, "enabled", False):
+        active_id = getattr(profs_cfg, "active_id", None)
+        for p in getattr(profs_cfg, "profiles", []) or []:
+            if getattr(p, "id", None) == active_id:
+                active_profile = getattr(p, "name", None)
+                break
 
     return {
         "dsp_active": dsp_on,
