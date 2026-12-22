@@ -8,11 +8,19 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v6)
+## Web interface (v6.8.7)
 
-Open `http://hydrasound.local/`. Since v6.0.0 this is the new interface, organised as **Listen** (signal flow, now playing), **Configure** (sources, output & DSP, network & sync, remote & Home Assistant), **Calibrate** (calibration plan, DBA wizard, Room EQ wizard, test signals) and **Maintain** (updates, backup, logs & health, system). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and, for calibration, [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
+Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
-Since v6.4.0 the interface also covers **multichannel** (up to 2 inputs and 4 output buses, local or AES67) with per-bus active crossovers and tweeter protection (see [docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)), and the log reports an `ERROR` when an AES67 link carries only digital silence. **Lengths** (the DBA wizard's room dimensions) are shown in **feet** by default; switch to meters under **Maintain → System → Length unit**.
+Since v6.4.0–v6.8.7 the interface also includes:
+- **Multichannel & Active Crossovers** (`v6.4.0+`) — up to 2 inputs and 4 output buses (local or AES67) with per-bus crossovers and tweeter protection ([docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)).
+- **DSP Profiles & Latency Modes** (`v6.5.0+` / `v6.6.0+`) — per-profile `standard` / `low` / `lowest` CamillaDSP block sizes for Music (FIR) vs. Home Theater (IIR).
+- **Focusrite Scarlett Graphical Console** (`v6.7.0+` / `v6.8.5`) — supports **Solo (3rd Gen)**, **6i6 (2nd Gen)**, and **16i16 (4th Gen via `fcp-server`)** with Overview & Presets, Snapshot Save/Load/Download/Upload JSON, interactive SVG Routing Patchbay, Mixer Matrix with stereo-link, I/O Channel Strips, and live Level Meters.
+- **Cluster Manager** (`v6.8.0+` / `v6.8.6`) — multi-unit LAN Leader/Follower discovery, clickable follower `ip:port` links, remote `Update app`, and automatic profile linkage/propagation.
+- **Consolidated `Network name`** (`v6.8.6`) — one RFC-1123 name set in **Configure → Network & DBA** drives `.local`/SSH, all 7 streaming renderers, and Cluster Manager.
+- **Discrete IR Commands** (`v6.8.6` / `v6.8.7`) — `Volume +/−`, `Mute (toggle)`, discrete `External Input ON/OFF`, and discrete `Profile: Music / Home Theater / Custom`.
+- **Read-Only AVR Calibration Helper** (`v6.8.7`) — optional alternate workflow in **Calibrate → Calibration Plan** for **Yamaha (RX-A/RX-V, auto-detects `Pattern_Sel`)** and **Denon/Marantz** AVRs: reads speaker distances and Lip Sync (never writes to the AVR) and shows a Before/After summary table for manual entry.
+- **Lengths** (DBA wizard room dimensions) default to **feet**; switch to meters under **Maintain → System → Length unit**.
 
 ---
 
