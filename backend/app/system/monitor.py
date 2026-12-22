@@ -280,7 +280,7 @@ async def check_all_module_updates(
         }
     )
 
-    from app.audio.focusrite import get_fcp_version, get_scarlett2_version
+    from app.audio.focusrite import detect_focusrite_devices, get_fcp_version, get_scarlett2_version
 
     s2_installed = get_scarlett2_version()
     s2_latest = await check_github_latest_release("geoffreybennett/scarlett2") or "Unknown"
@@ -307,13 +307,25 @@ async def check_all_module_updates(
 
     fcp_installed = get_fcp_version()
     fcp_latest = await check_github_latest_release("geoffreybennett/fcp-support") or "Unknown"
-    if fcp_latest == "Unknown":
+    has_fcp_hw = False
+    try:
+        has_fcp_hw = any(d.get("needs_fcp") for d in detect_focusrite_devices())
+    except Exception:
+        has_fcp_hw = False
+    if not fcp_installed and not has_fcp_hw:
+        fcp_latest_display = "Focusrite hardware requiring FCP not recognized."
+        fcp_update = False
+    elif fcp_latest == "Unknown":
+        fcp_latest_display = "Builds from source (no GitHub release yet)"
         fcp_update = False
     elif not fcp_installed:
+        fcp_latest_display = fcp_latest
         fcp_update = True
     elif version_tuple(fcp_latest) and version_tuple(fcp_installed):
+        fcp_latest_display = fcp_latest
         fcp_update = is_newer_version(fcp_latest, fcp_installed)
     else:
+        fcp_latest_display = fcp_latest
         fcp_update = fcp_latest.lstrip("v").strip() not in fcp_installed.strip()
     results.append(
         {
@@ -321,7 +333,7 @@ async def check_all_module_updates(
             "display_name": "Focusrite 4th Gen FCP (16i16 / 18i16 / 18i20)",
             "github_repo": "geoffreybennett/fcp-support",
             "installed_version": fcp_installed or "Not installed",
-            "latest_version": fcp_latest,
+            "latest_version": fcp_latest_display,
             "update_available": fcp_update,
             "update_script": "scripts/modules/update_fcp.sh",
             "quality_note": "Optional FCP server for mixer/routing control on large 4th Gen Scarlett interfaces.",
