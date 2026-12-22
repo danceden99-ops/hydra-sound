@@ -19,7 +19,7 @@ Thumbs.db
 # Local docs
 docs/RPI sound optimizations.docx
 docs/intel_linux_binaries_option.md
-docs/aes67_pfsense_configuration.md
+docs/AES67_router_switch_configuration.md
 docs/SESSION_HANDOFF.md
 docs/Hydra Sound Multichannel Enhancement Architecture.md
 docs/UI_V2_IMPLEMENTATION_HANDOFF.md
