@@ -118,7 +118,7 @@ export function mount(el) {
 
   clear(
     el,
-    h("h2", {}, "Signal flow"),
+    h("h2", {}, "Signal Flow"),
     h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, chips, dbaBanner, controls), panel)
   );
 

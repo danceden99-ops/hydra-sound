@@ -22,7 +22,7 @@ export function mount(el) {
 
   clear(
     el,
-    h("h2", { class: "sr-only" }, "Now playing"),
+    h("h2", { class: "sr-only" }, "Now Playing"),
     h(
       "div",
       { class: "nowplaying" },

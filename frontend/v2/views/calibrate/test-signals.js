@@ -23,7 +23,7 @@ export function mount(el) {
   const xoBox = h("div", { id: "ts-xo-routing" });
   clear(
     el,
-    h("h2", {}, "Test signals"),
+    h("h2", {}, "Test Signals"),
     h("p", { class: "muted" }, "Signals play through the normal output: resampling, Room EQ and the maximum-volume limit all apply. Only one plays at a time."),
     xoBox,
     h("div", { class: "nowrow" }, nowBox, stopBtn),

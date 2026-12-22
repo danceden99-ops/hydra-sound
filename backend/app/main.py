@@ -342,6 +342,42 @@ async def lifespan(app: FastAPI):
             res = await profile_switcher.cycle("IR key")
             logger.info("IR profile_cycle -> %s", res)
             return
+        if action in ("profile_music", "profile_home_theater", "profile_custom"):
+            target_id = ""
+            profs = cur_cfg.profiles.profiles or []
+            if action == "profile_music":
+                hit = next(
+                    (p for p in profs if p.id == "music" or "music" in p.name.lower()),
+                    None,
+                )
+                target_id = hit.id if hit else ""
+            elif action == "profile_home_theater":
+                hit = next(
+                    (
+                        p
+                        for p in profs
+                        if p.id in ("home_theater", "ht", "movie", "movies")
+                        or "theater" in p.name.lower()
+                        or "cinema" in p.name.lower()
+                    ),
+                    None,
+                )
+                target_id = hit.id if hit else ""
+            elif action == "profile_custom":
+                wanted = (cur_cfg.ir.custom_profile_id or "").strip()
+                hit = next((p for p in profs if p.id == wanted), None) if wanted else None
+                target_id = hit.id if hit else ""
+            if not target_id:
+                logger.warning("IR %s ignored: no matching DSP profile configured.", action)
+                return
+            res = await profile_switcher.activate(target_id, f"IR key ({action})")
+            logger.info("IR %s -> activate(%s): %s", action, target_id, res)
+            if res.get("ok") and getattr(app.state, "cluster_manager", None) is not None:
+                try:
+                    await app.state.cluster_manager.propagate_profile_change(target_id)
+                except Exception as exc:
+                    logger.warning("Cluster profile propagation after IR %s failed: %s", action, exc)
+            return
         if cur_cfg.volume.mode == "disabled":
             logger.info("Ignoring IR %s because Volume Mode is Disabled.", action)
             return
@@ -349,6 +385,10 @@ async def lifespan(app: FastAPI):
             await volume_controller.step_volume(1, cur_cfg.audio, cur_cfg.volume)
         elif action == "vol_down":
             await volume_controller.step_volume(-1, cur_cfg.audio, cur_cfg.volume)
+        elif action == "mute_on":
+            await volume_controller.set_mute(True, cur_cfg.audio, cur_cfg.volume)
+        elif action == "mute_off":
+            await volume_controller.set_mute(False, cur_cfg.audio, cur_cfg.volume)
         elif action == "mute":
             await volume_controller.toggle_mute(cur_cfg.audio, cur_cfg.volume)
         config_store.save(cur_cfg)
@@ -641,6 +681,21 @@ async def ui_root() -> RedirectResponse:
 @app.get("/classic/{rest:path}", include_in_schema=False)
 async def classic_retired(rest: str = "") -> RedirectResponse:
     return RedirectResponse("/v2/", status_code=308)
+
+
+@app.get("/help/{filename}", include_in_schema=False)
+async def serve_local_doc(filename: str):
+    """Serve local Markdown docs from `docs/` as offline dark-themed HTML."""
+    from fastapi import HTTPException
+    from fastapi.responses import HTMLResponse
+
+    from app.system.docs_viewer import render_markdown_html, resolve_local_doc
+
+    path = resolve_local_doc(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"Document '{filename}' not found.")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return HTMLResponse(render_markdown_html(text, title=path.name))
 
 
 if V2_DIR.exists():

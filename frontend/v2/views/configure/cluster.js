@@ -10,7 +10,7 @@ function profileName(profiles, id) {
 
 export function mount(el) {
   const root = h("div", { class: "blocks", id: "cluster-root" });
-  clear(el, h("h2", {}, "Cluster manager"), root);
+  clear(el, h("h2", {}, "Cluster Manager"), root);
 
   let data = null;
   let linksDraft = [];
@@ -53,20 +53,15 @@ export function mount(el) {
         { value: "follower", label: "Follower (managed by LAN Leader)" },
       ].map((o) => h("option", { value: o.value, selected: o.value === cfg.role }, o.label))
     );
-    const nameInput = h("input", {
-      type: "text",
-      id: "cluster-unit-name",
-      value: cfg.unit_name || me.name || "",
-      placeholder: "Unique network name (e.g. Living Room Master)",
-    });
+    const netName = me.name || cfg.unit_name || "";
     const saveBtn = h(
       "button",
       {
         class: "btn btn-primary",
         type: "button",
-        onclick: () => saveRoleAndName(roleSel.value, nameInput.value),
+        onclick: () => saveRoleAndName(roleSel.value, netName),
       },
-      "Save role & name"
+      "Save role"
     );
 
     const notes = [];
@@ -93,7 +88,7 @@ export function mount(el) {
     return h(
       "section",
       { class: "block", id: "block-cluster-role" },
-      h("header", {}, h("h3", {}, "This unit"), h("span", { class: "summary" }, `${cfg.role || "standalone"} \u00b7 ${me.name || ""}`)),
+      h("header", {}, h("h3", {}, "This unit"), h("span", { class: "summary" }, `${cfg.role || "standalone"} \u00b7 ${netName}`)),
       h(
         "div",
         { class: "block-body" },
@@ -102,7 +97,18 @@ export function mount(el) {
           "div",
           { class: "fields" },
           h("div", { class: "field" }, h("span", { class: "field-label" }, "Role"), roleSel),
-          h("div", { class: "field" }, h("span", { class: "field-label" }, "Unique network name"), nameInput),
+          h(
+            "div",
+            { class: "field" },
+            h("span", { class: "field-label" }, "Network name"),
+            h(
+              "p",
+              { class: "small", style: "margin:4px 0" },
+              h("strong", {}, netName || "hydrasound"),
+              " \u2014 ",
+              h("a", { href: "#/configure/network" }, "Change in Network & DBA")
+            )
+          ),
           h("div", { class: "field" }, h("div", { class: "buttons" }, saveBtn))
         )
       )
@@ -202,6 +208,22 @@ export function mount(el) {
         "Delete"
       );
 
+      const port = f.port || 8000;
+      const addrLabel = f.ip ? `${f.ip}:${port}` : "unknown address";
+      const addrEl = f.ip
+        ? h(
+            "a",
+            {
+              href: `http://${f.ip}:${port}/`,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title: `Open ${f.name || f.ip} in a new tab`,
+              style: "color:#60a5fa;text-decoration:underline;",
+            },
+            addrLabel
+          )
+        : addrLabel;
+
       return h(
         "li",
         { class: "modrow", dataset: { follower: f.uuid } },
@@ -210,7 +232,7 @@ export function mount(el) {
           {},
           h("strong", {}, f.name || f.ip),
           h("span", { class: `badge ${online ? "badge-good" : "badge-warn"}`, style: "margin-left:8px" }, online ? "Online" : "Offline"),
-          h("div", { class: "muted small" }, `${f.ip}:${f.port || 8000} \u00b7 ${f.git_tag || f.app_version || "unknown version"}`),
+          h("div", { class: "muted small" }, addrEl, ` \u00b7 ${f.git_tag || f.app_version || "unknown version"}`),
           h("div", { class: "muted small" }, `Profiles: ${profs.length ? profs.map((p) => p.name).join(", ") : "none"} \u00b7 Active: ${profileName(profs, f.active_profile_id)}`)
         ),
         h("div", { class: "buttons" }, profSel, switchBtn, updateBtn, delBtn)

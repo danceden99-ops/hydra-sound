@@ -27,9 +27,15 @@ BOOT_CONFIG_PATHS = (
 FLIRC_ACTION_TO_KEY = {
     "vol_up": "vol_up",
     "vol_down": "vol_down",
-    "mute": "mute",
+    "mute_on": "f7",
+    "mute_off": "f8",
     "input_select": "f10",
     "input_release": "f11",
+    "profile_music": "f4",
+    "profile_home_theater": "f5",
+    "profile_custom": "f6",
+    # Legacy actions kept for existing saved remotes / FLIRC configs
+    "mute": "mute",
     "input_toggle": "f12",
     "profile_cycle": "f9",
 }
@@ -37,6 +43,11 @@ FLIRC_ACTION_TO_KEY = {
 _EV_KEY = 0x01
 _EV_MSC = 0x04
 _MSC_SCAN = 0x04
+_KEY_F4 = 62
+_KEY_F5 = 63
+_KEY_F6 = 64
+_KEY_F7 = 65
+_KEY_F8 = 66
 _KEY_F9 = 67
 _KEY_F10 = 68
 _KEY_F11 = 87
@@ -230,6 +241,10 @@ class IRManager:
                             action = "vol_down"
                         elif code == _KEY_MUTE:
                             action = "mute"
+                        elif code == _KEY_F7:
+                            action = "mute_on"
+                        elif code == _KEY_F8:
+                            action = "mute_off"
                         elif code == _KEY_F10:
                             action = "input_select"
                         elif code == _KEY_F11:
@@ -238,6 +253,12 @@ class IRManager:
                             action = "input_toggle"
                         elif code == _KEY_F9:
                             action = "profile_cycle"
+                        elif code == _KEY_F4:
+                            action = "profile_music"
+                        elif code == _KEY_F5:
+                            action = "profile_home_theater"
+                        elif code == _KEY_F6:
+                            action = "profile_custom"
                     if not action:
                         continue
                     now = time.monotonic()

@@ -13,7 +13,7 @@ import { refreshConfig, state } from "../../core/store.js";
 
 const STEPS = ["Path", "Measure", "Import", "Turn on", "Verify & save"];
 const STORE_KEY = "hydra.eqWizard";
-const DOC = "https://github.com/danceden99-ops/hydra-sound/blob/main/docs/dba_and_fir_calibration_procedure.md";
+const DOC = "/help/dba_and_fir_calibration_procedure.md";
 const HELP = ["#why-dba-must-come-before-fir", "#phase-2--measure-at-mlp-for-decaycore-fir-dba--on-room-eq--bypassed", "#phase-3--load-fir-into-hydra-sound--verify", "#phase-3--load-fir-into-hydra-sound--verify", "#phase-3--load-fir-into-hydra-sound--verify"];
 const PATHS = {
   A: ["REW filters", "Parametric filters exported from REW (Filter Settings text or CamillaDSP YAML)."],
@@ -162,7 +162,7 @@ export function mount(el) {
   const tabs = h("div", { class: "buttons tabs", role: "tablist" });
   const wizard = h("div", { id: "eq-wizard" });
   const library = h("div", { id: "eq-library", hidden: true });
-  clear(el, h("h2", {}, "Room EQ"), tabs, wizard, library);
+  clear(el, h("h2", {}, "Room EQ Wizard"), tabs, wizard, library);
 
   let tab = "wizard";
   function paintTabs() {
@@ -216,7 +216,7 @@ export function mount(el) {
     const [ready, why] = !loaded ? [false, "Loading\u2026"] : current?.ready ? current.ready(data) : [true, ""];
     clear(
       nav,
-      saved.step > 0 ? h("button", { class: "btn", type: "button", onclick: () => go(saved.step - 1) }, "Back") : h("a", { class: "btn", href: "#/calibrate/plan" }, "Calibration plan"),
+      saved.step > 0 ? h("button", { class: "btn", type: "button", onclick: () => go(saved.step - 1) }, "Back") : h("a", { class: "btn", href: "#/calibrate/plan" }, "Calibration Plan"),
       h("span", { class: "muted small", id: "eq-why" }, ready ? "" : why),
       saved.step < STEPS.length - 1 ? h("button", { class: "btn btn-primary", type: "button", id: "eq-next", disabled: !ready, onclick: () => go(saved.step + 1) }, "Next") : null
     );

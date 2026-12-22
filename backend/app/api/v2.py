@@ -779,7 +779,7 @@ async def update_cluster_config(body: ClusterConfigUpdate, request: Request) -> 
                 ),
             )
     cfg.cluster.role = body.role
-    cfg.cluster.unit_name = body.unit_name.strip()
+    cfg.cluster.unit_name = (cfg.network.hostname or "").strip() or "hydrasound"
     if body.profile_links is not None:
         cfg.cluster.profile_links = [
             ClusterProfileLink(

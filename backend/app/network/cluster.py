@@ -25,11 +25,11 @@ POLL_INTERVAL_S = 12.0
 
 
 def get_unit_name(cfg: HydraConfig) -> str:
-    """Return this unit's unique LAN cluster name."""
+    """Return this unit's single consolidated LAN Network name."""
     return (
-        (cfg.cluster.unit_name or "").strip()
+        (cfg.network.hostname or "").strip()
+        or (cfg.cluster.unit_name or "").strip()
         or (cfg.renderers.device_name or "").strip()
-        or (cfg.network.hostname or "").strip()
         or socket.gethostname()
     )
 

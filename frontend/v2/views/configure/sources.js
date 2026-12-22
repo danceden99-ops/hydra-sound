@@ -334,12 +334,25 @@ function sourceBlock(id) {
 }
 
 function globalBlock() {
+  const netName = value("network.hostname") || "hydrasound";
   return block({
     id: "src-global",
-    title: "Names and lock policy",
-    summary: value("renderers.device_name") || "Hydra Sound",
+    title: "Network name and lock policy",
+    summary: netName,
     basic: [
-      text("@renderers.device_name", "Advertised name", { hint: "The name AirPlay, Spotify, DLNA, Cast and Bluetooth show for this box." }),
+      h(
+        "div",
+        { class: "field" },
+        h("span", { class: "field-label" }, "Network name"),
+        h(
+          "p",
+          { class: "small", style: "margin:4px 0" },
+          h("strong", {}, netName),
+          " \u2014 ",
+          h("a", { href: "#/configure/network" }, "Change in Network & DBA")
+        ),
+        h("p", { class: "muted small", style: "margin:0" }, "Single name shared by .local / SSH, AirPlay, Spotify, DLNA, Cast, Bluetooth, and Cluster Manager.")
+      ),
       select("@renderers.lock_mode", "When two sources play", LOCK_MODES, { hint: "Decides who gets the output when a second source starts." }),
     ],
     advanced: [number("@renderers.pause_timeout_seconds", "Paused source keeps the output for", { min: 5, max: 3600, unit: "s", advanced: true, hint: "Only used by the first policy." })],

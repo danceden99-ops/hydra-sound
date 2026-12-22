@@ -81,9 +81,12 @@ systemctl restart avahi-daemon
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-# Copy application files (including .git for Web GUI release updates)
+# Copy application files (including docs and .git for Web GUI release updates)
 if [[ "$SRC_DIR" != "$APP_DIR" ]]; then
   cp -R "$SRC_DIR/backend" "$SRC_DIR/frontend" "$SRC_DIR/scripts" "$SRC_DIR/systemd" "$APP_DIR/"
+  if [[ -d "$SRC_DIR/docs" ]]; then
+    cp -R "$SRC_DIR/docs" "$APP_DIR/"
+  fi
   if [[ -d "$SRC_DIR/.git" ]]; then
     cp -R "$SRC_DIR/.git" "$APP_DIR/"
   fi

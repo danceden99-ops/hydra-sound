@@ -18,10 +18,10 @@ import { formatLength, inputValue, lengthUnit, toMetres } from "../../core/units
 const STEPS = ["Link check", "Room & subs", "Prepare", "Measure", "Analyze", "Live null", "Verify & save"];
 const STORE_KEY = "hydra.dbaWizard";
 // Embedded help: the matching part of the procedure for each step.
-const DOC = "https://github.com/danceden99-ops/hydra-sound/blob/main/docs/dba_live_nulling_procedure.md";
+const DOC = "/help/dba_live_nulling_procedure.md";
 const HELP = [
   ["#part-1-pre-checks-before-you-start", "Part 1: pre-checks"],
-  ["#part-6-additional-steps-for-2-rear-dba-subs-rear_sub_count--2", "Part 6: two rear subs"],
+  ["#part-6-additional-steps-for-2-or-4-rear-dba-subs-rear_sub_count--2-or-4", "Part 6: two or four rear subs"],
   ["#part-1-pre-checks-before-you-start", "Part 1: pre-checks"],
   ["#part-2-rew-measurement-procedure-fronts--rear-dba", "Part 2: REW measurements"],
   ["#part-3-automated-baseline--rew-alignment", "Part 3: analyzer and REW alignment"],
@@ -83,7 +83,7 @@ export function mount(el) {
   const nav = h("div", { class: "wizard-nav" });
   const volWarn = h("p", { class: "note warn", id: "dba-volwarn", hidden: true });
   const help = h("p", { class: "muted small", id: "dba-help" });
-  clear(el, h("h2", {}, "DBA wizard"), link, volWarn, stepper, body, nav, help);
+  clear(el, h("h2", {}, "DBA Wizard"), link, volWarn, stepper, body, nav, help);
 
   let data = null; // GET /api/v2/calibration
   let current = null; // {paint(data), ready(data) -> [bool, reason]}

@@ -15,7 +15,7 @@ export function mount(el) {
   const speed = h("div", { id: "slot-speed" });
   const logs = h("div", { id: "slot-logs" });
   const settings = h("div", { class: "blocks", id: "logs-settings" });
-  clear(el, h("h2", {}, "Logs & health"), h("div", { class: "blocks" }, hw, dsp, speed, settings, logs));
+  clear(el, h("h2", {}, "Logs & Health"), h("div", { class: "blocks" }, hw, dsp, speed, settings, logs));
 
   // ---------------------------------------------------------------- hardware
   (async () => {

@@ -683,8 +683,8 @@ async def _update_renderers_locked(payload: RenderersConfig, state) -> dict:
         payload.spotify.password = cfg.renderers.spotify.password
     if payload.qobuz.password == "********":
         payload.qobuz.password = cfg.renderers.qobuz.password
-    # Propagate global advertised device name to all renderers
-    name = payload.device_name.strip() or "Hydra Sound"
+    # Single source of truth: propagate Network name (hostname) to all renderers
+    name = (cfg.network.hostname or "").strip() or "hydrasound"
     payload.device_name = name
     payload.spotify.device_name = name
     payload.qobuz.device_name = name
@@ -816,6 +816,8 @@ async def clear_flirc_ir(request: Request) -> dict:
 
 @router.put("/config/network")
 async def update_network_config(payload: NetworkConfig, request: Request) -> dict:
+    import re
+
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     if payload.wifi_password == "********":
@@ -823,8 +825,29 @@ async def update_network_config(payload: NetworkConfig, request: Request) -> dic
     payload.wifi_power_save = cfg.network.wifi_power_save  # only changed via its own endpoint
     payload.wifi_enabled = cfg.network.wifi_enabled
     payload.wifi_band = cfg.network.wifi_band
+    # Normalize single consolidated Network name (RFC-1123: lowercase, digits, hyphens)
+    raw_name = (payload.hostname or "").strip().lower()
+    clean_name = re.sub(r"[^a-z0-9-]+", "-", raw_name).strip("-") or "hydrasound"
+    payload.hostname = clean_name
     cfg.network = payload
+    # Keep streaming renderers and Cluster Manager synced to the single Network name
+    prev_renderers = cfg.renderers.model_copy(deep=True)
+    name_changed = (
+        cfg.renderers.device_name != clean_name
+        or cfg.cluster.unit_name != clean_name
+    )
+    cfg.renderers.device_name = clean_name
+    cfg.renderers.spotify.device_name = clean_name
+    cfg.renderers.qobuz.device_name = clean_name
+    cfg.renderers.airplay.device_name = clean_name
+    cfg.renderers.dlna.device_name = clean_name
+    cfg.renderers.slimproto.device_name = clean_name
+    cfg.renderers.googlecast.device_name = clean_name
+    cfg.renderers.bluetooth.device_name = clean_name
+    cfg.cluster.unit_name = clean_name
     state.config_store.save(cfg)
+    if name_changed:
+        state.orchestrator.start_enabled_renderers(cfg, previous_renderers=prev_renderers)
     res = state.network_manager.apply(cfg.network)
     return {"ok": res["ok"], "details": res}
 

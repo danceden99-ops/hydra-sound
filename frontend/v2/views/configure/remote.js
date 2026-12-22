@@ -11,11 +11,13 @@ import { featureAvailable, state, subscribe } from "../../core/store.js";
 const LEARN = [
   ["vol_up", "Volume +"],
   ["vol_down", "Volume \u2212"],
-  ["mute", "Mute"],
-  ["input_select", "Input select"],
-  ["input_release", "Input release"],
-  ["input_toggle", "Input toggle"],
-  ["profile_cycle", "DSP profile (Music / Home Theater)"],
+  ["mute_on", "Mute ON"],
+  ["mute_off", "Mute OFF"],
+  ["input_select", "External Input ON"],
+  ["input_release", "External Input OFF"],
+  ["profile_music", "Profile: Music"],
+  ["profile_home_theater", "Profile: Home Theater"],
+  ["profile_custom", "Profile: Custom"],
 ];
 
 const kv = (obj) =>
@@ -27,9 +29,29 @@ const kv = (obj) =>
 function irBlock() {
   const mode = value("ir.mode");
   const flirc = mode === "flirc";
+  const profiles = state.config?.profiles?.profiles || [];
+  const profileOptions = [
+    { value: "", label: "(none selected)" },
+    ...profiles.map((p) => ({ value: p.id, label: p.name || p.id })),
+  ];
   return block({
     sections: ["ir"],
-    skip: ["ir.gpio_pin", "ir.flirc_key_vol_up", "ir.flirc_key_vol_down", "ir.flirc_key_mute", "ir.flirc_key_input_select", "ir.flirc_key_input_release", "ir.flirc_key_input_toggle", "ir.flirc_key_profile_cycle"],
+    skip: [
+      "ir.gpio_pin",
+      "ir.custom_profile_id",
+      "ir.flirc_key_vol_up",
+      "ir.flirc_key_vol_down",
+      "ir.flirc_key_mute",
+      "ir.flirc_key_mute_on",
+      "ir.flirc_key_mute_off",
+      "ir.flirc_key_input_select",
+      "ir.flirc_key_input_release",
+      "ir.flirc_key_input_toggle",
+      "ir.flirc_key_profile_cycle",
+      "ir.flirc_key_profile_music",
+      "ir.flirc_key_profile_home_theater",
+      "ir.flirc_key_profile_custom",
+    ],
     id: "ir",
     title: "IR remote",
     summary: mode === "disabled" ? "Off" : mode === "gpio" ? `GPIO pin ${value("ir.gpio_pin")}` : "FLIRC USB receiver",
@@ -40,16 +62,26 @@ function irBlock() {
         { value: "gpio", label: "GPIO infra-red receiver" },
       ]),
       mode === "gpio" ? number("@ir.gpio_pin", "GPIO pin", { min: 2, max: 27, hint: "BCM pin number the receiver's data line is wired to." }) : null,
+      mode !== "disabled"
+        ? select("@ir.custom_profile_id", "Custom profile IR button", profileOptions, {
+            hint: "Which defined DSP profile the discrete 'Profile: Custom' IR command activates.",
+          })
+        : null,
     ],
     advanced: flirc
       ? [
           text("@ir.flirc_key_vol_up", "Volume + key", { advanced: true }),
           text("@ir.flirc_key_vol_down", "Volume \u2212 key", { advanced: true }),
-          text("@ir.flirc_key_mute", "Mute key", { advanced: true }),
-          text("@ir.flirc_key_input_select", "Input select key", { advanced: true }),
-          text("@ir.flirc_key_input_release", "Input release key", { advanced: true }),
-          text("@ir.flirc_key_input_toggle", "Input toggle key", { advanced: true }),
-          text("@ir.flirc_key_profile_cycle", "DSP profile key", { advanced: true, hint: "Cycles the DSP profiles (Music / Home Theater)." }),
+          text("@ir.flirc_key_mute_on", "Mute ON key", { advanced: true }),
+          text("@ir.flirc_key_mute_off", "Mute OFF key", { advanced: true }),
+          text("@ir.flirc_key_input_select", "External Input ON key", { advanced: true }),
+          text("@ir.flirc_key_input_release", "External Input OFF key", { advanced: true }),
+          text("@ir.flirc_key_profile_music", "Profile: Music key", { advanced: true }),
+          text("@ir.flirc_key_profile_home_theater", "Profile: Home Theater key", { advanced: true }),
+          text("@ir.flirc_key_profile_custom", "Profile: Custom key", { advanced: true }),
+          text("@ir.flirc_key_mute", "Legacy mute toggle key", { advanced: true }),
+          text("@ir.flirc_key_input_toggle", "Legacy input toggle key", { advanced: true }),
+          text("@ir.flirc_key_profile_cycle", "Legacy profile cycle key", { advanced: true }),
         ]
       : [],
   });
@@ -135,9 +167,10 @@ export function mount(el) {
     clear(
       target,
       h("section", { class: "block", id: "block-ir-learn" },
-        h("header", {}, h("h3", {}, "Teach the remote"), h("span", { class: "summary" }, "acts immediately")),
+        h("header", {}, h("h3", {}, "Teach the remote"), h("span", { class: "summary" }, "discrete commands \u00b7 acts immediately")),
         h("div", { class: "block-body" },
           modeChanged ? h("p", { class: "note" }, "Apply the receiver change first, then teach the keys.") : null,
+          h("p", { class: "muted small", style: "margin:0 0 8px" }, "All commands are discrete (no toggles) so universal remotes and macros stay deterministic. Choose which profile 'Profile: Custom' triggers in the IR remote card above."),
           h("div", { class: "buttons" }, buttons, clearBtn),
           msg,
           h("p", { class: "muted small", id: "ir-activity", dataset: { live: "1" } }, "")))

@@ -88,6 +88,16 @@ class VolumeController:
             await self._apply_locked(audio_cfg, vol_cfg, notify_client=True, allow_fallback=True)
             return vol_cfg
 
+    async def set_mute(
+        self, muted: bool, audio_cfg: AudioOutputConfig, vol_cfg: VolumeConfig
+    ) -> VolumeConfig:
+        async with self._lock:
+            if vol_cfg.mode == "disabled":
+                return vol_cfg
+            vol_cfg.muted = bool(muted)
+            await self._apply_locked(audio_cfg, vol_cfg, notify_client=True, allow_fallback=True)
+            return vol_cfg
+
     async def toggle_mute(
         self, audio_cfg: AudioOutputConfig, vol_cfg: VolumeConfig
     ) -> VolumeConfig:

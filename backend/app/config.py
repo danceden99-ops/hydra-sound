@@ -63,10 +63,16 @@ class IRConfig(BaseModel):
     flirc_key_vol_up: str = "KEY_VOLUMEUP"
     flirc_key_vol_down: str = "KEY_VOLUMEDOWN"
     flirc_key_mute: str = "KEY_MUTE"
+    flirc_key_mute_on: str = "KEY_F7"
+    flirc_key_mute_off: str = "KEY_F8"
     flirc_key_input_select: str = "KEY_F10"
     flirc_key_input_release: str = "KEY_F11"
     flirc_key_input_toggle: str = "KEY_F12"
     flirc_key_profile_cycle: str = "KEY_F9"
+    flirc_key_profile_music: str = "KEY_F4"
+    flirc_key_profile_home_theater: str = "KEY_F5"
+    flirc_key_profile_custom: str = "KEY_F6"
+    custom_profile_id: str = ""
     gpio_keymap: dict[str, int] = Field(default_factory=dict)
 
 

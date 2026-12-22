@@ -93,7 +93,9 @@ function lanBlock() {
     title: "LAN",
     summary: static_ ? `Static ${value("network.static_ip") || "(no address)"}` : "DHCP",
     basic: [
-      text("@network.hostname", "Host name"),
+      text("@network.hostname", "Network name", {
+        hint: "Single name used for .local / SSH, streaming apps (AirPlay, Spotify, DLNA, Cast, Bluetooth), and Cluster Manager. Letters, numbers, and hyphens only (no spaces).",
+      }),
       select("@network.mode", "Address", [{ value: "dhcp", label: "Automatic (DHCP)" }, { value: "static", label: "Fixed address" }]),
       static_ ? text("@network.static_ip", "IP address") : null,
       static_ ? text("@network.subnet_mask", "Subnet prefix or mask") : null,
