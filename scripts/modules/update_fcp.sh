@@ -14,7 +14,7 @@ LATEST_TAG="${LATEST_TAG:-main}"
 echo "Installing fcp-support ($LATEST_TAG)..."
 
 apt-get update -qq
-apt-get install -y --no-install-recommends build-essential pkg-config git libasound2-dev
+apt-get install -y --no-install-recommends build-essential pkg-config git libasound2-dev libjson-c-dev
 
 git clone --depth 1 --branch "$LATEST_TAG" "https://github.com/$REPO.git" "$TMP/fcp-support" 2>/dev/null \
   || git clone --depth 1 "https://github.com/$REPO.git" "$TMP/fcp-support"
@@ -27,4 +27,5 @@ if [[ -f Makefile ]]; then
   fi
 fi
 printf "%s\n" "$LATEST_TAG" > /usr/local/bin/fcp-server.version
+chmod 0644 /usr/local/bin/fcp-server.version
 echo "Installed fcp-support ($LATEST_TAG)."
