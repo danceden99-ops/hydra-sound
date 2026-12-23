@@ -256,6 +256,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
     )
     lines.append(f"# front delay budget: {front_delay_summary(cfg)}")
     lines.append(f"# stored DBA delay: {delay_summary(cfg.dba)}")
+    lines.append(f"# volume: {volume_summary(cfg)}")
     peer_ip = cfg.dba.paired_slave_ip if cfg.system.node_role == "master" else cfg.dba.paired_master_ip
     if peer_ip:
         lines.append(f"# {peer_clock_delta(peer_ip)}")
@@ -310,6 +311,28 @@ def front_delay_summary(cfg: HydraConfig) -> str:
         return ", ".join(parts)
     except Exception as exc:  # logging must never break a request or log download
         return f"(front delay summary unavailable: {exc})"
+
+
+def volume_summary(cfg: HydraConfig) -> str:
+    """One line with volume/gain-staging settings for the diagnostic log header."""
+    try:
+        from app.audio.camilladsp import percent_to_db
+
+        v = cfg.volume
+        db = percent_to_db(v.current_volume, v.curve) if v.mode != "disabled" else 0.0
+        parts = [
+            f"mode={v.mode}",
+            f"current={v.current_volume}%({db:.1f}dB)",
+            f"max={v.max_volume}%",
+            f"muted={v.muted}",
+            f"curve={v.curve}",
+            f"headroom={cfg.audio.dsp_headroom_db:.1f}dB",
+        ]
+        if cfg.system.node_role == "slave_dba" or cfg.system.install_profile == "dba_slave":
+            parts.append(f"slave_max_trim={cfg.system.dba_slave_max_trim_db:+.1f}dB")
+        return ", ".join(parts)
+    except Exception as exc:
+        return f"(volume summary unavailable: {exc})"
 
 
 def delay_summary(dba) -> str:

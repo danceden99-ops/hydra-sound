@@ -271,7 +271,7 @@ def generate_bandlimited_pink_noise_wav_bytes(
     high_hz: float = 80.0,
     duration_s: float = 5.0,
     sample_rate: int = 48000,
-    amplitude_db: float = -18.0,
+    amplitude_db: float = -6.0,
     seed: int = 42,
 ) -> bytes:
     """Generate band-limited 30-80 Hz pink noise WAV for DBA front/rear SPL matching."""

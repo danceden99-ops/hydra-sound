@@ -511,13 +511,14 @@ class AES67Transmitter:
             dur = clock() - st["t0"]
             logger.info(
                 "AES67 TX tee: audio stopped (%s) after %.1fs: %d packets, %.1fs of audio, largest gap between "
-                "tee chunks %.0f ms, %d chunks",
+                "tee chunks %.0f ms, %d chunks, peak %s dBFS",
                 why,
                 dur,
                 st["packets"],
                 st["frames"] / rate,
                 st["max_gap_s"] * 1000,
                 st["datagrams"],
+                self.signal.status().get("peak_dbfs"),
             )
             with self._lock:
                 self._tee_stats["state"] = f"idle ({why})"

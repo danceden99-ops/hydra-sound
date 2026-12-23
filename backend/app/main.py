@@ -544,6 +544,11 @@ async def lifespan(app: FastAPI):
                         "device_id": cur_cfg.audio.device_id,
                         "device_name": cur_cfg.audio.device_name,
                         "volume_mode": cur_cfg.volume.mode,
+                        "volume_percent": cur_cfg.volume.current_volume,
+                        "volume_muted": cur_cfg.volume.muted,
+                        "volume_max": cur_cfg.volume.max_volume,
+                        "volume_curve": cur_cfg.volume.curve,
+                        "dsp_headroom_db": cur_cfg.audio.dsp_headroom_db,
                         "resample": (
                             f"{cur_cfg.audio.resample_rate}Hz/{cur_cfg.audio.resample_bit_depth}bit "
                             f"{cur_cfg.audio.resample_algorithm}"
@@ -555,6 +560,7 @@ async def lifespan(app: FastAPI):
                     "audio_health": health,
                     # Not get_system_metrics(): its cpu_percent() would shorten the GUI's sampling window.
                     "system": {
+                        "cpu_percent": health.get("cpu_percent"),
                         "memory_percent": psutil.virtual_memory().percent,
                         "temperature_c": get_cpu_temperature_c(),
                     },

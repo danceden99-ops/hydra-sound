@@ -195,12 +195,14 @@ async def get_status(request: Request) -> dict:
 
 
 _camilla_runtime_cache: dict = {"at": 0.0, "value": {"state": "not_running"}}
+_cpu_percent_primed = False
 
 
 async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     """XRUN tally, CamillaDSP load, Pi throttling flags and the overall green/yellow/red grade."""
     import time
 
+    global _cpu_percent_primed
     _camilla_log_watcher.poll()
     # Shared across /api/status and every open /ws/status tab: query CamillaDSP at most ~1/s.
     now = time.monotonic()
@@ -212,7 +214,13 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     try:
         import psutil
 
-        cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
+        sample = float(psutil.cpu_percent(interval=None))
+        if _cpu_percent_primed:
+            cpu_pct = round(sample, 1)
+        else:
+            # First psutil.cpu_percent(interval=None) call after startup has no baseline
+            # and frequently reports a bogus 100.0% spike.
+            _cpu_percent_primed = True
     except Exception:
         pass
     cam_val = _camilla_runtime_cache["value"]
@@ -226,6 +234,7 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
         "camilladsp": cam_val,
         "throttled": await asyncio.to_thread(get_throttled),
         "peaks": peaks,
+        "cpu_percent": cpu_pct,
     }
     if state is not None and cfg is not None:
         health["overall"] = evaluate_health(
@@ -471,10 +480,12 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         from app.system.os_tuning import RUNTIME_DIR, ensure_runtime_dirs
 
         ensure_runtime_dirs()
+        pink_rate = cfg.dba.aes67_sample_rate if cfg.system.node_role == "slave_dba" else 48000
         wav_bytes = generate_bandlimited_pink_noise_wav_bytes(
             low_hz=payload.low_hz,
             high_hz=payload.high_hz,
             duration_s=15.0,
+            sample_rate=pink_rate,
         )
         tmp_dir = RUNTIME_DIR if RUNTIME_DIR.is_dir() else _tone_library(request).dir
         tmp_dir.mkdir(parents=True, exist_ok=True)

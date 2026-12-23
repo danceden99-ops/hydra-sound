@@ -247,12 +247,19 @@ def build_snapshot(context: dict[str, object]) -> list[str]:
         )
     )
     p = context.get("pipeline") or {}
+    vol_detail = str(p.get("volume_mode") or "")
+    if p.get("volume_percent") is not None:
+        vol_detail += (
+            f" ({p.get('volume_percent')}% max={p.get('volume_max')}% "
+            f"muted={p.get('volume_muted')} curve={p.get('volume_curve')} "
+            f"headroom={p.get('dsp_headroom_db')}dB)"
+        )
     lines.append(
         "pipeline: dsp={dsp} device={dev} ({name}) volume={vm} resample={rs} eq={eq}".format(
             dsp=p.get("dsp_active"),
             dev=p.get("device_id"),
             name=p.get("device_name"),
-            vm=p.get("volume_mode"),
+            vm=vol_detail,
             rs=p.get("resample"),
             eq=p.get("eq_active"),
         )
