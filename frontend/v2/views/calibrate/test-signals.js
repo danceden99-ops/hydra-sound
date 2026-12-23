@@ -204,6 +204,174 @@ export function mount(el) {
   override.addEventListener("change", () => {
     if (override.checked && !window.confirm("Play test signals above 50 % volume?\n\nThe maximum-volume limit still applies, but test tones are loud and steady. Start low.")) override.checked = false;
   });
+  const slaveVolHost = h("div", { id: "ts-slave-volume", style: "margin-top:10px;" });
+  const slaveMaxHost = h("div", { id: "ts-slave-max-trim", style: "margin-top:10px;" });
+  let slaveVolInFlight = false;
+  let slaveVolSlider = null;
+  let slaveVolValue = null;
+  let slaveMuteBtn = null;
+  let slaveMaxBuilt = false;
+
+  function renderSlaveMaxTrim() {
+    if (!isSlaveMode()) {
+      clear(slaveMaxHost);
+      slaveMaxBuilt = false;
+      return;
+    }
+    const curCap = state.config?.system?.dba_slave_max_trim_db ?? 6.0;
+    if (slaveMaxBuilt) {
+      const inp = slaveMaxHost.querySelector("#ts-slave-max-trim-input");
+      if (inp && document.activeElement !== inp) inp.value = String(curCap);
+      return;
+    }
+    slaveMaxBuilt = true;
+    const inp = h("input", {
+      type: "number",
+      id: "ts-slave-max-trim-input",
+      min: -30,
+      max: 6,
+      step: 0.5,
+      value: String(curCap),
+      style: "width:90px;",
+      "aria-label": "Rear max trim safety limit (dB)",
+    });
+    const saveBtn = actionButton(
+      "Save limit",
+      async () => {
+        const val = Number(inp.value);
+        if (!Number.isFinite(val) || val < -30 || val > 6) {
+          throw new Error("Enter a value between -30.0 and +6.0 dB.");
+        }
+        const res = await post("/api/dba/slave-max-trim", { max_trim_db: val });
+        if (state.config?.system) state.config.system.dba_slave_max_trim_db = res.max_trim_db;
+        if (state.config?.dba) state.config.dba.absorption_trim_db = res.absorption_trim_db;
+        toast(
+          res.clamped_now
+            ? `Saved local safety limit ${res.max_trim_db >= 0 ? "+" : ""}${res.max_trim_db.toFixed(1)} dB (active trim clamped)`
+            : `Saved local safety limit ${res.max_trim_db >= 0 ? "+" : ""}${res.max_trim_db.toFixed(1)} dB`
+        );
+        renderSlaveVolume();
+      },
+      { id: "ts-slave-max-trim-save", kind: "btn-sm" }
+    );
+    clear(
+      slaveMaxHost,
+      h(
+        "div",
+        { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" },
+        h("span", { class: "small" }, "Local rear max trim safety limit (dB):"),
+        inp,
+        saveBtn
+      ),
+      h("p", { class: "muted small", style: "margin:4px 0 0;" }, "Even the Master cannot push rear trim above this local limit. If it tries, the slave clamps it and warns the Master.")
+    );
+  }
+
+  function isSlaveMode() {
+    return (
+      state.config?.system?.install_profile === "dba_slave" ||
+      state.config?.system?.node_role === "slave_dba"
+    );
+  }
+
+  function renderSlaveVolume() {
+    if (!isSlaveMode()) {
+      clear(slaveVolHost);
+      slaveVolSlider = null;
+      slaveVolValue = null;
+      slaveMuteBtn = null;
+      return;
+    }
+    const vol = state.status?.volume || {};
+    const cfgVol = state.config?.volume || {};
+    const mode = vol.mode || cfgVol.mode || "disabled";
+    const trimDb = state.config?.dba?.absorption_trim_db;
+    const trimNote =
+      typeof trimDb === "number"
+        ? h("p", { class: "muted small", style: "margin:4px 0 0;" }, `Rear DBA trim from Master: ${trimDb >= 0 ? "+" : ""}${trimDb.toFixed(1)} dB`)
+        : null;
+
+    if (mode === "disabled") {
+      slaveVolSlider = null;
+      slaveVolValue = null;
+      slaveMuteBtn = null;
+      clear(
+        slaveVolHost,
+        h(
+          "p",
+          { class: "note warn small", style: "margin:0;" },
+          "Volume mode is disabled (0 dB pass-through). Use your subwoofer amp gain knob to set level before playing test signals."
+        ),
+        trimNote
+      );
+      return;
+    }
+
+    const maxVol = vol.effective_max_volume ?? cfgVol.max_volume ?? 100;
+    const curVol = vol.current_volume ?? cfgVol.current_volume ?? 0;
+    const muted = Boolean(vol.muted ?? cfgVol.muted);
+
+    if (!slaveVolSlider) {
+      slaveVolSlider = h("input", {
+        type: "range",
+        id: "ts-slave-vol-range",
+        min: 0,
+        max: maxVol,
+        step: 1,
+        value: Math.min(curVol, maxVol),
+        "aria-label": "Slave local volume",
+        style: "width:220px;vertical-align:middle;",
+      });
+      slaveVolValue = h("span", { id: "ts-slave-vol-val", class: "small", style: "min-width:52px;display:inline-block;font-family:monospace;" }, muted ? "MUTED" : `${curVol}%`);
+      slaveMuteBtn = h("button", { class: "btn btn-sm", type: "button", id: "ts-slave-mute" }, muted ? "Unmute" : "Mute");
+
+      let sendTimer = null;
+      slaveVolSlider.addEventListener("input", () => {
+        const v = Number(slaveVolSlider.value);
+        if (slaveVolValue) slaveVolValue.textContent = `${v}%`;
+        clearTimeout(sendTimer);
+        sendTimer = setTimeout(async () => {
+          slaveVolInFlight = true;
+          try {
+            await post("/api/volume/set", { volume: v });
+          } catch (err) {
+            toast(`Volume: ${errText(err)}`, "error");
+          } finally {
+            slaveVolInFlight = false;
+          }
+        }, 80);
+      });
+
+      slaveMuteBtn.addEventListener("click", async () => {
+        try {
+          await post("/api/volume/mute");
+        } catch (err) {
+          toast(`Mute: ${errText(err)}`, "error");
+        }
+      });
+
+      clear(
+        slaveVolHost,
+        h(
+          "div",
+          { style: "display:flex;align-items:center;gap:10px;flex-wrap:wrap;" },
+          h("span", { class: "small" }, `Local volume (${mode}):`),
+          slaveVolSlider,
+          slaveVolValue,
+          slaveMuteBtn
+        ),
+        trimNote
+      );
+    } else {
+      slaveVolSlider.max = String(maxVol);
+      if (!slaveVolInFlight && document.activeElement !== slaveVolSlider) {
+        slaveVolSlider.value = String(Math.min(curVol, maxVol));
+      }
+      slaveVolValue.textContent = muted ? "MUTED" : `${curVol}%`;
+      slaveMuteBtn.textContent = muted ? "Unmute" : "Mute";
+    }
+  }
+
   clear(
     el.querySelector("#slot-level"),
     card(
@@ -211,13 +379,24 @@ export function mount(el) {
       "Level",
       "",
       h("p", { class: "muted small" }, "Test signals start at your current volume, capped at 50 %. Keep one volume for all measurements in a calibration."),
-      h("label", { class: "inline" }, override, " Allow above 50 % (up to the maximum-volume limit)")
+      h("label", { class: "inline" }, override, " Allow above 50 % (up to the maximum-volume limit)"),
+      slaveVolHost,
+      slaveMaxHost
     )
   );
+  renderSlaveVolume();
+  renderSlaveMaxTrim();
 
   paintNow();
   return subscribe((kind) => {
-    if (kind === "config") paintCrossover();
-    if (kind === "status") paintNow();
+    if (kind === "config") {
+      paintCrossover();
+      renderSlaveVolume();
+      renderSlaveMaxTrim();
+    }
+    if (kind === "status") {
+      paintNow();
+      renderSlaveVolume();
+    }
   });
 }

@@ -2473,6 +2473,19 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     before = cfg.dba
+    local_cap = float(getattr(cfg.system, "dba_slave_max_trim_db", 6.0))
+    clamped = False
+    requested_trim = float(payload.absorption_trim_db)
+    warning = ""
+    if requested_trim > local_cap:
+        clamped = True
+        payload = payload.model_copy(update={"absorption_trim_db": local_cap})
+        warning = (
+            f"Rear slave clamped absorption trim from {requested_trim:+.1f} dB "
+            f"to its local safety limit of {local_cap:+.1f} dB. "
+            "Check the max level setting locally on the slave."
+        )
+        logger.warning("DBA rear slave safety limit: %s", warning)
     changed = before.model_dump() != payload.model_dump()
     cfg.dba = payload
     state.config_store.save(cfg)
@@ -2501,7 +2514,51 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
         len(cfg.dba.peq_bands),
         cfg.dba.polarity_inverted,
     )
-    return {"ok": True, "dba": cfg.dba.model_dump(), "camilladsp_yaml": yaml_text}
+    out: dict = {"ok": True, "dba": cfg.dba.model_dump(), "camilladsp_yaml": yaml_text}
+    if clamped:
+        out.update(
+            {
+                "clamped": True,
+                "requested_trim_db": requested_trim,
+                "max_trim_db": local_cap,
+                "warning": warning,
+            }
+        )
+    return out
+
+
+class SlaveMaxTrimRequest(BaseModel):
+    max_trim_db: float = Field(ge=-30.0, le=6.0)
+
+
+@router.post("/dba/slave-max-trim")
+async def set_slave_max_trim(payload: SlaveMaxTrimRequest, request: Request) -> dict:
+    """Set the local-only rear DBA max trim safety ceiling (never overridden by Master)."""
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    cap = round(float(payload.max_trim_db), 1)
+    cfg.system.dba_slave_max_trim_db = cap
+    clamped_now = False
+    if cfg.dba.absorption_trim_db > cap:
+        logger.warning(
+            "DBA rear slave safety limit lowered to %+.1f dB; clamping active trim %+.1f -> %+.1f dB",
+            cap,
+            cfg.dba.absorption_trim_db,
+            cap,
+        )
+        cfg.dba.absorption_trim_db = cap
+        clamped_now = True
+    state.config_store.save(cfg)
+    if clamped_now:
+        render_rear_dba_camilladsp_yaml(
+            cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
+        )
+    return {
+        "ok": True,
+        "max_trim_db": cap,
+        "absorption_trim_db": cfg.dba.absorption_trim_db,
+        "clamped_now": clamped_now,
+    }
 
 
 def _has_valid_dba_filters(dba: DBAConfig) -> bool:
@@ -2759,6 +2816,7 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
     state.config_store.save(cfg)
 
     slave_result = None
+    warning = ""
     if cfg.system.node_role == "master" and cfg.dba.paired_slave_ip:
         try:
             slave_result = await push_slave_command(
@@ -2768,10 +2826,16 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
                 "/api/dba/profile",
                 cfg.dba.model_dump(),
             )
+            if isinstance(slave_result, dict) and slave_result.get("warning"):
+                warning = str(slave_result["warning"])
+                logger.warning("DBA nudge: %s", warning)
         except Exception as exc:
             slave_result = {"ok": False, "error": str(exc)}
 
-    return {"ok": True, "dba": cfg.dba.model_dump(), "slave": slave_result}
+    out = {"ok": True, "dba": cfg.dba.model_dump(), "slave": slave_result}
+    if warning:
+        out["warning"] = warning
+    return out
 
 
 @router.post("/dba/acoustics")

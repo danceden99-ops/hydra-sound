@@ -167,7 +167,11 @@ function dbaActions(role) {
       }),
       action("dba-apply", "Apply DBA to master and slave", "btn-primary", async () => {
         const res = await post("/api/dba/apply");
-        toast(res.slave?.ok === false ? "Applied to the master; the slave did not accept it" : "DBA setup applied to the master and slave");
+        if (res.slave?.warning) {
+          toast(res.slave.warning, "error");
+        } else {
+          toast(res.slave?.ok === false ? "Applied to the master; the slave did not accept it" : "DBA setup applied to the master and slave");
+        }
       }),
       h("a", { class: "btn", id: "dba-package", href: "/api/dba/package", download: "hydrasound_dba_package.zip" }, "Download DBA filter package (ZIP)"),
       action("dba-clear", "Disable and clear DBA filters", "btn-danger", async () => {
@@ -177,14 +181,31 @@ function dbaActions(role) {
       })
     );
   } else {
-    buttons.push(
-      action("dba-exit-slave", "Exit slave mode (switch to full mode)", "btn-danger", async () => {
-        if (!window.confirm("Switch this box back to a full standalone player and restart Hydra Sound (about 3 seconds)?")) return;
-        await post("/api/dba/switch-full-mode");
-        toast("Switching to full mode. Restarting\u2026");
-        setTimeout(() => location.reload(), 3500);
-      })
-    );
+    const slimSlave = state.config?.system?.install_profile === "dba_slave";
+    if (slimSlave) {
+      buttons.push(
+        h(
+          "p",
+          { class: "note", id: "dba-exit-slave-disabled", style: "margin:0;" },
+          "This node was installed with the slim ",
+          h("code", {}, "--profile dba-slave"),
+          " package, so standalone mode is disabled (streaming renderers are not installed). For local tones/sweeps use ",
+          h("a", { href: "#/calibrate/test-signals" }, "Calibrate \u2192 Test Signals"),
+          ". To convert it to a full standalone player, run ",
+          h("code", {}, "sudo bash scripts/install.sh --profile full"),
+          " over SSH."
+        )
+      );
+    } else {
+      buttons.push(
+        action("dba-exit-slave", "Exit slave mode (switch to full mode)", "btn-danger", async () => {
+          if (!window.confirm("Switch this box back to a full standalone player and restart Hydra Sound (about 3 seconds)?")) return;
+          await post("/api/dba/switch-full-mode");
+          toast("Switching to full mode. Restarting\u2026");
+          setTimeout(() => location.reload(), 3500);
+        })
+      );
+    }
   }
   return h("section", { class: "block", id: "block-net-actions" }, h("header", {}, h("h3", {}, "DBA actions"), h("span", { class: "summary" }, "act immediately")), h("div", { class: "block-body" }, h("div", { class: "btnrow" }, buttons), out));
 }

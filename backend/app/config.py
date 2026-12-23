@@ -354,6 +354,9 @@ class SystemConfig(BaseModel):
     # Unit for lengths typed and shown in the interface (the DBA wizard's room dimensions).
     # Everything is stored in metres; this only changes what the page shows.
     length_unit: Literal["ft", "m"] = "ft"
+    # Local-only safety ceiling for rear DBA absorption trim (dB). Stored outside DBAConfig so
+    # Master pushes to PUT /api/dba/profile can never override or raise it.
+    dba_slave_max_trim_db: float = Field(default=6.0, ge=-30.0, le=6.0)
 
 
 class PTPConfig(BaseModel):
