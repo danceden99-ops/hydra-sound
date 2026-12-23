@@ -509,16 +509,21 @@ class AES67Transmitter:
                 return
             streaming = False
             dur = clock() - st["t0"]
+            cur_peak = self.signal.status().get("peak_dbfs")
+            max_peak = st.get("max_peak_dbfs")
+            if isinstance(cur_peak, (int, float)) and (max_peak is None or cur_peak > max_peak):
+                max_peak = cur_peak
             logger.info(
                 "AES67 TX tee: audio stopped (%s) after %.1fs: %d packets, %.1fs of audio, largest gap between "
-                "tee chunks %.0f ms, %d chunks, peak %s dBFS",
+                "tee chunks %.0f ms, %d chunks, peak %s dBFS (session max %s dBFS)",
                 why,
                 dur,
                 st["packets"],
                 st["frames"] / rate,
                 st["max_gap_s"] * 1000,
                 st["datagrams"],
-                self.signal.status().get("peak_dbfs"),
+                cur_peak,
+                f"{max_peak:.1f}" if isinstance(max_peak, (int, float)) else None,
             )
             with self._lock:
                 self._tee_stats["state"] = f"idle ({why})"
@@ -577,7 +582,15 @@ class AES67Transmitter:
                 streaming = True
                 ts = ptp_rtp_timestamp(rate)
                 buf.clear()
-                st = {"t0": now, "packets": 0, "frames": 0, "max_gap_s": 0.0, "datagrams": 0}
+                st = {
+                    "t0": now,
+                    "packets": 0,
+                    "frames": 0,
+                    "max_gap_s": 0.0,
+                    "datagrams": 0,
+                    "max_peak_dbfs": None,
+                    "next_peak_check": now + 1.0,
+                }
                 next_stats = now + TEE_STATS_EVERY_S
                 with self._lock:
                     self._tee_stats["streams"] += 1
@@ -617,16 +630,24 @@ class AES67Transmitter:
                 self._seq = (self._seq + 1) & 0xFFFF
                 ts = (ts + frames_per_pkt) & 0xFFFFFFFF
                 st["frames"] += frames_per_pkt
+            if now >= st.get("next_peak_check", 0.0):
+                st["next_peak_check"] = now + 1.0
+                p = self.signal.status().get("peak_dbfs")
+                if isinstance(p, (int, float)) and (st["max_peak_dbfs"] is None or p > st["max_peak_dbfs"]):
+                    st["max_peak_dbfs"] = float(p)
             if now >= next_stats:
                 next_stats = now + TEE_STATS_EVERY_S
+                cur_peak = self.signal.status().get("peak_dbfs")
+                max_peak = st.get("max_peak_dbfs")
                 logger.info(
                     "AES67 TX tee: streaming %.0fs: %d packets, %.1fs of audio, largest gap between tee chunks "
-                    "%.0f ms, peak %s dBFS",
+                    "%.0f ms, peak %s dBFS (session max %s dBFS)",
                     now - st["t0"],
                     st["packets"],
                     st["frames"] / rate,
                     st["max_gap_s"] * 1000,
-                    self.signal.status().get("peak_dbfs"),
+                    cur_peak,
+                    f"{max_peak:.1f}" if isinstance(max_peak, (int, float)) else None,
                 )
         end_stream("sender stopped")
 

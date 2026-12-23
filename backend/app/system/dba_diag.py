@@ -226,22 +226,35 @@ def _camilla_section() -> list[str]:
 
 
 def _camilla_dba_filters(path) -> list[str]:
-    """The delay / gain / filter values CamillaDSP will actually run (names starting dba_ or delay)."""
+    """The gain / volume / delay / FIR / DBA filter values CamillaDSP will actually run."""
     try:
         import yaml
 
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception as exc:
         return [f"active filters: unreadable ({exc})"]
+    mixers = data.get("mixers") or {}
+    out: list[str] = []
+    if mixers:
+        out.append("active mixers in camilladsp.yml:")
+        for mname, mspec in mixers.items():
+            for mapping in (mspec or {}).get("mapping") or []:
+                srcs = ", ".join(
+                    f"ch{s.get('channel')}@{s.get('gain', 0.0)}dB"
+                    + ("(inv)" if s.get("inverted") else "")
+                    for s in (mapping.get("sources") or [])
+                )
+                out.append(f"  {mname} -> ch{mapping.get('dest')}: [{srcs}]")
     filters = data.get("filters") or {}
-    out = ["active filters in camilladsp.yml (delay / trim / low-pass / PEQ):"]
+    out.append("active filters in camilladsp.yml (gain / volume / delay / FIR / DBA):")
     found = False
     for name, spec in filters.items():
-        if str(name).startswith(("dba_", "delay")) or (spec or {}).get("type") == "Delay":
-            out.append(f"  {name}: {spec.get('type')} {spec.get('parameters')}")
+        ftype = (spec or {}).get("type")
+        if str(name).startswith(("dba_", "delay")) or ftype in ("Delay", "Gain", "Volume", "Conv"):
+            out.append(f"  {name}: {ftype} {spec.get('parameters')}")
             found = True
     if not found:
-        out.append("  (none: this config has no DBA rear filters)")
+        out.append("  (none: no gain/volume/delay/FIR/DBA filters)")
     out.append(f"pipeline steps: {len(data.get('pipeline') or [])}")
     return out
 
