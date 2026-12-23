@@ -7,6 +7,9 @@ so Hydra Sound can fetch measurements directly from a running REW instance
 
 from __future__ import annotations
 
+import base64
+import math
+import struct
 from typing import Any
 from urllib.parse import urlparse
 
@@ -51,6 +54,40 @@ def _normalize_measurements_payload(data: Any) -> list[dict[str, Any]]:
     return items
 
 
+def _decode_floats(value: str) -> list[float]:
+    """Decode a REW array: Base64 of big-endian 32-bit floats."""
+    raw = base64.b64decode(value, validate=True)
+    if len(raw) % 4:
+        raise ValueError("REW array length is not a multiple of 4 bytes")
+    return list(struct.unpack(f">{len(raw) // 4}f", raw))
+
+
+def _decode_rew_response(data: dict[str, Any]) -> tuple[list[float], list[float], list[float]] | None:
+    """Decode REW's own FrequencyResponse object; None if ``data`` isn't one.
+
+    REW sends no frequency list, only ``startFreq`` with ``ppo`` (log spacing) or
+    ``freqStep`` (linear spacing).
+    """
+    mag = data.get("magnitude") or data.get("magnitudes")
+    if not isinstance(mag, str):
+        return None
+    spl = _decode_floats(mag)
+    start = float(data["startFreq"])
+    if data.get("ppo"):
+        ratio = math.log(2.0) / float(data["ppo"])
+        freqs = [start * math.exp(i * ratio) for i in range(len(spl))]
+    elif data.get("freqStep"):
+        step = float(data["freqStep"])
+        freqs = [start + i * step for i in range(len(spl))]
+    else:
+        raise KeyError("REW response has neither 'ppo' nor 'freqStep'")
+    raw_phase = data.get("phase")
+    phase = _decode_floats(raw_phase) if isinstance(raw_phase, str) else []
+    if len(phase) != len(spl):
+        phase = [0.0] * len(spl)  # e.g. imported or averaged data without phase
+    return freqs, spl, phase
+
+
 def _extract_fr_arrays(data: Any) -> tuple[list[float], list[float], list[float]]:
     """Extract ``(freqs, spl, phase)`` from REW frequency-response JSON across API variants."""
     if isinstance(data, dict):
@@ -61,6 +98,10 @@ def _extract_fr_arrays(data: Any) -> tuple[list[float], list[float], list[float]
             ):
                 data = sub
                 break
+
+        decoded = _decode_rew_response(data)
+        if decoded is not None:
+            return decoded
 
         freq_key = next(
             (k for k in ("frequencies", "frequency", "freq", "f", "hz") if k in data and data[k] is not None),
@@ -147,9 +188,18 @@ class REWClient:
         import httpx
 
         url = f"{self.base_url}/measurements/{uuid}/frequency-response"
-        params = {"smoothing": "none", "start": f_start, "end": f_end}
         async with httpx.AsyncClient(timeout=max(6.0, self.timeout)) as client:
-            res = await client.get(url, params=params)
+            res = await client.get(url, params={"smoothing": "None", "unit": "SPL"})
+            if res.status_code == 400:  # smoothing name not accepted: use the measurement's own
+                res = await client.get(url)
             res.raise_for_status()
             freqs, spl, phase = _extract_fr_arrays(res.json())
-        return {"freqs": freqs, "spl": spl, "phase": phase}
+        # REW has no range parameters, so trim here.
+        keep = [i for i, f in enumerate(freqs) if f_start <= f <= f_end]
+        if not keep:
+            raise ValueError(f"REW measurement has no data between {f_start:g} and {f_end:g} Hz")
+        return {
+            "freqs": [freqs[i] for i in keep],
+            "spl": [spl[i] for i in keep],
+            "phase": [phase[i] for i in keep],
+        }

@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import time
 
-from app.config import ClusterConfig, ClusterFollowerRecord, ClusterProfileLink, HydraConfig
+from app.config import (
+    ClusterConfig,
+    ClusterFollowerRecord,
+    ClusterProfileLink,
+    HydraConfig,
+)
 from app.network.cluster import (
     ClusterManager,
     matching_profile_links,
@@ -65,7 +70,7 @@ def test_matching_profile_links_prefers_specific_over_wildcard() -> None:
             ],
         )
     )
-    matches = dict((f.uuid, prof_id) for f, prof_id in matching_profile_links(cfg, "music"))
+    matches = {f.uuid: prof_id for f, prof_id in matching_profile_links(cfg, "music")}
     assert matches == {"f-1": "music", "f-2": "dba_music"}
 
 

@@ -432,7 +432,7 @@ def front_delay_budget(
         suggested_lip: int | None = None
         if base_lip is not None:
             lip_val = float(base_lip)
-            suggested_lip = max(0, int(round(lip_val - total_ms)))
+            suggested_lip = max(0, round(lip_val - total_ms))
             if total_ms > lip_val:
                 warnings.append(
                     f"Estimated front delay ({total_ms:.1f} ms) exceeds AVR baseline Lip Sync ({lip_val:.0f} ms). Switch to lower latency or disable FIR for video."
@@ -441,7 +441,7 @@ def front_delay_budget(
             "brand": cfg.avr.brand,
             "pattern": baseline.get("pattern") or cfg.avr.pattern,
             "active_pattern": baseline.get("active_pattern") or "",
-            "baseline_lipsync_ms": int(round(float(base_lip))) if base_lip is not None else None,
+            "baseline_lipsync_ms": round(float(base_lip)) if base_lip is not None else None,
             "baseline_lipsync_mode": base_mode,
             "suggested_lipsync_ms": suggested_lip,
             "front_avg_ft": front_avg_ft,

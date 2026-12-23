@@ -139,7 +139,7 @@ class ClusterManager:
 
     def __init__(self, config_store: ConfigStore, version_getter=None) -> None:
         self._store = config_store
-        self._version_getter = version_getter or (lambda: {})
+        self._version_getter = version_getter or dict
         self._stop_event = threading.Event()
         self._beacon_thread: threading.Thread | None = None
         self._listen_thread: threading.Thread | None = None

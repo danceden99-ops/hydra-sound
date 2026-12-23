@@ -45,13 +45,16 @@ def _snapshots_were_taken_on_a_usb_dac(monkeypatch):
 V1_DUMPS = FIXTURES / "config_v1"
 # Keys added since the goldens were made (additive; old files simply get the default).
 ADDED_KEYS = {
-    "system": {"ui_preference", "ui_preference_chosen", "length_unit"},
+    "system": {"ui_preference", "ui_preference_chosen", "length_unit", "dba_slave_max_trim_db"},
     "renderers.vban": {"rate_match"},
     "renderers.aes67": {"rate_match"},
     # v6.6.0 DSP profiles
     "audio": {"latency_mode"},
     "dba": {"rear_output_enabled"},
-    "ir": {"flirc_key_profile_cycle"},
+    "ir": {
+        "flirc_key_profile_cycle", "custom_profile_id", "flirc_key_mute_off", "flirc_key_mute_on",
+        "flirc_key_profile_custom", "flirc_key_profile_home_theater", "flirc_key_profile_music",
+    },
 }
 
 

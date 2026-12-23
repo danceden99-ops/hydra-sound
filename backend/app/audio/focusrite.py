@@ -104,6 +104,7 @@ def is_fcp_model(product_name: str, generation: str) -> bool:
 def parse_amixer_controls_output(text: str) -> dict[str, Any]:
     """Parse `amixer -c <card> contents` or `scontrols` summary for Scarlett controls."""
     clock_source = ""
+    clock_control = ""
     clock_choices: list[str] = []
     sync_status = ""
     msd_mode = False
@@ -115,11 +116,12 @@ def parse_amixer_controls_output(text: str) -> dict[str, Any]:
     current_val = ""
 
     def _flush() -> None:
-        nonlocal clock_source, clock_choices, sync_status, msd_mode
+        nonlocal clock_source, clock_control, clock_choices, sync_status, msd_mode
         if not current_name:
             return
         low = current_name.lower()
         if "clock source" in low or "sync source" in low:
+            clock_control = current_name
             if current_items:
                 clock_choices = list(current_items)
             if current_val:
@@ -168,6 +170,7 @@ def parse_amixer_controls_output(text: str) -> dict[str, Any]:
 
     return {
         "clock_source": clock_source,
+        "clock_control": clock_control,
         "clock_choices": clock_choices,
         "sync_status": sync_status,
         "msd_mode": msd_mode,
@@ -816,6 +819,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
     supported one-click hardware presets.
     """
     clock_source = ""
+    clock_control = ""
     clock_choices: list[str] = []
     sync_status = ""
     sample_rate = ""
@@ -855,7 +859,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
         bucket["controls"].append(ctrl_dict)
 
     def _flush() -> None:
-        nonlocal clock_source, clock_choices, sync_status, sample_rate, msd_mode
+        nonlocal clock_source, clock_control, clock_choices, sync_status, sample_rate, msd_mode
         if not cur_name:
             return
         low = cur_name.lower()
@@ -872,6 +876,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
         }
 
         if "clock source" in low or "sync source" in low:
+            clock_control = cur_name
             if cur_items:
                 clock_choices = list(cur_items)
             if cur_val:
@@ -945,6 +950,20 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
                 cell["switch"] = ctrl_obj
             return
 
+        # 4th Gen FCP output volume and mute
+        m_fcp_out = re.match(r"^Analogue\s+(\d+)\s+Playback\s+(Volume)$", cur_name) or re.match(
+            r"^Line\s+(\d+)\s+(Mute)\s+Playback\s+Switch$", cur_name
+        )
+        if m_fcp_out:
+            ch_num = int(m_fcp_out.group(1))
+            _add_strip_ctrl(
+                output_strips,
+                f"out-analogue-{ch_num}",
+                f"Analogue {ch_num}",
+                {**ctrl_obj, "short_label": m_fcp_out.group(2)},
+            )
+            return
+
         # Input channel strips
         m_in = re.match(r"^(Line In|Analogue|Mic|Instrument|Input)\s+0*(\d+)\s+(.+)$", cur_name)
         if m_in and not any(k in low for k in ("output", "playback enum", "level meter")):
@@ -976,7 +995,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
             return
 
         # Monitor group / global hardware switches (dim, mute, direct monitor, etc.)
-        if any(k in low for k in ("dim", "mute", "monitor", "speaker", "alt ", "main group", "phantom", "48v", "air", "pad", "autogain", "safe")) and "level meter" not in low:
+        if cur_name == "Master Playback Volume" or any(k in low for k in ("dim", "mute", "monitor", "speaker", "alt ", "main group", "phantom", "48v", "air", "pad", "autogain", "safe")) and "level meter" not in low:
             monitor_controls.append(ctrl_obj)
 
     for raw_line in (text or "").splitlines():
@@ -1050,6 +1069,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
     return {
         "meta": {
             "clock_source": clock_source,
+            "clock_control": clock_control,
             "clock_choices": clock_choices,
             "sync_status": sync_status,
             "sample_rate": sample_rate,
@@ -1231,7 +1251,7 @@ def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
         target = next((c for c in state["meta"]["clock_choices"] if "spdif" in c.lower() or "s/pdif" in c.lower()), "")
         if not target:
             return {"ok": False, "error": "This device does not advertise an S/PDIF clock source."}
-        out = set_focusrite_control(card, "Clock Source", target)
+        out = set_focusrite_control(card, state["meta"]["clock_control"], target)
         if out["ok"]:
             applied.append(f"Clock Source={target}")
         else:

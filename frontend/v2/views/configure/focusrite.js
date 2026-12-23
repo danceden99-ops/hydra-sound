@@ -787,7 +787,7 @@ export function mountFocusrite(host) {
           sel.addEventListener("change", async () => {
             busy = true;
             try {
-              await setCtrl(d.card, "Clock Source", sel.value);
+              await setCtrl(d.card, d.clock_control || "Clock Source", sel.value);
               toast(`Clock source set to ${sel.value}`);
             } catch (err) {
               toast(`Could not set clock source: ${err.message}`, "error");

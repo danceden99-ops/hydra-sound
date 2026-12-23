@@ -164,16 +164,18 @@ def test_api_defaults_and_googlecast_disabled(tmp_path: Path, monkeypatch) -> No
 
         # Verify custom advertised device name propagates to all renderers
         renderers_payload = data["renderers"]
-        renderers_payload["device_name"] = "Living Room HiFi"
+        net = data["network"] | {"hostname": "Living Room HiFi"}
+        assert client.put("/api/config/network", json=net).status_code == 200
+        renderers_payload["device_name"] = "ignored"
         put_resp = client.put("/api/config/renderers", json=renderers_payload)
         assert put_resp.status_code == 200
         updated = client.get("/api/config").json()["renderers"]
-        assert updated["device_name"] == "Living Room HiFi"
-        assert updated["spotify"]["device_name"] == "Living Room HiFi"
-        assert updated["qobuz"]["device_name"] == "Living Room HiFi"
-        assert updated["airplay"]["device_name"] == "Living Room HiFi"
-        assert updated["dlna"]["device_name"] == "Living Room HiFi"
-        assert updated["googlecast"]["device_name"] == "Living Room HiFi"
+        assert updated["device_name"] == "living-room-hifi"  # the hostname form
+        assert updated["spotify"]["device_name"] == "living-room-hifi"
+        assert updated["qobuz"]["device_name"] == "living-room-hifi"
+        assert updated["airplay"]["device_name"] == "living-room-hifi"
+        assert updated["dlna"]["device_name"] == "living-room-hifi"
+        assert updated["googlecast"]["device_name"] == "living-room-hifi"
 
         # Verify version endpoint & power action validation
         ver_resp = client.get("/api/system/version")

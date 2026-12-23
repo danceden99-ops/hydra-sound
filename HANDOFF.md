@@ -1,15 +1,15 @@
 # Hydra Sound — Next Session Handoff
 
 Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat session.  
-**Updated:** 2026-12-23 for **`v6.8.19`**.
+**Updated:** 2026-12-23 for **`v6.8.20`**.
 
 ---
 
 ## Immediate Next Checks / User Testing
 
-1. **Update the Master (`192.168.121.158`) to `v6.8.19`** and test the 16i16: Patchbay lists all outputs, a source change survives *Refresh routing*, Transparent Pass-Through shows Analogue 1-8 on PCM 1-8.
-2. **Attach from the Master** (needed to verify control names and channel count): `amixer -c 4 contents > ~/16i16-controls.txt` and `cat /proc/asound/card4/stream0 > ~/16i16-stream.txt`.
-3. **Audio through the 16i16:** Multichannel device is still the SMSL (`hw:1,0`); set it to the 16i16 with a matching channel count. The DBA tee is off while Multichannel is on, so the rear sub gets no DBA feed.
+1. **Update the Master (`192.168.121.158`) to `v6.8.20`** and test the 16i16: Patchbay lists all outputs, a source change survives *Refresh routing*, Transparent Pass-Through shows Analogue 1-8 on PCM 1-8.
+2. **16i16 control dump and stream info** are in local `docs/16i16-controls.txt` / `docs/16i16-stream.txt` (playback channels: 18 at 44.1/48 kHz, 14 at 88.2/96, 10 at 176.4/192). Outputs 1-2 are in the Main group: reroute them with *Main Group 1/2*. Zero `Mix A Input 01` / `Mix B Input 02` (+9.5 dB on Pi playback) before connecting speakers.
+3. **Audio through the 16i16:** Multichannel device is still the SMSL (`hw:1,0`); set it to the 16i16 with 18 channels, S32_LE, fixed 48 kHz. The DBA tee is off while Multichannel is on, so the rear sub gets no DBA feed.
 4. **Pending `v6.4.0` `max_volume` safety-audit items (do NOT fix without user permission):**
    - Documented 6 edge-case items earlier in the conversation; ask user before applying any fixes.
 
@@ -34,12 +34,12 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 
 ---
 
-## Open Issues (found 2026-12-23)
+## Open Issues
 
-- REW API import: `rew_client.py` expects plain lists, REW returns Base64 big-endian float32 `magnitude`/`phase`, so *Fetch* fails.
-- AES67 startup drain can overshoot the target (4 `test_vban` failures since `v6.8.14`).
-- CI on `main` fails: ruff errors and 27 tests (19 `test_config_v2` are new config keys missing from `_without_added_keys`).
+- Test on hardware: `v6.8.20` drain fix (send a new slave log after DBA playback) and REW *Connect* from the Master to `192.168.121.218:4735`.
+- `test_aes67::test_stream_plays_and_reports_lifecycle` can fail on a heavily loaded machine (timing).
 - No warning when the Multichannel device differs from the main output.
+- Network names are reduced to hostname form (no capitals/spaces); user is OK with that.
 
 ---
 

@@ -8,6 +8,7 @@ change volume reset, USB safety mute, EQ live swap, renderer restarts...) is sha
 from __future__ import annotations
 
 import logging
+from datetime import UTC
 from typing import Any, Literal
 
 from app.api import routes as classic
@@ -193,9 +194,8 @@ async def delete_focusrite_snapshot_endpoint(name: str, request: Request) -> dic
 
 @router.get("/focusrite/snapshots/{name}/download")
 async def download_focusrite_snapshot_endpoint(name: str, request: Request):
-    from fastapi.responses import FileResponse
-
     from app.audio.focusrite import _safe_snapshot_name
+    from fastapi.responses import FileResponse
 
     safe = _safe_snapshot_name(name)
     target = _focusrite_snapshots_dir(request) / f"{safe}.json"
@@ -211,7 +211,7 @@ async def download_focusrite_snapshot_endpoint(name: str, request: Request):
 @router.post("/focusrite/snapshots/upload")
 async def upload_focusrite_snapshot_endpoint(payload: dict, request: Request) -> dict:
     import json
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from app.audio.focusrite import _safe_snapshot_name
 
@@ -227,7 +227,7 @@ async def upload_focusrite_snapshot_endpoint(payload: dict, request: Request) ->
         "name": safe,
         "model": str(payload.get("model") or ""),
         "generation": str(payload.get("generation") or ""),
-        "saved_at": str(payload.get("saved_at") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
+        "saved_at": str(payload.get("saved_at") or datetime.now(UTC).isoformat(timespec="seconds")),
         "controls": controls,
     }
     (snaps_dir / f"{safe}.json").write_text(json.dumps(snap, indent=2), encoding="utf-8")
@@ -240,7 +240,11 @@ async def get_focusrite_status() -> dict:
     """Detect attached Focusrite Scarlett interfaces and expose clock/routing/input controls."""
     import asyncio
 
-    from app.audio.focusrite import detect_focusrite_devices, get_fcp_version, get_scarlett2_version
+    from app.audio.focusrite import (
+        detect_focusrite_devices,
+        get_fcp_version,
+        get_scarlett2_version,
+    )
 
     devices = await asyncio.to_thread(detect_focusrite_devices)
     return {

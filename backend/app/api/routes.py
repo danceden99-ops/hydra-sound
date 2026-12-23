@@ -3144,7 +3144,7 @@ async def analyze_dba_from_rew_api(payload: REWDbaAnalyzeRequest, request: Reque
             if payload.rear_uuid
             else None
         )
-    except (httpx.HTTPError, KeyError) as exc:
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Failed to fetch sweeps from REW API: {exc}") from exc
 
     left_txt = fr_to_rew_txt(left_fr["freqs"], left_fr["spl"], left_fr["phase"], payload.left_title)
@@ -3180,7 +3180,7 @@ async def import_eq_measurement_from_rew_api(payload: REWEqImportRequest, reques
     client = REWClient(normalize_rew_base_url(payload.rew_url))
     try:
         fr = await client.get_frequency_response(payload.uuid, f_start=15.0, f_end=20000.0)
-    except (httpx.HTTPError, KeyError) as exc:
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
         raise HTTPException(status_code=502, detail=f"Failed to fetch measurement from REW API: {exc}") from exc
 
     txt = fr_to_rew_txt(fr["freqs"], fr["spl"], fr["phase"], payload.title)

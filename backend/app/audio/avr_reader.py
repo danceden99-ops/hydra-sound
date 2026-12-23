@@ -93,7 +93,7 @@ def parse_yamaha_lipsync_xml(current_xml: str, mode_xml: str = "") -> dict[str, 
         if val is None:
             val = _val_exp_to_float(root.find(".//Total_Delay"))
         if val is not None:
-            delay_ms = int(round(val))
+            delay_ms = round(val)
         sel_el = root.find(".//Sel")
         if sel_el is not None and sel_el.text:
             sel = sel_el.text.strip()
@@ -234,7 +234,7 @@ def parse_denon_distance_xml(xml_text: str) -> dict[str, Any]:
         if "delay" in low or "lipsync" in low:
             m_num = _extract_number(txt)
             if m_num is not None and 0 <= m_num <= 500:
-                lipsync_ms = int(round(m_num))
+                lipsync_ms = round(m_num)
         elif any(k in low for k in ("dist", "distance")) or low in ("fl", "fr", "c", "sl", "sr", "sbl", "sbr", "fhl", "fhr", "rhl", "rhr"):
             val = _extract_number(txt)
             if val is None or val <= 0 or val > 100:
@@ -417,7 +417,7 @@ def compute_avr_calibration(
 
     base_lip = baseline.get("lipsync_ms")
     base_mode = str(baseline.get("lipsync_mode") or "")
-    suggested_lip = max(0, int(round(base_lip - hydra_ms))) if base_lip is not None else None
+    suggested_lip = max(0, round(base_lip - hydra_ms)) if base_lip is not None else None
     if base_mode.lower() == "auto":
         warnings.append(
             "AVR Lip Sync Mode is currently 'Auto'. Switch it to 'Manual' before entering the suggested Lip Sync delay so the AVR doesn't add the full auto delay on top of Hydra Sound."

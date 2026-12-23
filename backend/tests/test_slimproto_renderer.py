@@ -454,9 +454,9 @@ def test_module_update_list_uses_upstream_build_check(monkeypatch):
 
     # camilladsp is looked up through the same function; give it its own answer
     async def fake_release(repo):
-        if repo == "HEnquist/camilladsp":
-            return None
-        return await no_release(repo)
+        if "squeezelite" in repo:
+            return await no_release(repo)
+        return None  # other modules (CamillaDSP, Scarlett2, FCP) do publish releases
 
     monkeypatch.setattr(monitor, "check_github_latest_release", fake_release)
     rows = asyncio.run(monitor.check_all_module_updates({"slimproto": r}))

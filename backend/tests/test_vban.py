@@ -180,7 +180,7 @@ class Harness:
         self.port = free_udp_port()
         self.cfg = HydraConfig()
         self.cfg.renderers.vban = VBANConfig(
-            enabled=True, port=self.port, stream_name="Test", latency_ms=20, **vban_cfg
+            **{"enabled": True, "port": self.port, "stream_name": "Test", "latency_ms": 20, **vban_cfg}
         )
         self.events: list[dict] = []
         self.formats: list[tuple] = []
@@ -259,7 +259,9 @@ def test_stream_plays_through_player_and_reports_lifecycle(harness) -> None:
     assert harness.r.connection_status == "advertising"
 
 
-def test_lost_packets_become_silence_to_keep_timing(harness) -> None:
+def test_lost_packets_become_silence_to_keep_timing(tmp_path, monkeypatch) -> None:
+    # A 30 ms target is only passed by the last packets, so the startup drain has nothing to trim.
+    harness = Harness(tmp_path, monkeypatch, latency_ms=30)
     harness.start()
     harness.stream([0, 1, 2, 5, 6])  # 3 and 4 lost
     assert wait_for(lambda: len(harness.output()) >= 7 * 256 * 4)

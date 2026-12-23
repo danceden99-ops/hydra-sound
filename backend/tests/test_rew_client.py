@@ -60,6 +60,19 @@ class TestRewClientHelpers(unittest.TestCase):
         self.assertEqual(s3, [82.0, 84.0])
         self.assertEqual(p3, [12.0, -15.0])
 
+    def test_extract_fr_arrays_decodes_rew_base64(self) -> None:
+        # REW's documented example: these bytes are 0.125, 0.25, 0.375, 0.5
+        sample = "PgAAAD6AAAA+wAAAPwAAAA=="
+        f, s, p = _extract_fr_arrays({"startFreq": 20.0, "ppo": 1, "magnitude": sample, "phase": sample})
+        self.assertEqual(s, [0.125, 0.25, 0.375, 0.5])
+        self.assertEqual(p, s)
+        for got, want in zip(f, [20.0, 40.0, 80.0, 160.0]):
+            self.assertAlmostEqual(got, want)
+
+        f2, _, p2 = _extract_fr_arrays({"startFreq": 0.0, "freqStep": 10.0, "magnitude": sample})
+        self.assertEqual(f2, [0.0, 10.0, 20.0, 30.0])
+        self.assertEqual(p2, [0.0] * 4)
+
     def test_fr_to_rew_txt_roundtrips_with_dba_parser(self) -> None:
         txt = fr_to_rew_txt([20.0, 40.0, 80.0], [81.2, 86.4, 79.8], [10.0, -25.0, 5.0], title="Left + Subs")
         freqs, spls, phases = parse_rew_txt(txt)

@@ -321,3 +321,39 @@ def test_raw_for_db_scales() -> None:
     assert _raw_for_db(fcp, 0.0) == 8192
     assert _raw_for_db(scarlett2, 0.0) == 160
     assert _raw_for_db({"min": 0, "max": 100, "db": ""}, -12.0) is None
+
+
+def test_16i16_clock_control_and_output_strips(monkeypatch) -> None:
+    import app.audio.focusrite as fr
+
+    sample = "\n".join(
+        f"numid=1,iface=MIXER,name='{name}'\n  ; type={kind},access=rw------,values=1{extra}"
+        for name, kind, extra in [
+            ("Clock Source Clock Source", "ENUMERATED", ",items=2\n  ; Item #0 'Internal'\n  ; Item #1 'S/PDIF'\n  : values=0"),
+            ("Analogue 1 Playback Volume", "INTEGER", ",min=-127,max=0,step=1\n  : values=0"),
+            ("Line 1 Mute Playback Switch", "BOOLEAN", "\n  : values=off"),
+            ("Line In 1 Gain Capture Volume", "INTEGER", ",min=0,max=70,step=1\n  : values=0"),
+            ("Master Playback Volume", "INTEGER", ",min=-127,max=0,step=1\n  : values=0"),
+        ]
+    )
+    state = fr.parse_full_mixer_state(sample)
+    assert state["meta"]["clock_control"] == "Clock Source Clock Source"
+    assert fr.parse_amixer_controls_output(sample)["clock_control"] == "Clock Source Clock Source"
+    assert [(s["label"], [c["short_label"] for c in s["controls"]]) for s in state["output_strips"]] == [
+        ("Analogue 1", ["Volume", "Mute"])
+    ]
+    assert [s["label"] for s in state["input_strips"]] == ["Line In 1"]
+    assert [c["name"] for c in state["monitor_controls"]] == ["Master Playback Volume"]
+
+    sent: list[str] = []
+
+    def run(argv, **_kwargs):
+        import subprocess
+
+        if argv[3] == "cset":
+            sent.append(argv[4])
+        return subprocess.CompletedProcess(argv, 0, sample, "")
+
+    monkeypatch.setattr(fr.subprocess, "run", run)
+    assert fr.apply_focusrite_preset(4, "spdif_clock")["ok"]
+    assert sent == ["name='Clock Source Clock Source'"]

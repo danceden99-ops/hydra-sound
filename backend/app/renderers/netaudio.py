@@ -181,7 +181,11 @@ class PlayerSession:
             # trim oldest queued chunks back to target_frames before the first write so
             # we start aligned instead of logging a big startup jitter-buffer overrun.
             trimmed = 0
-            while not self._closed and self._buffered > self.target_frames and len(self._chunks) > 1:
+            while (
+                not self._closed
+                and len(self._chunks) > 1
+                and self._buffered - len(self._chunks[0]) // self.frame_bytes >= self.target_frames
+            ):
                 old = self._chunks.pop(0)
                 n = len(old) // self.frame_bytes
                 self._buffered -= n
