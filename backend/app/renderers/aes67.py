@@ -161,6 +161,20 @@ class AES67Renderer(NetworkAudioRenderer):
         # tens of seconds after the stream starts, and the decision is made when it opens.
         return rc.rate_match and not rc.ptp_synced and not self._ptp_synced
 
+    def _session_rate_match(self, cfg: HydraConfig) -> tuple[bool, float]:
+        """Standalone AES67 uses full ±1000 ppm matching; DBA slave uses gentle ±100 ppm drift tracking.
+
+        The SMSL DO100 USB crystal runs free even when ptp4l locks the SBC system clock (~35 ppm
+        measured across a 65-minute test), so a gentle ±100 ppm cap prevents buffer overruns without
+        disturbing PTP playout alignment.
+        """
+        rc = cfg.renderers.aes67
+        if self._rate_match_enabled(cfg):
+            return True, 1e-3
+        if rc.rate_match and cfg.system.node_role == "slave_dba":
+            return True, 1e-4  # +/- 100 ppm
+        return False, 1e-3
+
     def _reset_protocol_state(self) -> None:
         self._ssrc: int | None = None
         self._expected_ts: int | None = None

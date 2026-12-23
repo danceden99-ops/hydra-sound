@@ -72,12 +72,13 @@ class PlayerSession:
         latency_ms: int,
         tag: str,
         rate_match: bool = False,
+        rate_match_eps_max: float = 1e-3,
     ) -> None:
         self.fmt = fmt
         rate, channels, alsa_fmt = fmt
         # Clock-drift compensation (see ratematch.py): off for formats it cannot handle.
         self._matcher = (
-            RateMatcher(rate, channels, alsa_fmt, latency_ms, tag=tag)
+            RateMatcher(rate, channels, alsa_fmt, latency_ms, tag=tag, eps_max=rate_match_eps_max)
             if rate_match and RateMatcher.supports(alsa_fmt)
             else None
         )
@@ -167,6 +168,21 @@ class PlayerSession:
             self._cond.wait_for(
                 lambda: self._closed or self._buffered >= self.target_frames, timeout=2.0
             )
+            # Startup burst drain: if packets piled up while aplay/camilladsp opened,
+            # trim oldest queued chunks back to target_frames before the first write so
+            # we start aligned instead of logging a big startup jitter-buffer overrun.
+            trimmed = 0
+            while not self._closed and self._buffered > self.target_frames and len(self._chunks) > 1:
+                old = self._chunks.pop(0)
+                n = len(old) // self.frame_bytes
+                self._buffered -= n
+                trimmed += n
+            if trimmed > 0:
+                logger.info(
+                    "[%s] startup drain: trimmed %d ms queued while opening player",
+                    self.tag,
+                    trimmed * 1000 // max(1, self.rate),
+                )
         while not self._closed:
             chunk = None
             level = 0
@@ -283,6 +299,10 @@ class NetworkAudioRenderer(RendererAdapter):
     def _rate_match_enabled(self, cfg: HydraConfig) -> bool:
         """Compensate sender/DAC clock drift in the jitter buffer (see ratematch.py)."""
         return bool(getattr(self._rcfg(cfg), "rate_match", False))
+
+    def _session_rate_match(self, cfg: HydraConfig) -> tuple[bool, float]:
+        """Return (enabled, eps_max) for PlayerSession clock-drift compensation."""
+        return self._rate_match_enabled(cfg), 1e-3
 
     def _feed(self, pkt) -> None:
         raise NotImplementedError
@@ -508,13 +528,15 @@ class NetworkAudioRenderer(RendererAdapter):
         now: float,
     ) -> bool:
         fmt = pkt.player_format
+        rm_on, rm_eps = self._session_rate_match(cfg)
         try:
             self._session = PlayerSession(
                 self.build_command(cfg, alsa_device, fmt),
                 fmt,
                 self._rcfg(cfg).latency_ms,
                 self.SOURCE,
-                rate_match=self._rate_match_enabled(cfg),
+                rate_match=rm_on,
+                rate_match_eps_max=rm_eps,
             )
         except FileNotFoundError:
             self.connection_status = "not_installed"

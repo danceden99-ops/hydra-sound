@@ -126,6 +126,7 @@ class RateMatcher:
         clock: Callable[[], float] = time.monotonic,
         cost_clock: Callable[[], float] = time.perf_counter,
         rng: np.random.Generator | None = None,
+        eps_max: float = EPS_MAX,
     ) -> None:
         if alsa_fmt not in SUPPORTED_FORMATS:
             raise ValueError(f"rate matching does not support {alsa_fmt}")
@@ -138,6 +139,7 @@ class RateMatcher:
         self._clock = clock
         self._cost_clock = cost_clock
         self._rng = rng if rng is not None else np.random.default_rng()
+        self._eps_max = max(1e-6, min(EPS_MAX, float(eps_max)))
         latency_s = latency_ms / 1000.0
         self.enter_s = min(max(0.25 * latency_s, 0.003), 0.05)
         self.exit_s = self.enter_s / 4.0
@@ -269,9 +271,9 @@ class RateMatcher:
                 self._remember(data)
                 return head + data
         raw = KP * ef + self._integral
-        if abs(raw) < EPS_MAX:  # integrate only while not saturated (no wind-up)
+        if abs(raw) < self._eps_max:  # integrate only while not saturated (no wind-up)
             self._integral += KI * ef * dt
-        self.eps = max(-EPS_MAX, min(EPS_MAX, KP * ef + self._integral))
+        self.eps = max(-self._eps_max, min(self._eps_max, KP * ef + self._integral))
         y = self._interp.run(self._decode(data), 1.0 + self.eps)
         return self._encode(y, dither=True)
 

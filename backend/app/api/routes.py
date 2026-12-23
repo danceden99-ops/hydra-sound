@@ -195,14 +195,45 @@ async def get_status(request: Request) -> dict:
 
 
 _camilla_runtime_cache: dict = {"at": 0.0, "value": {"state": "not_running"}}
-_cpu_percent_primed = False
+_proc_stat_prev: tuple[int, int] | None = None
+
+
+def _read_private_cpu_percent() -> float | None:
+    """Compute system CPU % from /proc/stat using a private baseline.
+
+    Avoids psutil.cpu_percent(interval=None), whose module-global state gets
+    reset by other callers (e.g. /api/system/metrics), causing bogus 100% spikes.
+    """
+    global _proc_stat_prev
+    try:
+        with open("/proc/stat", encoding="ascii") as fh:
+            first = fh.readline()
+        if not first.startswith("cpu "):
+            return None
+        parts = [int(x) for x in first.split()[1:]]
+        if len(parts) < 4:
+            return None
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+    except (OSError, ValueError):
+        return None
+    if _proc_stat_prev is None:
+        _proc_stat_prev = (total, idle)
+        return None
+    prev_total, prev_idle = _proc_stat_prev
+    dt = total - prev_total
+    di = idle - prev_idle
+    if dt <= 0:
+        return None
+    _proc_stat_prev = (total, idle)
+    pct = (1.0 - max(0, di) / dt) * 100.0
+    return round(max(0.0, min(100.0, pct)), 1)
 
 
 async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     """XRUN tally, CamillaDSP load, Pi throttling flags and the overall green/yellow/red grade."""
     import time
 
-    global _cpu_percent_primed
     _camilla_log_watcher.poll()
     # Shared across /api/status and every open /ws/status tab: query CamillaDSP at most ~1/s.
     now = time.monotonic()
@@ -210,19 +241,7 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
         _camilla_runtime_cache["at"] = now
         _camilla_runtime_cache["value"] = await get_camilla_runtime(CAMILLA_WS_PORT)
     temp_c = get_cpu_temperature_c()
-    cpu_pct = None
-    try:
-        import psutil
-
-        sample = float(psutil.cpu_percent(interval=None))
-        if _cpu_percent_primed:
-            cpu_pct = round(sample, 1)
-        else:
-            # First psutil.cpu_percent(interval=None) call after startup has no baseline
-            # and frequently reports a bogus 100.0% spike.
-            _cpu_percent_primed = True
-    except Exception:
-        pass
+    cpu_pct = _read_private_cpu_percent()
     cam_val = _camilla_runtime_cache["value"]
     peaks = PEAKS.update(
         dsp_load=cam_val.get("processing_load") if isinstance(cam_val, dict) else None,
