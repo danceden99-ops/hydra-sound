@@ -233,6 +233,19 @@ def get_fcp_version() -> str | None:
         return "installed"
 
 
+def is_fcp_service_installed() -> bool:
+    """Return True if the `fcp-server@.service` systemd template unit is installed."""
+    for base in (
+        "/usr/local/lib/systemd/system",
+        "/etc/systemd/system",
+        "/lib/systemd/system",
+        "/usr/lib/systemd/system",
+    ):
+        if (Path(base) / "fcp-server@.service").is_file():
+            return True
+    return False
+
+
 def build_device_profile(model: str, generation: str) -> dict[str, Any]:
     """Return model-specific capability hints for Solo 3rd Gen, 6i6 2nd Gen, and 16i16 4th Gen."""
     low = (model or "").lower()

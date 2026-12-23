@@ -280,17 +280,44 @@ async def check_all_module_updates(
         }
     )
 
-    from app.audio.focusrite import detect_focusrite_devices, get_fcp_version, get_scarlett2_version
+    from app.audio.focusrite import (
+        detect_focusrite_devices,
+        get_fcp_version,
+        get_scarlett2_version,
+        is_fcp_service_installed,
+    )
+
+    try:
+        focusrite_devs = detect_focusrite_devices()
+    except Exception:
+        focusrite_devs = []
+    scarlett_names = [str(d.get("name") or "Focusrite Scarlett").strip() for d in focusrite_devs if isinstance(d, dict)]
+    scarlett_label = ", ".join(dict.fromkeys(scarlett_names))
 
     s2_installed = get_scarlett2_version()
     s2_latest = await check_github_latest_release("geoffreybennett/scarlett2") or "Unknown"
     if s2_latest == "Unknown":
         s2_update = False
+        if s2_installed:
+            s2_latest_display = (
+                f"{scarlett_label} recognized · latest source installed"
+                if scarlett_label
+                else "Latest source installed (built from source)"
+            )
+        else:
+            s2_latest_display = (
+                f"{scarlett_label} recognized · builds from source"
+                if scarlett_label
+                else "Builds from source (no GitHub release yet)"
+            )
     elif not s2_installed:
+        s2_latest_display = s2_latest
         s2_update = True
     elif version_tuple(s2_latest) and version_tuple(s2_installed):
+        s2_latest_display = s2_latest
         s2_update = is_newer_version(s2_latest, s2_installed)
     else:
+        s2_latest_display = s2_latest
         s2_update = s2_latest.lstrip("v").strip() not in s2_installed.strip()
     results.append(
         {
@@ -298,7 +325,7 @@ async def check_all_module_updates(
             "display_name": "Focusrite Scarlett2 CLI (Optional)",
             "github_repo": "geoffreybennett/scarlett2",
             "installed_version": s2_installed or "Not installed",
-            "latest_version": s2_latest,
+            "latest_version": s2_latest_display,
             "update_available": s2_update,
             "update_script": "scripts/modules/update_scarlett2.sh",
             "quality_note": "Optional CLI for Focusrite Scarlett MSD exit & firmware updates (kernel driver is built into Pi OS).",
@@ -306,18 +333,36 @@ async def check_all_module_updates(
     )
 
     fcp_installed = get_fcp_version()
+    fcp_service_ok = is_fcp_service_installed() if fcp_installed else False
     fcp_latest = await check_github_latest_release("geoffreybennett/fcp-support") or "Unknown"
-    has_fcp_hw = False
-    try:
-        has_fcp_hw = any(d.get("needs_fcp") for d in detect_focusrite_devices())
-    except Exception:
-        has_fcp_hw = False
+    has_fcp_hw = any(isinstance(d, dict) and d.get("needs_fcp") for d in focusrite_devs)
+    fcp_names = [
+        str(d.get("name") or "Focusrite Scarlett").strip()
+        for d in focusrite_devs
+        if isinstance(d, dict) and d.get("needs_fcp")
+    ]
+    fcp_label = ", ".join(dict.fromkeys(fcp_names)) or scarlett_label
     if not fcp_installed and not has_fcp_hw:
         fcp_latest_display = "Focusrite hardware requiring FCP not recognized."
         fcp_update = False
+    elif fcp_installed and has_fcp_hw and not fcp_service_ok:
+        fcp_latest_display = f"{fcp_label} recognized · service missing (reinstall to enable)"
+        fcp_update = True
     elif fcp_latest == "Unknown":
-        fcp_latest_display = "Builds from source (no GitHub release yet)"
-        fcp_update = not fcp_installed
+        if fcp_installed:
+            fcp_latest_display = (
+                f"{fcp_label} recognized · latest source installed"
+                if has_fcp_hw and fcp_label
+                else "Latest source installed (built from source)"
+            )
+            fcp_update = False
+        else:
+            fcp_latest_display = (
+                f"{fcp_label} recognized · builds from source"
+                if fcp_label
+                else "Builds from source (no GitHub release yet)"
+            )
+            fcp_update = True
     elif not fcp_installed:
         fcp_latest_display = fcp_latest
         fcp_update = True

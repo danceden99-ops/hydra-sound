@@ -22,8 +22,13 @@ git clone --depth 1 --branch "$LATEST_TAG" "https://github.com/$REPO.git" "$TMP/
 cd "$TMP/fcp-support"
 if [[ -f Makefile ]]; then
   make -j"$(nproc)"
-  if [[ -f fcp-server ]]; then
-    install -m 0755 fcp-server /usr/local/bin/fcp-server
+  make install
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+  fi
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=sound || true
   fi
 fi
 printf "%s\n" "$LATEST_TAG" > /usr/local/bin/fcp-server.version

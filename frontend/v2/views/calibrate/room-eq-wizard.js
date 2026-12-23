@@ -9,6 +9,7 @@ import { budgetView } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { eqChart } from "../../core/eq-chart.js";
+import { createRewConnector, populateRewSelect, rewOptionLabel } from "../../core/rew-api.js";
 import { refreshConfig, state } from "../../core/store.js";
 
 const STEPS = ["Path", "Measure", "Import", "Turn on", "Verify & save"];
@@ -309,14 +310,50 @@ export function mount(el) {
     } else if (saved.path === "B") {
       const file = h("input", { type: "file", id: "eq-meas-file", accept: ".txt,text/plain" });
       const target = h("select", { id: "eq-target" }, h("option", { value: "harman" }, "Harman (gentle bass rise)"), h("option", { value: "flat" }, "Flat"));
-      content = h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { class: "field-label" }, "REW measurement (.txt)"), file), h("label", { class: "field" }, h("span", { class: "field-label" }, "Channel"), channel), h("label", { class: "field" }, h("span", { class: "field-label" }, "Target"), target), h("button", { class: "btn btn-primary", type: "button", id: "eq-import", onclick: () => act(async () => {
-        const body = await readText(file);
-        if (!body) throw new Error("Choose the measurement file.");
-        const r = await post("/api/eq/import/measurement", { preset_name: nameIn.value, channel: channel.value, target_curve: target.value, content: body });
+      const rewSel = h("select", { id: "eq-rew-meas", "aria-label": "REW measurement" }, h("option", { value: "" }, "Connect to REW first"));
+      const rewFetchBtn = h("button", { class: "btn btn-primary", type: "button", id: "eq-rew-fetch", disabled: true }, "Fetch & Make the EQ");
+      const rewConn = createRewConnector({
+        idPrefix: "eq-rew",
+        onLoaded(list) {
+          populateRewSelect(rewSel, list);
+          rewFetchBtn.disabled = list.length === 0;
+        },
+      });
+      rewFetchBtn.onclick = () => act(async () => {
+        const m = rewConn.getMeasurements().find((x) => x.uuid === rewSel.value);
+        const r = await post("/api/rew/eq/import-measurement", {
+          rew_url: rewConn.getUrl(),
+          uuid: rewSel.value,
+          title: rewOptionLabel(m),
+          preset_name: nameIn.value,
+          channel: channel.value,
+          target_curve: target.value,
+        });
         saved.presetId = r.preset.id;
         save(saved);
-        clear(out, h("p", { class: "note" }, `Made ${r.imported_count} filters for \u201c${r.preset.name}\u201d.`));
-      }) }, "Make the EQ"));
+        clear(out, h("p", { class: "note" }, `Made ${r.imported_count} filters for \u201c${r.preset.name}\u201d from REW.`));
+      });
+      content = h(
+        "div",
+        {},
+        h(
+          "div",
+          { class: "note", id: "eq-rew-api" },
+          h("h3", {}, "Fetch directly from REW API"),
+          h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect and pick a measurement."),
+          rewConn.el,
+          h("div", { class: "fields" }, h("label", { class: "field wide" }, h("span", { class: "field-label" }, "REW measurement"), rewSel)),
+          h("div", { class: "buttons" }, rewFetchBtn)
+        ),
+        h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { class: "field-label" }, "Or upload REW measurement (.txt)"), file), h("label", { class: "field" }, h("span", { class: "field-label" }, "Channel"), channel), h("label", { class: "field" }, h("span", { class: "field-label" }, "Target"), target), h("button", { class: "btn btn-primary", type: "button", id: "eq-import", onclick: () => act(async () => {
+          const body = await readText(file);
+          if (!body) throw new Error("Choose the measurement file.");
+          const r = await post("/api/eq/import/measurement", { preset_name: nameIn.value, channel: channel.value, target_curve: target.value, content: body });
+          saved.presetId = r.preset.id;
+          save(saved);
+          clear(out, h("p", { class: "note" }, `Made ${r.imported_count} filters for \u201c${r.preset.name}\u201d.`));
+        }) }, "Make the EQ"))
+      );
     } else {
       const mode = h("select", { id: "eq-fir-mode" }, h("option", { value: "pair" }, "Separate left and right files"), h("option", { value: "stereo" }, "One stereo file"));
       const left = h("input", { type: "file", id: "eq-fir-left", accept: ".wav,.txt,.bin" });

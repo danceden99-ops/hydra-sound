@@ -12,6 +12,7 @@ import { budgetView } from "../../core/budget.js";
 import { aes67Receiving } from "../../core/dba-status.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { createRewConnector, populateRewSelect, rewOptionLabel } from "../../core/rew-api.js";
 import { refreshConfig, state, subscribe } from "../../core/store.js";
 import { formatLength, inputValue, lengthUnit, toMetres } from "../../core/units.js";
 
@@ -443,6 +444,55 @@ export function mount(el) {
     const fRear = file("rew-rear", "Sweep 3: Rear DBA raw (.txt, optional)");
     const out = h("div", { id: "analysis-out" });
     const overwrite = h("p", { class: "note warn", id: "analysis-overwrite", hidden: true }, "The rear delay or trim was live-nulled after the last analysis. Accepting a new analysis replaces those values. Only re-analyze if you measured new sweeps on purpose (not a verification sweep with the DBA on).");
+    const rewSelL = h("select", { id: "dba-rew-left", "aria-label": "REW Left + subs" }, h("option", { value: "" }, "Connect to REW first"));
+    const rewSelR = h("select", { id: "dba-rew-right", "aria-label": "REW Right + subs" }, h("option", { value: "" }, "Connect to REW first"));
+    const rewSelRear = h("select", { id: "dba-rew-rear", "aria-label": "REW Rear DBA raw (optional)" }, h("option", { value: "" }, "(none)"));
+    const rewFetchBtn = h("button", { class: "btn btn-primary", type: "button", id: "dba-rew-fetch", disabled: true }, "Fetch & Analyze from REW");
+    const rewConn = createRewConnector({
+      idPrefix: "dba-rew",
+      onLoaded(list) {
+        populateRewSelect(rewSelL, list);
+        populateRewSelect(rewSelR, list);
+        populateRewSelect(rewSelRear, list, { optional: true });
+        if (list.length >= 2 && rewSelR.selectedIndex === 0) rewSelR.selectedIndex = 1;
+        rewFetchBtn.disabled = list.length < 2;
+      },
+    });
+    rewFetchBtn.onclick = () => act(async () => {
+      const list = rewConn.getMeasurements();
+      const titleOf = (uuid) => rewOptionLabel(list.find((m) => m.uuid === uuid));
+      const d = cfgDba();
+      const res = await post("/api/rew/dba/analyze", {
+        rew_url: rewConn.getUrl(),
+        left_uuid: rewSelL.value,
+        right_uuid: rewSelR.value,
+        rear_uuid: rewSelRear.value || null,
+        left_title: titleOf(rewSelL.value),
+        right_title: titleOf(rewSelR.value),
+        rear_title: rewSelRear.value ? titleOf(rewSelRear.value) : "",
+        room_length_m: d.room_length_m,
+        room_width_m: d.room_width_m,
+        room_height_m: d.room_height_m,
+        rear_sub_count: d.rear_sub_count,
+        asymmetric_rear_sub: d.asymmetric_rear_sub,
+      });
+      analysis = res.analysis;
+      show(analysis);
+      await loadSweeps();
+    });
+    const rewBox = h(
+      "div",
+      { class: "note", id: "analysis-rew-api" },
+      h("h3", {}, "Fetch directly from REW API"),
+      h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect and pick your sweeps."),
+      rewConn.el,
+      h("div", { class: "fields" },
+        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 1: Left + subs"), rewSelL),
+        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 2: Right + subs"), rewSelR),
+        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 3: Rear DBA raw (optional)"), rewSelRear)
+      ),
+      h("div", { class: "buttons" }, rewFetchBtn)
+    );
     const txt = async (f) => (f.querySelector("input").files[0] ? f.querySelector("input").files[0].text() : null);
     const name = (f) => f.querySelector("input").files[0]?.name;
     function show(a) {
@@ -515,7 +565,8 @@ export function mount(el) {
       el: h(
         "div",
         {},
-        h("p", {}, "Use the REW text exports: Left + subs, Right + subs and, optionally, the rear sub alone. Analyze the ones already stored on Hydra Sound, or upload new ones. The analyzer finds f1 and proposes the delay, trim and low-pass; live nulling then refines them."),
+        h("p", {}, "Use the REW Web Services API directly, analyze the sweeps already stored on Hydra Sound, or upload exported REW .txt files. The analyzer finds f1 and proposes the delay, trim and low-pass; live nulling then refines them."),
+        rewBox,
         storedBox,
         h("div", { class: "fields" }, fL, fR, fRear),
         h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "analysis-run", onclick: () => act(() => run(false)) }, "Analyze")),
