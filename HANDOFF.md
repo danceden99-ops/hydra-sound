@@ -1,11 +1,21 @@
 # Hydra Sound — Next Session Handoff
 
 Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat session.  
-**Updated:** 2026-12-22 for **`v6.8.7`** (`e0a9d29`, `main` at `13c0586`).
+**Updated:** 2026-12-23 for **`v6.8.19`**.
 
 ---
 
 ## Immediate Next Checks / User Testing
+
+1. **Update the Master (`192.168.121.158`) to `v6.8.19`** and test the 16i16: Patchbay lists all outputs, a source change survives *Refresh routing*, Transparent Pass-Through shows Analogue 1-8 on PCM 1-8.
+2. **Attach from the Master** (needed to verify control names and channel count): `amixer -c 4 contents > ~/16i16-controls.txt` and `cat /proc/asound/card4/stream0 > ~/16i16-stream.txt`.
+3. **Audio through the 16i16:** Multichannel device is still the SMSL (`hw:1,0`); set it to the 16i16 with a matching channel count. The DBA tee is off while Multichannel is on, so the rear sub gets no DBA feed.
+4. **Pending `v6.4.0` `max_volume` safety-audit items (do NOT fix without user permission):**
+   - Documented 6 edge-case items earlier in the conversation; ask user before applying any fixes.
+
+---
+
+## Carried Over From v6.8.7 (status not recorded)
 
 1. **Update all 3 nodes to `v6.8.7`** from **Cluster Manager** (`Update app`) or **Maintain → Updates**:
    - Master / Leader: Pi 5 (`192.168.121.158`)
@@ -21,8 +31,15 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
    - Use **`low`** latency mode (`~26–42 ms`, IIR/crossover — no FIR on L/R during video).
    - Keep RX-A3060 `Pattern_2` baseline saved; remember **`80.0 ft` = earliest (least delay)** and **`1.0 ft` = latest (most delay)**.
    - Switch Lip Sync from **`Auto`** → **`Manual`** (`max(0, 90 − ΔT_hydra)` ≈ **`~55 ms`** for `35 ms` `low` mode).
-4. **Pending `v6.4.0` `max_volume` safety-audit items (do NOT fix without user permission):**
-   - Documented 6 edge-case items earlier in the conversation; ask user before applying any fixes.
+
+---
+
+## Open Issues (found 2026-12-23)
+
+- REW API import: `rew_client.py` expects plain lists, REW returns Base64 big-endian float32 `magnitude`/`phase`, so *Fetch* fails.
+- AES67 startup drain can overshoot the target (4 `test_vban` failures since `v6.8.14`).
+- CI on `main` fails: ruff errors and 27 tests (19 `test_config_v2` are new config keys missing from `_without_added_keys`).
+- No warning when the Multichannel device differs from the main output.
 
 ---
 
@@ -30,7 +47,7 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 
 - `geoffreybennett/fcp-support/releases/latest` returns harmless `404` (no releases published yet; `httpx` silenced in `v6.8.3`).
 - `squeezelite` runs with `-d all debug` (~`164.5 MB` RSS on Pi 5 Master); optional cleanup later if RAM reduction is needed.
-- On future **Scarlett 16i16 (4th Gen)** arrival: install `fcp-server` via **Maintain → Updates** and test Monitor Groups / Autogain / Safe strips.
+- **Scarlett 16i16 (4th Gen)** is on the Master with `fcp-server`; Monitor Groups / Autogain / Safe strips are still untested.
 - Denon/Marantz `Speaker Preset 1 / 2` auto-detection can be added once tested against a live 2020+ unit.
 
 ---

@@ -18,7 +18,7 @@ FOCUSRITE_USB_VID = "1235"
 _FCP_MODELS = ("16i16", "18i16", "18i20")
 
 _CONTROL_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-+()./]+$")
-_VALUE_RE = re.compile(r"^[A-Za-z0-9 _\-+%.]+$")
+_VALUE_RE = re.compile(r"^[A-Za-z0-9 _\-+%./]+$")
 
 
 def _read_text(path: Path) -> str:
@@ -353,7 +353,7 @@ def detect_focusrite_devices() -> list[dict[str, Any]]:
     return found
 
 
-def set_focusrite_control(card: int, control_name: str, value: str) -> dict[str, Any]:
+def set_focusrite_control(card: int, control_name: str, value: str, *, quiet: bool = False) -> dict[str, Any]:
     """Safely set an ALSA simple/contents control on a Focusrite Scarlett card."""
     name = (control_name or "").strip()
     val = str(value).strip()
@@ -383,70 +383,111 @@ def set_focusrite_control(card: int, control_name: str, value: str) -> dict[str,
             err = (res.stderr or res.stdout).strip()
             logger.warning("[focusrite] control set failed: card=%s '%s'=%s error=%s", card, name, val, err)
             return {"ok": False, "error": err or "amixer failed"}
-        logger.info("[focusrite] control set: card=%s '%s'=%s", card, name, val)
+        # Bulk callers (presets, snapshots) write hundreds of controls and log one summary instead.
+        logger.log(logging.DEBUG if quiet else logging.INFO, "[focusrite] control set: card=%s '%s'=%s", card, name, val)
         return {"ok": True, "card": int(card), "control": name, "value": val}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+# Analogue outputs are "Analogue Output 01" on scarlett2 and "Analogue 1" on 4th Gen FCP.
+_ANALOGUE_OUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output|Analogue)\s+0*(\d+)\s+Playback\s+Enum$")
+_PCM_CAPTURE_RE = re.compile(r"^PCM\s+0*(\d+)\s+Capture\s+Enum$")
+_MIXER_INPUT_RE = re.compile(r"^(?:(?:Mixer|Matrix)\s+Input|Mixer)\s+0*(\d+)\s+(?:Capture\s+)?Enum$")
+_GROUP_SOURCE_RE = re.compile(r"^(Main|Alt) Group Output (\d+) Source Playback Enum$")
+_GROUP_SWITCH_RE = re.compile(r"^(Main|Alt) Group Output (\d+) Playback Switch$")
+
+
+def _read_mixer_state(card: int) -> tuple[dict[str, Any] | None, str]:
+    try:
+        res = subprocess.run(
+            ["amixer", "-c", str(int(card)), "contents"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return None, (res.stderr or res.stdout).strip() or "amixer failed"
+    except Exception as exc:
+        return None, str(exc)
+    return parse_full_mixer_state(res.stdout or ""), ""
+
+
+def _write_if_changed(
+    card: int, name: str, current: str, target: str, applied: list[str], errors: list[str]
+) -> None:
+    if str(current) == str(target):
+        return
+    out = set_focusrite_control(card, name, target, quiet=True)
+    if out["ok"]:
+        applied.append(f"{name}={target}")
+    else:
+        errors.append(f"{name}: {out['error']}")
+
+
+def _grouped_outputs(state: dict[str, Any]) -> set[tuple[str, int]]:
+    """Return (group, output) pairs assigned to a 4th Gen Main/Alt monitor group."""
+    found: set[tuple[str, int]] = set()
+    for ctrl in state.get("monitor_controls") or []:
+        m = _GROUP_SWITCH_RE.match(ctrl.get("name", ""))
+        if m and str(ctrl.get("value", "")).lower() in ("on", "1", "true"):
+            found.add((m.group(1), int(m.group(2))))
+    return found
+
+
+def _route_outputs(
+    card: int, state: dict[str, Any], wanted: dict[int, str], applied: list[str], errors: list[str]
+) -> None:
+    """Point analogue output N at ``wanted[N]``, including its monitor-group source if it has one."""
+    grouped = _grouped_outputs(state)
+    for sink in state["routing"]["all_sinks"]:
+        name = sink["control"]
+        m_group = _GROUP_SOURCE_RE.match(name)
+        m_out = _ANALOGUE_OUT_RE.match(name)
+        if m_group:
+            idx = int(m_group.group(2))
+            if (m_group.group(1), idx) not in grouped:
+                continue
+        elif m_out:
+            idx = int(m_out.group(1))
+        else:
+            continue
+        target = wanted.get(idx)
+        if target and target in (sink.get("choices") or []):
+            _write_if_changed(card, name, sink.get("value", ""), target, applied, errors)
 
 
 def apply_transparent_passthrough(card: int) -> dict[str, Any]:
     """Configure a Focusrite Scarlett for clean Hydra Sound pass-through routing.
 
     Maps physical inputs directly to USB PCM capture and USB PCM playback
-    directly to hardware line/S/PDIF outputs, bypassing internal mix buses so
+    directly to the analogue outputs, and mutes the internal mixer so
     CamillaDSP owns all routing, EQ, crossover, and volume.
     """
+    state, error = _read_mixer_state(card)
+    if state is None:
+        return {"ok": False, "error": error}
     applied: list[str] = []
     errors: list[str] = []
-    try:
-        res = subprocess.run(
-            ["amixer", "-c", str(int(card)), "contents"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-            check=False,
-        )
-        if res.returncode != 0:
-            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
 
-    for raw_line in (res.stdout or "").splitlines():
-        line = raw_line.strip()
-        if not line.startswith("numid="):
+    for sink in state["routing"]["all_sinks"]:
+        m_pcm = _PCM_CAPTURE_RE.match(sink["control"])
+        if not m_pcm:
             continue
-        m_name = re.search(r"name='([^']+)'", line)
-        if not m_name:
-            continue
-        name = m_name.group(1)
-        # Direct PCM Capture routing: PCM 01 -> Analogue 1, PCM 02 -> Analogue 2, etc.
-        m_pcm = re.match(r"^PCM\s+0*(\d+)\s+Capture\s+Enum$", name)
-        if m_pcm:
-            idx = int(m_pcm.group(1))
-            target = f"Analogue {idx}"
-            out = set_focusrite_control(card, name, target)
-            if out["ok"]:
-                applied.append(f"{name}={target}")
-            continue
-        # Direct Line Output routing: Analogue Output 01 Playback Enum -> PCM 1, etc.
-        m_out = re.match(r"^(?:Analogue|Line)\s+Output\s+0*(\d+)\s+Playback\s+Enum$", name)
-        if m_out:
-            idx = int(m_out.group(1))
-            target = f"PCM {idx}"
-            out = set_focusrite_control(card, name, target)
-            if out["ok"]:
-                applied.append(f"{name}={target}")
-            continue
-        # Mute internal mixer matrix gains (disable conflicting direct monitoring)
-        if re.match(r"^Mix\s+[A-Z]\s+Input\s+\d+\s+Playback\s+Volume$", name):
-            out = set_focusrite_control(card, name, "0")
-            if out["ok"]:
-                applied.append(f"{name}=0")
-            else:
-                errors.append(f"{name}: {out['error']}")
+        target = f"Analogue {int(m_pcm.group(1))}"
+        if target in (sink.get("choices") or []):
+            _write_if_changed(card, sink["control"], sink.get("value", ""), target, applied, errors)
+
+    _route_outputs(card, state, {n: f"PCM {n}" for n in range(1, 33)}, applied, errors)
+
+    for cell in state["mixer"]["cells"]:
+        vol = cell.get("volume")
+        if vol:
+            _write_if_changed(card, vol["name"], vol.get("value", ""), str(vol["min"]), applied, errors)
 
     logger.info(
-        "[focusrite] transparent passthrough applied on card %d (applied=%d, errors=%d)",
+        "[focusrite] transparent passthrough applied on card %d (changed=%d, errors=%d)",
         card,
         len(applied),
         len(errors),
@@ -539,7 +580,7 @@ def save_focusrite_snapshot(
     generation: str = "",
 ) -> dict[str, Any]:
     import json
-    from datetime import datetime, timezone
+    from datetime import UTC, datetime
 
     safe = _safe_snapshot_name(name)
     if not safe:
@@ -566,7 +607,7 @@ def save_focusrite_snapshot(
         "name": safe,
         "model": model,
         "generation": generation,
-        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "saved_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "controls": controls,
     }
     target = snapshots_dir / f"{safe}.json"
@@ -594,7 +635,7 @@ def load_focusrite_snapshot(card: int, name: str, snapshots_dir: Path) -> dict[s
         cval = str(ctrl.get("value") or "")
         if not cname or cval == "":
             continue
-        res = set_focusrite_control(card, cname, cval)
+        res = set_focusrite_control(card, cname, cval, quiet=True)
         if res.get("ok"):
             applied += 1
         else:
@@ -635,7 +676,13 @@ def _sink_group_and_label(control_name: str) -> tuple[str, str] | None:
         if kind == "SPDIF":
             kind = "S/PDIF"
         return "hw_out", f"{kind} {int(m_hw.group(2))}"
-    m_mix = re.match(r"^(?:Mixer|Matrix)\s+Input\s+0*(\d+)\s+(?:Capture\s+)?Enum$", control_name)
+    m_fcp = re.match(r"^(Analogue|S/PDIF|ADAT)\s+0*(\d+)\s+Playback\s+Enum$", control_name)
+    if m_fcp:
+        return "hw_out", f"{m_fcp.group(1)} {int(m_fcp.group(2))}"
+    m_group = _GROUP_SOURCE_RE.match(control_name)
+    if m_group:
+        return "hw_out", f"{m_group.group(1)} Group {int(m_group.group(2))}"
+    m_mix = _MIXER_INPUT_RE.match(control_name)
     if m_mix:
         return "mix_in", f"Mix In {int(m_mix.group(1))}"
     return None
@@ -929,9 +976,8 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
             return
 
         # Monitor group / global hardware switches (dim, mute, direct monitor, etc.)
-        if any(k in low for k in ("dim", "mute", "monitor", "speaker", "alt ", "phantom", "48v", "air", "pad", "autogain", "safe")):
-            if "level meter" not in low:
-                monitor_controls.append(ctrl_obj)
+        if any(k in low for k in ("dim", "mute", "monitor", "speaker", "alt ", "main group", "phantom", "48v", "air", "pad", "autogain", "safe")) and "level meter" not in low:
+            monitor_controls.append(ctrl_obj)
 
     for raw_line in (text or "").splitlines():
         line = raw_line.strip()
@@ -952,7 +998,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
             cur_writable = bool(m_acc and "w" in m_acc.group(1).lower())
             if "min=" in line or "max=" in line:
                 cur_min, cur_max, cur_step = _parse_int_range_from_type(line)
-        elif line.startswith("; values=") or line.startswith("; min="):
+        elif line.startswith(("; values=", "; min=")):
             cur_min, cur_max, cur_step = _parse_int_range_from_type(line)
         elif line.startswith("; Item #"):
             m_item = re.search(r"Item #\d+\s+'([^']+)'", line)
@@ -965,7 +1011,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
                 cur_val = cur_items[idx] if 0 <= idx < len(cur_items) else raw_val
             else:
                 cur_val = raw_val.split(",", 1)[0].strip() if "," in raw_val and cur_type == "INTEGER" else raw_val
-        elif line.startswith("| dBscale-"):
+        elif line.startswith(("| dBscale-", "| dBlinear-")):
             cur_db = line.lstrip("| ").strip()
     _flush()
 
@@ -989,7 +1035,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
         {
             "id": "direct_monitor",
             "label": "Direct Monitor",
-            "description": "Routes hardware inputs 1-2 into Mix A/B for zero-latency analog monitoring.",
+            "description": "Sends inputs 1-2 through Mix A/B to outputs 1-2 at -12 dB. Other mixes are left alone.",
         },
     ]
     if any("s/pdif" in c.lower() or "spdif" in c.lower() for c in clock_choices):
@@ -1072,7 +1118,7 @@ def parse_level_meters(text: str) -> dict[str, Any]:
             m_name = re.search(r"name='([^']+)'", line)
             cur_name = m_name.group(1) if m_name else ""
             cur_max = 4095
-        elif line.startswith("; type=") or line.startswith("; values=") or line.startswith("; min="):
+        elif line.startswith(("; type=", "; values=", "; min=")):
             m_max = re.search(r"max=(\d+)", line)
             if m_max:
                 cur_max = int(m_max.group(1))
@@ -1132,6 +1178,32 @@ def get_focusrite_levels(card: int) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+DIRECT_MONITOR_DB = -12.0
+
+
+def _raw_for_db(vol: dict[str, Any], db: float) -> int | None:
+    """Raw mixer value for ``db``, from the control's TLV range; None if it can't be worked out.
+
+    The same raw number means very different levels on different models, so never guess from the range.
+    """
+    tlv = vol.get("db") or ""
+    lo, hi = int(vol["min"]), int(vol["max"])
+    if tlv.startswith("dBlinear"):
+        m = re.search(r"max=(-?\d+(?:\.\d+)?)dB", tlv)
+        if not m:
+            return None
+        raw = lo + (hi - lo) * 10 ** ((db - float(m.group(1))) / 20.0)
+    elif tlv.startswith("dBscale"):
+        m_min = re.search(r"min=(-?\d+(?:\.\d+)?)dB", tlv)
+        m_step = re.search(r"step=(\d+(?:\.\d+)?)dB", tlv)
+        if not m_min or not m_step or float(m_step.group(1)) <= 0:
+            return None
+        raw = lo + (db - float(m_min.group(1))) / float(m_step.group(1))
+    else:
+        return None
+    return max(lo, min(hi, round(raw)))
+
+
 def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
     """Apply a named one-click hardware preset on a Focusrite Scarlett card."""
     pid = (preset_id or "").strip().lower()
@@ -1167,36 +1239,34 @@ def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
         return {"ok": bool(applied), "card": int(card), "preset": pid, "applied_count": len(applied), "applied": applied, "errors": errors}
 
     if pid == "direct_monitor":
-        # Route Analogue 1/2 -> PCM 1/2, route Mix A/B -> Output 1/2, bring Mix A In 1 & Mix B In 2 to safe ~75% level
+        # Analogue 1/2 -> Mix A/B -> outputs 1/2, at DIRECT_MONITOR_DB. Other mixes are left alone.
+        sources = {1: "Analogue 1", 2: "Analogue 2"}
         for sink in state["routing"]["all_sinks"]:
-            cname = sink["control"]
-            choices = sink.get("choices") or []
-            if re.match(r"^PCM\s+0*1\s+Capture\s+Enum$", cname) and "Analogue 1" in choices:
-                if set_focusrite_control(card, cname, "Analogue 1")["ok"]:
-                    applied.append(f"{cname}=Analogue 1")
-            elif re.match(r"^PCM\s+0*2\s+Capture\s+Enum$", cname) and "Analogue 2" in choices:
-                if set_focusrite_control(card, cname, "Analogue 2")["ok"]:
-                    applied.append(f"{cname}=Analogue 2")
-            elif re.match(r"^(?:Analogue|Line)\s+Output\s+0*1\s+Playback\s+Enum$", cname) and "Mix A" in choices:
-                if set_focusrite_control(card, cname, "Mix A")["ok"]:
-                    applied.append(f"{cname}=Mix A")
-            elif re.match(r"^(?:Analogue|Line)\s+Output\s+0*2\s+Playback\s+Enum$", cname) and "Mix B" in choices:
-                if set_focusrite_control(card, cname, "Mix B")["ok"]:
-                    applied.append(f"{cname}=Mix B")
-        for cell in state["mixer"]["cells"]:
-            vol = cell.get("volume")
-            if not vol:
+            name = sink["control"]
+            m = _PCM_CAPTURE_RE.match(name) or _MIXER_INPUT_RE.match(name)
+            if not m:
                 continue
-            target_pct = 0.0
-            if cell["mix"] == "A" and cell["input"] == "In 1":
-                target_pct = 0.75
-            elif cell["mix"] == "B" and cell["input"] == "In 2":
-                target_pct = 0.75
-            raw = int(round(vol["min"] + (vol["max"] - vol["min"]) * target_pct))
-            if set_focusrite_control(card, vol["name"], str(raw))["ok"]:
-                applied.append(f"{vol['name']}={raw}")
-        logger.info("[focusrite] preset '%s' applied on card %d (applied=%d)", pid, card, len(applied))
-        return {"ok": len(applied) > 0, "card": int(card), "preset": pid, "applied_count": len(applied), "applied": applied[:40], "errors": errors[:10]}
+            target = sources.get(int(m.group(1)))
+            if target and target in (sink.get("choices") or []):
+                _write_if_changed(card, name, sink.get("value", ""), target, applied, errors)
+        cells = [c for c in state["mixer"]["cells"] if c["mix"] in ("A", "B") and c.get("volume")]
+        for cell in cells:
+            vol = cell["volume"]
+            wanted = (cell["mix"], cell["input"]) in (("A", "In 1"), ("B", "In 2"))
+            raw = _raw_for_db(vol, DIRECT_MONITOR_DB) if wanted else vol["min"]
+            if raw is None:
+                errors.append(f"{vol['name']}: no dB range reported, level left unchanged")
+                continue
+            _write_if_changed(card, vol["name"], vol.get("value", ""), str(raw), applied, errors)
+        _route_outputs(card, state, {1: "Mix A", 2: "Mix B"}, applied, errors)
+        logger.info(
+            "[focusrite] preset '%s' applied on card %d (changed=%d, errors=%d)",
+            pid,
+            card,
+            len(applied),
+            len(errors),
+        )
+        return {"ok": bool(applied) or not errors, "card": int(card), "preset": pid, "applied_count": len(applied), "applied": applied[:40], "errors": errors[:10]}
 
     return {"ok": False, "error": f"Unknown preset: {preset_id!r}"}
 

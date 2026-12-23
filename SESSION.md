@@ -1,9 +1,8 @@
 # Hydra Sound — Current Session State
 
-**Updated:** 2026-12-22  
-**Latest Release Tag:** `v6.8.7` (commit `e0a9d29`)  
-**Latest `main` Commit:** `13c0586` (`.gitignore` rename for `AES67_router_switch_configuration.md`)  
-**Working Tree:** Clean (all local docs/screenshots/HTML snapshots are `.gitignore`d)
+**Updated:** 2026-12-23  
+**Latest Release Tag:** `v6.8.19`  
+**Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet), Multichannel mode on.
 
 ---
 
@@ -22,7 +21,7 @@
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.7`)
+## Recent Release History (`v6.5.0` – `v6.8.19`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -33,6 +32,9 @@
 - **`v6.8.5` (`cc026cd`):** Full **Focusrite graphical console** (5 tabs: Overview & Presets, interactive SVG Routing Patchbay, Mixer Matrix with stereo-link, I/O Channel Strips, live Level Meters) with explicit **Solo 3rd Gen**, **6i6 2nd Gen**, and **16i16 4th Gen** profiles; snapshot Download/Upload JSON; **Scan devices & capabilities** button in `output.js`; USB/Focusrite log headers; 60 s Cluster Manager update timeout.
 - **`v6.8.6` (`2b7e234`):** Clickable follower `ip:port` links in Cluster Manager; discrete IR commands (inputs & profiles, `Profile: Custom`); local offline `/help/<doc>.md` viewer for calibration docs + `docs/` copied in `install.sh`; Title Case section names; single consolidated **`Network name`** (`network.hostname`).
 - **`v6.8.7` (`e0a9d29`):** Restored **`Mute (toggle)`** IR command; strictly **read-only AVR Calibration Helper** (Yamaha `RX-A / RX-V` + Denon/Marantz) inside **Calibrate → Calibration Plan** with live-verified Yamaha **`Pattern_Sel`** detection, `Lipsync` + `Mode` reading, Before/After table, clipping warnings, and friendly error handling.
+- **`v6.8.8` – `v6.8.13`:** front delay budget, peak/CPU health, FCP wording, slave local volume and max-trim ceiling, gain-staging and CamillaDSP logging.
+- **`v6.8.14` – `v6.8.18`:** private CPU reader, AES67 startup drain and slave drift matching, tweeter series cap helper, FCP install fixes, REW Web Services API.
+- **`v6.8.19`:** 16i16 4th Gen routing (outputs, mixer inputs, monitor group sources), `S/PDIF` sources accepted, Direct Monitor at -12 dB on Mix A/B only, one log line per preset/snapshot load. Tested against a simulated 16i16 only.
 
 ---
 

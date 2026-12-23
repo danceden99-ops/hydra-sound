@@ -195,3 +195,129 @@ numid=99,iface=MIXER,name='Level Meter'
 
 
 
+
+
+class _Fake16i16:
+    """Stand-in for `amixer` on a 16i16 4th Gen, with control names as fcp-server creates them."""
+
+    MIXES = tuple(f"Mix {c}" for c in "ABCDEFGHIJKL")
+    HW = (*(f"Analogue {n}" for n in range(1, 7)), "S/PDIF 1", "S/PDIF 2")
+
+    def __init__(self, main_group: tuple[int, ...] = ()) -> None:
+        pcm = [f"PCM {n}" for n in range(1, 19)]
+        choices = ["Off", *self.HW, *pcm, *self.MIXES]
+        self.enums: dict[str, list] = {}
+        for n in range(1, 9):
+            self.enums[f"Analogue {n} Playback Enum"] = [choices, "Off"]
+        self.enums["S/PDIF 1 Playback Enum"] = [choices, "Off"]
+        for n in range(1, 19):
+            self.enums[f"PCM {n} Capture Enum"] = [choices, "Off"]
+        for n in range(1, 35):
+            self.enums[f"Mixer {n} Capture Enum"] = [choices, "Off"]
+        for n in (1, 2):
+            self.enums[f"Main Group Output {n} Source Playback Enum"] = [["PCM 1", "PCM 2", "Mix A", "Mix B"], "PCM 1"]
+        self.volumes = {f"Mix {m} Input {n:02d} Playback Volume": 0 for m in "ABC" for n in (1, 2, 3)}
+        self.volumes["Mix C Input 03 Playback Volume"] = 8192
+        self.main_group = main_group
+        self.writes: list[str] = []
+
+    def contents(self) -> str:
+        out = []
+        for name, (items, value) in self.enums.items():
+            out.append(f"numid=1,iface=MIXER,name='{name}'")
+            out.append(f"  ; type=ENUMERATED,access=rw------,values=1,items={len(items)}")
+            out += [f"  ; Item #{i} '{item}'" for i, item in enumerate(items)]
+            out.append(f"  : values={items.index(value)}")
+        for name, value in self.volumes.items():
+            out.append(f"numid=2,iface=MIXER,name='{name}'")
+            out.append("  ; type=INTEGER,access=rw---R--,values=1,min=0,max=32613,step=0")
+            out.append(f"  : values={value}")
+            out.append("  | dBlinear-min=-9999999dB,max=12.00dB")
+        for n in (1, 2):
+            out.append(f"numid=3,iface=MIXER,name='Main Group Output {n} Playback Switch'")
+            out.append("  ; type=BOOLEAN,access=rw------,values=1")
+            out.append(f"  : values={'on' if n in self.main_group else 'off'}")
+        return "\n".join(out)
+
+    def run(self, argv, **_kwargs):
+        import subprocess
+
+        if argv[3] == "cset":
+            name, value = argv[4][len("name='"):-1], argv[5]
+            self.writes.append(name)
+            if name in self.enums:
+                assert value in self.enums[name][0], (name, value)
+                self.enums[name][1] = value
+            else:
+                self.volumes[name] = int(value)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, self.contents(), "")
+
+
+def _fake(monkeypatch, **kwargs) -> _Fake16i16:
+    import app.audio.focusrite as fr
+
+    fake = _Fake16i16(**kwargs)
+    monkeypatch.setattr(fr.subprocess, "run", fake.run)
+    return fake
+
+
+def test_16i16_outputs_and_mixer_inputs_appear_in_routing(monkeypatch) -> None:
+    from app.audio.focusrite import get_focusrite_mixer
+
+    _fake(monkeypatch)
+    sinks = get_focusrite_mixer(4)["routing"]["sinks"]
+    assert sinks["hw_out"] == [*(f"Analogue {n}" for n in range(1, 9)), "Main Group 1", "Main Group 2", "S/PDIF 1"]
+    assert len(sinks["mix_in"]) == 34
+
+
+def test_spdif_source_can_be_routed(monkeypatch) -> None:
+    fake = _fake(monkeypatch)
+    assert set_focusrite_control(4, "Analogue 1 Playback Enum", "S/PDIF 1")["ok"] is True
+    assert fake.enums["Analogue 1 Playback Enum"][1] == "S/PDIF 1"
+
+
+def test_16i16_transparent_passthrough(monkeypatch) -> None:
+    from app.audio.focusrite import apply_focusrite_preset
+
+    fake = _fake(monkeypatch, main_group=(1,))
+    res = apply_focusrite_preset(4, "transparent")
+    assert res["ok"] and not res["errors"]
+    for n in range(1, 9):
+        assert fake.enums[f"Analogue {n} Playback Enum"][1] == f"PCM {n}"
+    assert fake.enums["PCM 1 Capture Enum"][1] == "Analogue 1"
+    assert fake.enums["PCM 7 Capture Enum"][1] == "Off"  # there is no analogue input 7
+    assert set(fake.volumes.values()) == {0}
+    assert "Main Group Output 2 Source Playback Enum" not in fake.writes  # not in the group
+    assert apply_focusrite_preset(4, "transparent")["applied_count"] == 0  # nothing left to change
+
+
+def test_16i16_direct_monitor(monkeypatch, caplog) -> None:
+    import logging
+
+    from app.audio.focusrite import apply_focusrite_preset
+
+    fake = _fake(monkeypatch, main_group=(2,))
+    with caplog.at_level(logging.INFO, logger="app.audio.focusrite"):
+        res = apply_focusrite_preset(4, "direct_monitor")
+    assert res["ok"] and not res["errors"]
+    assert fake.enums["Mixer 1 Capture Enum"][1] == "Analogue 1"
+    assert fake.enums["Mixer 2 Capture Enum"][1] == "Analogue 2"
+    assert fake.enums["Analogue 1 Playback Enum"][1] == "Mix A"
+    assert fake.enums["Analogue 2 Playback Enum"][1] == "Mix B"
+    assert fake.enums["Main Group Output 2 Source Playback Enum"][1] == "Mix B"
+    assert fake.volumes["Mix A Input 01 Playback Volume"] == 2058  # -12 dB
+    assert fake.volumes["Mix B Input 02 Playback Volume"] == 2058
+    assert fake.volumes["Mix A Input 02 Playback Volume"] == 0
+    assert fake.volumes["Mix C Input 03 Playback Volume"] == 8192  # other mixes untouched
+    assert len(caplog.records) == 1  # one summary line, not one per control
+
+
+def test_raw_for_db_scales() -> None:
+    from app.audio.focusrite import _raw_for_db
+
+    fcp = {"min": 0, "max": 32613, "db": "dBlinear-min=-9999999dB,max=12.00dB"}
+    scarlett2 = {"min": 0, "max": 172, "db": "dBscale-min=-80.00dB,step=0.50dB,mute=1"}
+    assert _raw_for_db(fcp, 0.0) == 8192
+    assert _raw_for_db(scarlett2, 0.0) == 160
+    assert _raw_for_db({"min": 0, "max": 100, "db": ""}, -12.0) is None
