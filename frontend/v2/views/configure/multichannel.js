@@ -19,7 +19,7 @@ export const INPUTS = [
 ];
 const MAX_BUSES = 6;
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass"];
+const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass", "safety_cap_uf", "driver_impedance_ohms"];
 export const ROLES = [
   ["none", "Not part of a crossover"],
   ["tweeter", "Tweeter"],
@@ -34,7 +34,7 @@ const XO_OFF = () => ({ enabled: false, kind: "LinkwitzRiley", order: 4, freq: 2
 export function savedDraft(cfg = state.config) {
   return structuredClone({
     multichannel: cfg?.multichannel || { enabled: false, matrix: { input_a: ["bus1"], input_b: ["bus1"] } },
-    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k] ?? (k.startsWith("xo_") ? XO_OFF() : k === "crossover_role" ? "none" : b[k])]))),
+    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k] ?? (k.startsWith("xo_") ? XO_OFF() : k === "crossover_role" ? "none" : k === "safety_cap_uf" ? 0 : k === "driver_impedance_ohms" ? 4 : b[k])]))),
   });
 }
 
@@ -123,6 +123,85 @@ function xoControls(bus, key, label, edit) {
   );
 }
 
+function safetyCapReadout(bus) {
+  const capUf = Number(bus.safety_cap_uf) || 0;
+  const impOhm = Number(bus.driver_impedance_ohms) || 4;
+  if (capUf <= 0 || impOhm <= 0) return null;
+  const f3 = 1 / (2 * Math.PI * impOhm * (capUf * 1e-6));
+  const hp = bus.xo_highpass || {};
+  if (hp.enabled && Number(hp.freq) > 0) {
+    const f = Number(hp.freq);
+    const ratio = f3 / f;
+    const magDb = -10 * Math.log10(1 + ratio * ratio);
+    const phaseDeg = (Math.atan(ratio) * 180) / Math.PI;
+    const octavesBelow = Math.log2(f / f3);
+    const isClear = octavesBelow >= 1.5;
+    return h(
+      "p",
+      { class: `note ${isClear ? "good" : "warn"} small`, id: `xo-cap-note-${bus.id}`, style: "margin:6px 0 0;" },
+      `Safety cap (${capUf} \u00b5F / ${impOhm} \u03a9): approx. -3 dB knee at ${Math.round(f3)} Hz. ` +
+        `At your ${f} Hz high-pass it adds ${magDb.toFixed(1)} dB and +${phaseDeg.toFixed(1)}\u00b0 phase shift ` +
+        (isClear
+          ? "(well below the crossover \u2014 transparent)."
+          : "(interacts with your active crossover \u2014 verify the combined acoustic response in REW). ") +
+        " Approximate (assumes flat nominal impedance; does not replace the software HPF gate)."
+    );
+  }
+  return h(
+    "p",
+    { class: "note small", id: `xo-cap-note-${bus.id}`, style: "margin:6px 0 0;" },
+    `Safety cap (${capUf} \u00b5F / ${impOhm} \u03a9): approx. -3 dB first-order knee at ${Math.round(f3)} Hz (blocks DC & sub-bass; does not replace the software HPF gate).`
+  );
+}
+
+function safetyCapControls(bus, edit) {
+  const role = bus.crossover_role || "none";
+  if (role !== "tweeter" && role !== "midrange") return null;
+  const capInp = h("input", {
+    type: "number",
+    min: 0,
+    max: 2000,
+    step: 0.5,
+    value: String(bus.safety_cap_uf ?? 0),
+    style: "width:90px;",
+    "aria-label": "Series safety cap (microfarads)",
+    dataset: { busCap: bus.id },
+  });
+  capInp.addEventListener("change", () =>
+    edit((x) => {
+      const b = x.buses.find((y) => y.id === bus.id);
+      if (b) b.safety_cap_uf = Math.max(0, Math.min(2000, Number(capInp.value) || 0));
+    })
+  );
+  const impInp = h("input", {
+    type: "number",
+    min: 1,
+    max: 32,
+    step: 0.5,
+    value: String(bus.driver_impedance_ohms ?? 4),
+    style: "width:76px;",
+    "aria-label": "Nominal driver impedance (ohms)",
+    dataset: { busImp: bus.id },
+  });
+  impInp.addEventListener("change", () =>
+    edit((x) => {
+      const b = x.buses.find((y) => y.id === bus.id);
+      if (b) b.driver_impedance_ohms = Math.max(1, Math.min(32, Number(impInp.value) || 4));
+    })
+  );
+  return h(
+    "div",
+    { class: "xo-cap-section", style: "margin-top:8px;" },
+    h(
+      "div",
+      { style: "display:flex;align-items:center;gap:12px;flex-wrap:wrap;" },
+      h("label", { class: "inline small" }, "Series safety cap (\u00b5F) ", capInp),
+      h("label", { class: "inline small" }, "Driver impedance (\u03a9) ", impInp)
+    ),
+    safetyCapReadout(bus)
+  );
+}
+
 function crossoverSection(bus, edit) {
   const role = bus.crossover_role || "none";
   const reason = safetyReason(bus);
@@ -146,6 +225,7 @@ function crossoverSection(bus, edit) {
           { class: "xo-filters" },
           xoControls(bus, "xo_highpass", "High-pass", edit),
           xoControls(bus, "xo_lowpass", "Low-pass", edit),
+          safetyCapControls(bus, edit),
           reason
             ? h("p", { class: "note bad xo-safety", id: `xo-safety-${bus.id}`, role: "alert" }, `${role === "tweeter" ? "Tweeter" : "Crossover"} protection: this bus is muted \u2014 ${reason}.`)
             : bus.muted

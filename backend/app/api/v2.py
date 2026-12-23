@@ -343,6 +343,7 @@ _MC_BUS_FIELDS = (
     "name", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted",
     "aes67_multicast_group", "aes67_port", "aes67_stream_name",
     "crossover_role", "xo_highpass", "xo_lowpass",
+    "safety_cap_uf", "driver_impedance_ohms",
 )
 _MC_EQ_FIELDS = ("eq_enabled", "eq_preset_id")
 
@@ -364,6 +365,8 @@ class MultichannelBusUpdate(BaseModel):
     crossover_role: CrossoverRole = "none"
     xo_highpass: CrossoverFilter = CrossoverFilter()
     xo_lowpass: CrossoverFilter = CrossoverFilter()
+    safety_cap_uf: float = 0.0
+    driver_impedance_ohms: float = 4.0
 
 
 class MultichannelUpdateRequest(BaseModel):

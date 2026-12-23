@@ -629,6 +629,10 @@ class OutputBusConfig(BaseModel):
     crossover_role: CrossoverRole = "none"
     xo_highpass: CrossoverFilter = Field(default_factory=CrossoverFilter)
     xo_lowpass: CrossoverFilter = Field(default_factory=CrossoverFilter)
+    # Optional physical series protection capacitor (uF) and nominal driver impedance (ohms)
+    # for tweeter/midrange crossover interaction calculations. Does NOT bypass TWEETER_MIN_HPF_HZ.
+    safety_cap_uf: float = Field(default=0.0, ge=0.0, le=2000.0)
+    driver_impedance_ohms: float = Field(default=4.0, ge=1.0, le=32.0)
 
     @field_validator("aes67_multicast_group")
     @classmethod
