@@ -212,11 +212,14 @@ class _Fake16i16:
         self.enums["S/PDIF 1 Playback Enum"] = [choices, "Off"]
         for n in range(1, 19):
             self.enums[f"PCM {n} Capture Enum"] = [choices, "Off"]
+        # Hard-wired and locked on the real device: 1-18 carry PCM 1-18, then the hardware inputs.
+        wired = [*pcm, *self.HW]
         for n in range(1, 35):
-            self.enums[f"Mixer {n} Capture Enum"] = [choices, "Off"]
+            self.enums[f"Mixer {n} Capture Enum"] = [choices, wired[n - 1] if n <= len(wired) else "Off"]
         for n in (1, 2):
             self.enums[f"Main Group Output {n} Source Playback Enum"] = [["PCM 1", "PCM 2", "Mix A", "Mix B"], "PCM 1"]
         self.volumes = {f"Mix {m} Input {n:02d} Playback Volume": 0 for m in "ABC" for n in (1, 2, 3)}
+        self.volumes.update({f"Mix {m} Input {n} Playback Volume": 0 for m in "ABC" for n in (19, 20)})
         self.volumes["Mix C Input 03 Playback Volume"] = 8192
         self.main_group = main_group
         self.writes: list[str] = []
@@ -225,7 +228,8 @@ class _Fake16i16:
         out = []
         for name, (items, value) in self.enums.items():
             out.append(f"numid=1,iface=MIXER,name='{name}'")
-            out.append(f"  ; type=ENUMERATED,access=rw------,values=1,items={len(items)}")
+            access = "rw--l-W-" if name.startswith("Mixer ") else "rw------"
+            out.append(f"  ; type=ENUMERATED,access={access},values=1,items={len(items)}")
             out += [f"  ; Item #{i} '{item}'" for i, item in enumerate(items)]
             out.append(f"  : values={items.index(value)}")
         for name, value in self.volumes.items():
@@ -245,6 +249,8 @@ class _Fake16i16:
         if argv[3] == "cset":
             name, value = argv[4][len("name='"):-1], argv[5]
             self.writes.append(name)
+            if name.startswith("Mixer "):
+                return subprocess.CompletedProcess(argv, 1, "", "amixer: Unable to find simple control")
             if name in self.enums:
                 assert value in self.enums[name][0], (name, value)
                 self.enums[name][1] = value
@@ -301,14 +307,14 @@ def test_16i16_direct_monitor(monkeypatch, caplog) -> None:
     with caplog.at_level(logging.INFO, logger="app.audio.focusrite"):
         res = apply_focusrite_preset(4, "direct_monitor")
     assert res["ok"] and not res["errors"]
-    assert fake.enums["Mixer 1 Capture Enum"][1] == "Analogue 1"
-    assert fake.enums["Mixer 2 Capture Enum"][1] == "Analogue 2"
+    assert not [w for w in fake.writes if w.startswith("Mixer ")]  # locked: never written
     assert fake.enums["Analogue 1 Playback Enum"][1] == "Mix A"
     assert fake.enums["Analogue 2 Playback Enum"][1] == "Mix B"
     assert fake.enums["Main Group Output 2 Source Playback Enum"][1] == "Mix B"
-    assert fake.volumes["Mix A Input 01 Playback Volume"] == 2058  # -12 dB
-    assert fake.volumes["Mix B Input 02 Playback Volume"] == 2058
-    assert fake.volumes["Mix A Input 02 Playback Volume"] == 0
+    assert fake.volumes["Mix A Input 19 Playback Volume"] == 2058  # Analogue 1 at -12 dB
+    assert fake.volumes["Mix B Input 20 Playback Volume"] == 2058  # Analogue 2
+    assert fake.volumes["Mix A Input 01 Playback Volume"] == 0  # Pi playback stays out of the monitor mix
+    assert fake.volumes["Mix A Input 20 Playback Volume"] == 0
     assert fake.volumes["Mix C Input 03 Playback Volume"] == 8192  # other mixes untouched
     assert len(caplog.records) == 1  # one summary line, not one per control
 
@@ -357,3 +363,41 @@ def test_16i16_clock_control_and_output_strips(monkeypatch) -> None:
     monkeypatch.setattr(fr.subprocess, "run", run)
     assert fr.apply_focusrite_preset(4, "spdif_clock")["ok"]
     assert sent == ["name='Clock Source Clock Source'"]
+
+
+def test_6i6_output_volumes_and_dbminmax_levels() -> None:
+    from app.audio.focusrite import _raw_for_db, parse_full_mixer_state
+
+    sample = """
+numid=8,iface=MIXER,name='Line 01 (Headphones 1 L) Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=1,min=0,max=127,step=1
+  : values=127
+  | dBminmax-min=-127.00dB,max=0.00dB
+numid=9,iface=MIXER,name='Line 01 Mute Playback Switch'
+  ; type=BOOLEAN,access=rw------,values=1
+  : values=off
+numid=50,iface=MIXER,name='Mix A Input 01 Playback Volume'
+  ; type=INTEGER,access=rw---R--,values=1,min=0,max=184,step=1
+  : values=154
+  | dBminmax-min=-80.00dB,max=12.00dB
+"""
+    state = parse_full_mixer_state(sample)
+    assert [(s["label"], [c["short_label"] for c in s["controls"]]) for s in state["output_strips"]] == [
+        ("Analogue 1", ["Volume (Headphones 1 L)", "Mute"])
+    ]
+    volume = state["mixer"]["cells"][0]["volume"]
+    assert _raw_for_db(volume, -12.0) == 136
+    assert _raw_for_db(volume, 0.0) == 160
+
+
+def test_16i16_locked_mixer_inputs_are_read_only(monkeypatch) -> None:
+    from app.audio.focusrite import (
+        parse_full_mixer_state,
+        parse_writable_controls_for_snapshot,
+    )
+
+    text = _fake(monkeypatch).contents()
+    sinks = parse_full_mixer_state(text)["routing"]["all_sinks"]
+    assert not any(s["writable"] for s in sinks if s["group"] == "mix_in")
+    assert all(s["writable"] for s in sinks if s["group"] != "mix_in")
+    assert not [c for c in parse_writable_controls_for_snapshot(text) if c["name"].startswith("Mixer ")]

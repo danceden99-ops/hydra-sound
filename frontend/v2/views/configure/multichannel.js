@@ -314,6 +314,11 @@ function routingGrid(d, edit) {
   );
 }
 
+/** Setups where streaming cannot play, or plays in a non-ideal way (from the server). */
+export function setupWarningList(warnings) {
+  return (warnings || []).map((w) => h("p", { class: `note ${w.level === "error" ? "bad" : "warn"}` }, w.text));
+}
+
 export function mountMultichannel(host) {
   let checkSeq = 0;
   const problemsBox = h("div", { id: "mc-problems" });
@@ -332,6 +337,7 @@ export function mountMultichannel(host) {
     const safe = r.summary?.crossover_safety || [];
     clear(
       problemsBox,
+      setupWarningList(r.warnings),
       r.problems.length ? h("ul", { class: "note warn mcproblems" }, r.problems.map((p) => h("li", {}, p))) : null,
       safe.length ? h("ul", { class: "note bad mcproblems", id: "mc-xo-safety" }, safe.map((s) => h("li", {}, `${s.name} (${s.role}) will be muted by crossover protection: ${s.reason}.`))) : null
     );

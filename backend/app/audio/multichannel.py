@@ -489,6 +489,57 @@ def test_signal_routing(cfg: HydraConfig) -> list[dict]:
     return out
 
 
+def _khz(rates) -> str:
+    return "/".join(f"{r / 1000:g}" for r in sorted(rates)) + " kHz"
+
+
+def setup_warnings(cfg: HydraConfig, present: bool = True, modes: list[tuple[int, set[int]]] | None = None) -> list[dict]:
+    """Setups in which streaming music cannot play ("error") or plays in a non-ideal way ("warn").
+
+    ``present`` and ``modes`` describe the multichannel device (``alsa.probe_playback_device``).
+    Nothing is reported with multichannel off, and nothing is changed.
+    """
+    if not enabled(cfg):
+        return []
+    mc = cfg.multichannel
+    name = mc.device_name or mc.device_id or "The output device"
+    off = "or turn Multichannel off"
+    out: list[dict] = []
+
+    def add(level: str, text: str) -> None:
+        out.append({"level": level, "text": text})
+
+    rate = fixed_rate(cfg)
+    wanted = mc.device_channels
+    if mc.device_id and not present:
+        add("error", f"{name} is not connected, so nothing can play. Reconnect it, choose another device, {off}.")
+    elif modes:
+        by_rate: dict[int, set[int]] = {}
+        for channels, rates in modes:
+            for r in rates:
+                by_rate.setdefault(r, set()).add(channels)
+        offered = "; ".join(f"{ch} at {_khz(rates)}" for ch, rates in modes)
+        bad = [r for r, chans in by_rate.items() if wanted not in chans]
+        if rate is not None and rate not in by_rate:
+            add("error", f"{name} does not run at {_khz([rate])}, so nothing can play. Choose another rate {off}.")
+        elif rate is not None and wanted not in by_rate[rate]:
+            add("error", f"{name} cannot open {wanted} channels at {_khz([rate])}, so nothing can play. Set Device channels to {max(by_rate[rate])} {off}.")
+        elif rate is None and len(bad) == len(by_rate):
+            add("error", f"{name} cannot open {wanted} channels, so nothing can play. It offers {offered}. Change Device channels {off}.")
+        elif rate is None and bad:
+            add("warn", f"Music at {_khz(bad)} will not play: {name} has no {wanted}-channel mode there (it offers {offered}). Set the clock source to Input A at a rate that has {wanted} channels.")
+
+    if not routed_bus_ids(cfg, "input_a"):
+        add("error", "Streaming sources are not routed to any output, so streaming music will be silent. Check the routing grid.")
+    if cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.rear_output_enabled:
+        add("warn", "Multichannel is on, so the rear DBA feed is off. Turn Multichannel off to use the rear subwoofers.")
+    if len(cfg.outputs) == 1 and cfg.outputs[0].crossover_role == "none":
+        add("warn", "Multichannel is on with only one stereo output. For music streaming, normal mode (Multichannel off) is simpler.")
+    if mc.clock_source != "follow_active" and rate is not None:
+        add("warn", f"All streaming music is converted to {_khz([rate])}, whatever the track's own rate.")
+    return out
+
+
 def summary(cfg: HydraConfig) -> dict:
     """What the API and UI show: layout, routing and any problems."""
     slots, total = layout(cfg)

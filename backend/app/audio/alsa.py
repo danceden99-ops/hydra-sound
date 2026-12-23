@@ -351,6 +351,44 @@ def parse_playback_capabilities(hw_dump: str, usb_stream: str) -> dict:
     }
 
 
+def parse_playback_altsets(stream0_text: str) -> list[tuple[int, set[int]]]:
+    """(channels, sample rates) for each playback mode in a USB device's stream0."""
+    modes: list[tuple[int, set[int]]] = []
+    channels = 0
+    in_playback = False
+    for line in (stream0_text or "").splitlines():
+        s = line.strip()
+        if s in ("Playback:", "Capture:"):
+            in_playback = s == "Playback:"
+        elif in_playback and s.startswith("Channels:"):
+            found = re.search(r"\d+", s)
+            channels = int(found.group()) if found else 0
+        elif in_playback and s.startswith("Rates:") and channels:
+            nums = [int(n) for n in re.findall(r"\d+", s)]
+            if "continuous" in s and len(nums) >= 2:
+                rates = {r for r in _STANDARD_RATES if nums[0] <= r <= nums[1]}
+            else:
+                rates = set(nums)
+            modes.append((channels, rates))
+            channels = 0
+    return modes
+
+
+def probe_playback_device(device_id: str, proc: Path = Path("/proc/asound")) -> tuple[bool, list[tuple[int, set[int]]]]:
+    """(present, playback modes) for an ALSA hardware device; modes are empty when unknown (not USB)."""
+    m = re.match(r"^(?:plug)?hw:(?:CARD=)?([^,]+)", device_id.strip())
+    if not m or not proc.exists():
+        return True, []
+    card = m.group(1)
+    folder = proc / (f"card{card}" if card.isdigit() else card)
+    if not folder.exists():
+        return False, []
+    try:
+        return True, parse_playback_altsets((folder / "stream0").read_text(encoding="utf-8"))
+    except OSError:
+        return True, []
+
+
 def get_device_capabilities(device_id: str) -> dict:
     """Inspect ALSA hardware capabilities (rates, formats, channels) for USB DAC / HDMI."""
     m = re.match(r"^(?:hw|plughw):(\d+),(\d+)$", device_id.strip())

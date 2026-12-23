@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from app.api import routes as classic
 from app.audio import multichannel as mc_audio
+from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
 from app.config import (
     CrossoverFilter,
@@ -419,6 +420,11 @@ def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> Hy
     return new
 
 
+def _setup_warnings(cfg: HydraConfig) -> list[dict]:
+    present, modes = probe_playback_device(cfg.multichannel.device_id) if cfg.multichannel.device_id else (True, [])
+    return mc_audio.setup_warnings(cfg, present, modes)
+
+
 async def update_multichannel_config(body: MultichannelUpdateRequest, request: Request) -> dict:
     """Save the multichannel settings and rebuild the audio path (one restart of the output)."""
     from app.main import sync_multichannel_runtime
@@ -451,6 +457,8 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     safety = mc_audio.crossover_safety(cfg)
     for s in safety:
         logger.error("Crossover protection: %s (%s) is MUTED: %s.", s["name"], s["role"], s["reason"])
+    for w in _setup_warnings(cfg):
+        logger.log(logging.ERROR if w["level"] == "error" else logging.WARNING, "Multichannel setup: %s", w["text"])
     return {"ok": True, "multichannel": mc_audio.summary(cfg), "loopback_clock": clock, "crossover_safety": safety}
 
 
@@ -466,6 +474,7 @@ async def get_multichannel(request: Request) -> dict:
         "summary": mc_audio.summary(cfg),
         "loopback_clock": getattr(state, "loopback_clock", {}),
         "senders": senders.status() if senders else {},
+        "warnings": _setup_warnings(cfg),
     }
 
 
@@ -477,7 +486,7 @@ async def check_multichannel(body: MultichannelUpdateRequest, request: Request) 
         new = _merge_multichannel(cfg, body)
     except HTTPException as exc:
         return {"ok": False, "problems": exc.detail if isinstance(exc.detail, list) else [str(exc.detail)]}
-    return {"ok": True, "problems": [], "summary": mc_audio.summary(new)}
+    return {"ok": True, "problems": [], "summary": mc_audio.summary(new), "warnings": _setup_warnings(new)}
 
 
 @router.put("/multichannel")

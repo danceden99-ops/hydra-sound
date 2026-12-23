@@ -1,7 +1,7 @@
 // Listen -> Signal flow (home): Source -> Stream lock -> DSP -> Output, live from /ws/status,
 // with a side panel holding the selected block's Basic/Advanced settings.
 
-import { flowOutputLine } from "../configure/multichannel.js";
+import { flowOutputLine, setupWarningList } from "../configure/multichannel.js";
 import { clear, h } from "../../core/dom.js";
 import { formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
@@ -115,13 +115,14 @@ export function mount(el) {
   const delayLine = h("p", { class: "muted small", id: "flow-delay-line", hidden: true, style: "margin:6px 2px 0;" });
   const chips = h("div", { id: "source-chips" });
   const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
+  const mcWarnings = h("div", { id: "mc-setup-warnings" });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
   const controls = h("div", { class: "controls" }, vol?.el, prof.el, eqq?.el, release.el);
 
   clear(
     el,
     h("h2", {}, "Signal Flow"),
-    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, delayLine, chips, dbaBanner, controls), panel)
+    h("div", { class: "flowpage" }, h("div", { class: "flowmain" }, flow, delayLine, mcWarnings, chips, dbaBanner, controls), panel)
   );
 
   let flowSig = "";
@@ -261,6 +262,18 @@ export function mount(el) {
   release.update(state.status);
   prof.update(state.status);
 
+  async function pollMcWarnings() {
+    if (!state.config?.multichannel?.enabled) return clear(mcWarnings);
+    try {
+      const r = await get("/api/v2/multichannel");
+      if (alive) clear(mcWarnings, setupWarningList(r.warnings));
+    } catch {
+      // keep the last warnings; the next poll retries
+    }
+  }
+
+  pollMcWarnings();
+  const mcTimer = setInterval(pollMcWarnings, 10000);
   pollDba();
   pollDelays();
   const dbaTimer = setInterval(pollDba, 3000);
@@ -269,6 +282,7 @@ export function mount(el) {
     if (kind === "config") {
       pollDba();
       pollDelays();
+      pollMcWarnings();
     }
     if (kind === "status") {
       renderFlow();
@@ -287,6 +301,7 @@ export function mount(el) {
     alive = false;
     clearInterval(dbaTimer);
     clearInterval(delayTimer);
+    clearInterval(mcTimer);
     off();
   };
 }

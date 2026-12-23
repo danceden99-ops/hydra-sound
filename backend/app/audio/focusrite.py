@@ -396,6 +396,11 @@ def set_focusrite_control(card: int, control_name: str, value: str, *, quiet: bo
 # Analogue outputs are "Analogue Output 01" on scarlett2 and "Analogue 1" on 4th Gen FCP.
 _ANALOGUE_OUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output|Analogue)\s+0*(\d+)\s+Playback\s+Enum$")
 _PCM_CAPTURE_RE = re.compile(r"^PCM\s+0*(\d+)\s+Capture\s+Enum$")
+def _access_writable(access: str) -> bool:
+    """Writable and not locked. fcp-server locks ("l") the 4th Gen mixer inputs, which are hard-wired."""
+    return "w" in access.lower() and "l" not in access
+
+
 _MIXER_INPUT_RE = re.compile(r"^(?:(?:Mixer|Matrix)\s+Input|Mixer)\s+0*(\d+)\s+(?:Capture\s+)?Enum$")
 _GROUP_SOURCE_RE = re.compile(r"^(Main|Alt) Group Output (\d+) Source Playback Enum$")
 _GROUP_SWITCH_RE = re.compile(r"^(Main|Alt) Group Output (\d+) Playback Switch$")
@@ -536,7 +541,7 @@ def parse_writable_controls_for_snapshot(text: str) -> list[dict[str, str]]:
             m_type = re.search(r"type=([A-Z]+)", line)
             cur_type = m_type.group(1) if m_type else ""
             m_acc = re.search(r"access=([A-Za-z\-]+)", line)
-            cur_writable = bool(m_acc and "w" in m_acc.group(1).lower())
+            cur_writable = bool(m_acc and _access_writable(m_acc.group(1)))
         elif line.startswith("; Item #"):
             m_item = re.search(r"Item #\d+\s+'([^']+)'", line)
             if m_item:
@@ -951,9 +956,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
             return
 
         # 4th Gen FCP output volume and mute
-        m_fcp_out = re.match(r"^Analogue\s+(\d+)\s+Playback\s+(Volume)$", cur_name) or re.match(
-            r"^Line\s+(\d+)\s+(Mute)\s+Playback\s+Switch$", cur_name
-        )
+        m_fcp_out = re.match(r"^Analogue\s+(\d+)\s+Playback\s+(Volume)$", cur_name)
         if m_fcp_out:
             ch_num = int(m_fcp_out.group(1))
             _add_strip_ctrl(
@@ -961,6 +964,23 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
                 f"out-analogue-{ch_num}",
                 f"Analogue {ch_num}",
                 {**ctrl_obj, "short_label": m_fcp_out.group(2)},
+            )
+            return
+
+        # scarlett2 2nd Gen output volume and mute, e.g. "Line 01 (Headphones 1 L) Playback Volume"
+        m_line = re.match(
+            r"^Line\s+(\d+)\s+(?:\(([^)]*)\)\s+)?(?:Playback\s+(Volume)|(Mute)\s+Playback\s+Switch)$", cur_name
+        )
+        if m_line:
+            ch_num = int(m_line.group(1))
+            param = m_line.group(3) or m_line.group(4)
+            if m_line.group(2):
+                param = f"{param} ({m_line.group(2)})"
+            _add_strip_ctrl(
+                output_strips,
+                f"out-analogue-{ch_num}",
+                f"Analogue {ch_num}",
+                {**ctrl_obj, "short_label": param},
             )
             return
 
@@ -1014,7 +1034,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
             m_type = re.search(r"type=([A-Z]+)", line)
             cur_type = m_type.group(1) if m_type else ""
             m_acc = re.search(r"access=([A-Za-z\-]+)", line)
-            cur_writable = bool(m_acc and "w" in m_acc.group(1).lower())
+            cur_writable = bool(m_acc and _access_writable(m_acc.group(1)))
             if "min=" in line or "max=" in line:
                 cur_min, cur_max, cur_step = _parse_int_range_from_type(line)
         elif line.startswith(("; values=", "; min=")):
@@ -1030,7 +1050,7 @@ def parse_full_mixer_state(text: str) -> dict[str, Any]:
                 cur_val = cur_items[idx] if 0 <= idx < len(cur_items) else raw_val
             else:
                 cur_val = raw_val.split(",", 1)[0].strip() if "," in raw_val and cur_type == "INTEGER" else raw_val
-        elif line.startswith(("| dBscale-", "| dBlinear-")):
+        elif line.startswith(("| dBscale-", "| dBlinear-", "| dBminmax")):
             cur_db = line.lstrip("| ").strip()
     _flush()
 
@@ -1219,6 +1239,13 @@ def _raw_for_db(vol: dict[str, Any], db: float) -> int | None:
         if not m_min or not m_step or float(m_step.group(1)) <= 0:
             return None
         raw = lo + (db - float(m_min.group(1))) / float(m_step.group(1))
+    elif tlv.startswith("dBminmax"):  # also "dBminmaxmute": evenly spaced in dB from min to max
+        m_min = re.search(r"min=(-?\d+(?:\.\d+)?)dB", tlv)
+        m_max = re.search(r"max=(-?\d+(?:\.\d+)?)dB", tlv)
+        if not m_min or not m_max or float(m_max.group(1)) <= float(m_min.group(1)):
+            return None
+        db_lo, db_hi = float(m_min.group(1)), float(m_max.group(1))
+        raw = lo + (hi - lo) * (db - db_lo) / (db_hi - db_lo)
     else:
         return None
     return max(lo, min(hi, round(raw)))
@@ -1261,18 +1288,31 @@ def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
     if pid == "direct_monitor":
         # Analogue 1/2 -> Mix A/B -> outputs 1/2, at DIRECT_MONITOR_DB. Other mixes are left alone.
         sources = {1: "Analogue 1", 2: "Analogue 2"}
+        mix_in: dict[int, int] = {}  # analogue input -> mixer input that carries it
         for sink in state["routing"]["all_sinks"]:
             name = sink["control"]
-            m = _PCM_CAPTURE_RE.match(name) or _MIXER_INPUT_RE.match(name)
+            m_mix = _MIXER_INPUT_RE.match(name)
+            if m_mix and not sink.get("writable"):
+                # Hard-wired mixer input (4th Gen): find the one that already carries each analogue input.
+                for n, source in sources.items():
+                    if sink.get("value") == source:
+                        mix_in[n] = int(m_mix.group(1))
+                continue
+            m = _PCM_CAPTURE_RE.match(name) or m_mix
             if not m:
                 continue
-            target = sources.get(int(m.group(1)))
+            n = int(m.group(1))
+            target = sources.get(n)
             if target and target in (sink.get("choices") or []):
                 _write_if_changed(card, name, sink.get("value", ""), target, applied, errors)
+                if m_mix:
+                    mix_in[n] = n
+        if set(mix_in) != set(sources):
+            return {"ok": False, "error": "No mixer inputs carry Analogue 1 and 2 on this device; nothing was changed to its levels."}
         cells = [c for c in state["mixer"]["cells"] if c["mix"] in ("A", "B") and c.get("volume")]
         for cell in cells:
             vol = cell["volume"]
-            wanted = (cell["mix"], cell["input"]) in (("A", "In 1"), ("B", "In 2"))
+            wanted = (cell["mix"], cell["input"]) in (("A", f"In {mix_in[1]}"), ("B", f"In {mix_in[2]}"))
             raw = _raw_for_db(vol, DIRECT_MONITOR_DB) if wanted else vol["min"]
             if raw is None:
                 errors.append(f"{vol['name']}: no dB range reported, level left unchanged")

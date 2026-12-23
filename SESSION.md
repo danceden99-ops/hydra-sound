@@ -1,8 +1,8 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-23  
-**Latest Release Tag:** `v6.8.20`  
-**Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet), Multichannel mode on.
+**Latest Release Tag:** `v6.8.21`  
+**Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
 
@@ -21,7 +21,7 @@
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.20`)
+## Recent Release History (`v6.5.0` – `v6.8.21`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -36,6 +36,7 @@
 - **`v6.8.14` – `v6.8.18`:** private CPU reader, AES67 startup drain and slave drift matching, tweeter series cap helper, FCP install fixes, REW Web Services API.
 - **`v6.8.19`:** 16i16 4th Gen routing (outputs, mixer inputs, monitor group sources), `S/PDIF` sources accepted, Direct Monitor at -12 dB on Mix A/B only, one log line per preset/snapshot load. Tested against a simulated 16i16 only.
 - **`v6.8.20`:** 16i16 clock source control name, output volume/mute strips, REW API import (Base64 arrays), AES67/VBAN startup drain no longer trims below target, test and lint fixes. Routing and parsing checked against the real 16i16 control dump, REW import against real REW data; not yet run on the Master.
+- **`v6.8.21`:** 6i6 2nd Gen output strips and dB scale; 16i16 Direct Monitor uses the hard-wired analogue mixer inputs (19/20); locked controls read-only; no preset button highlighted; mixer ports can be hidden; Multichannel setup warnings. Not yet tried on hardware.
 
 ---
 

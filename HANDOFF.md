@@ -1,15 +1,15 @@
 # Hydra Sound — Next Session Handoff
 
 Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat session.  
-**Updated:** 2026-12-23 for **`v6.8.20`**.
+**Updated:** 2026-12-23 for **`v6.8.21`**.
 
 ---
 
 ## Immediate Next Checks / User Testing
 
-1. **Update the Master (`192.168.121.158`) to `v6.8.20`** and test the 16i16: Patchbay lists all outputs, a source change survives *Refresh routing*, Transparent Pass-Through shows Analogue 1-8 on PCM 1-8.
+1. **Update the Master (`192.168.121.158`), rear slave (`.112`, still on `v6.8.18`: it could not reach GitHub on 2026-12-23) and EQ closet (`.188`) to `v6.8.21`.** On the 16i16 try Direct Monitor with a source on inputs 1-2 (monitor level low first) and Transparent Pass-Through; on the 6i6 check the output strips.
 2. **16i16 control dump and stream info** are in local `docs/16i16-controls.txt` / `docs/16i16-stream.txt` (playback channels: 18 at 44.1/48 kHz, 14 at 88.2/96, 10 at 176.4/192). Outputs 1-2 are in the Main group: reroute them with *Main Group 1/2*. Zero `Mix A Input 01` / `Mix B Input 02` (+9.5 dB on Pi playback) before connecting speakers.
-3. **Audio through the 16i16:** Multichannel device is still the SMSL (`hw:1,0`); set it to the 16i16 with 18 channels, S32_LE, fixed 48 kHz. The DBA tee is off while Multichannel is on, so the rear sub gets no DBA feed.
+3. **Audio through the 16i16:** Multichannel is off (normal for streaming). To use the 16i16 with Multichannel set 18 channels, S32_LE, fixed 48 kHz; the rear DBA feed is off while Multichannel is on. Multichannel inputs are stereo only (no 5.1/7.1 input).
 4. **Pending `v6.4.0` `max_volume` safety-audit items (do NOT fix without user permission):**
    - Documented 6 edge-case items earlier in the conversation; ask user before applying any fixes.
 
@@ -36,7 +36,7 @@ Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat sess
 
 ## Open Issues
 
-- Test on hardware: `v6.8.20` drain fix (send a new slave log after DBA playback) and REW *Connect* from the Master to `192.168.121.218:4735`.
+- Test on hardware: `v6.8.20` drain fix (send a new slave log after DBA playback). REW import from `192.168.121.218:4735` worked on 2026-12-23; its suggested trim (-2.8 dB) is not applied (active -1.5 dB).
 - `test_aes67::test_stream_plays_and_reports_lifecycle` can fail on a heavily loaded machine (timing).
 - No warning when the Multichannel device differs from the main output.
 - Network names are reduced to hostname form (no capitals/spaces); user is OK with that.

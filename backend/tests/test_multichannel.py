@@ -549,3 +549,69 @@ def test_test_signals_blocked_if_crossover_without_processing(tmp_path, monkeypa
         r = c.post("/api/audio/test-tone", json={"mode": "sine", "freq_hz": 100})
     cdsp.set_config_provider(None)
     assert r.status_code == 409 and "unfiltered" in r.json()["detail"]
+
+
+SCARLETT_MODES = [(18, {44100, 48000}), (14, {88200, 96000}), (10, {176400, 192000})]
+
+
+def _warnings(cfg, **kwargs) -> dict[str, str]:
+    return {w["text"]: w["level"] for w in m.setup_warnings(cfg, **kwargs)}
+
+
+def test_setup_warnings_off_means_none() -> None:
+    cfg = _cfg()
+    cfg.multichannel.enabled = False
+    assert m.setup_warnings(cfg, present=False) == []
+
+
+def test_setup_warnings_channel_count_the_device_cannot_open() -> None:
+    cfg = _cfg()
+    cfg.multichannel.device_channels = 8
+    found = _warnings(cfg, modes=[(2, {44100, 48000, 96000})])
+    assert [lvl for t, lvl in found.items() if "nothing can play" in t] == ["error"]
+
+
+def test_setup_warnings_some_rates_will_not_play() -> None:
+    cfg = _cfg()
+    cfg.multichannel.clock_source = "follow_active"
+    cfg.multichannel.device_channels = 18
+    found = _warnings(cfg, modes=SCARLETT_MODES)
+    assert any(t.startswith("Music at 88.2/96/176.4/192 kHz will not play") and lvl == "warn" for t, lvl in found.items())
+
+
+def test_setup_warnings_fixed_rate_with_the_wrong_channel_count() -> None:
+    cfg = _cfg()
+    cfg.multichannel.clock_source = "input_a"
+    cfg.multichannel.input_a_rate = 96000
+    cfg.multichannel.device_channels = 18
+    found = _warnings(cfg, modes=SCARLETT_MODES)
+    assert any("Set Device channels to 14" in t and lvl == "error" for t, lvl in found.items())
+
+
+def test_setup_warnings_streaming_not_routed_and_missing_device() -> None:
+    cfg = _cfg()
+    cfg.multichannel.matrix = {"input_a": [], "input_b": ["bus1"]}
+    cfg.multichannel.device_id = "hw:9,0"
+    found = _warnings(cfg, present=False)
+    assert sum(lvl == "error" for lvl in found.values()) == 2
+
+
+def test_setup_warnings_rear_dba_feed_off() -> None:
+    cfg = _cfg()
+    cfg.system.node_role = "master"
+    cfg.dba.enabled = True
+    assert any("rear DBA feed is off" in t for t in _warnings(cfg))
+
+
+def test_probe_playback_device(tmp_path) -> None:
+    from app.audio.alsa import probe_playback_device
+
+    card = tmp_path / "card4"
+    card.mkdir()
+    (card / "stream0").write_text(
+        "Playback:\n  Interface 1\n    Channels: 18\n    Rates: 44100, 48000\nCapture:\n  Channels: 2\n    Rates: 96000\n",
+        encoding="utf-8",
+    )
+    assert probe_playback_device("hw:4,0", proc=tmp_path) == (True, [(18, {44100, 48000})])
+    assert probe_playback_device("hw:7,0", proc=tmp_path) == (False, [])
+    assert probe_playback_device("default", proc=tmp_path) == (True, [])

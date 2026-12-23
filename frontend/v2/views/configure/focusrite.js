@@ -808,7 +808,7 @@ export function mountFocusrite(host) {
         }
 
         // One-click hardware presets
-        const presetTransparentBtn = h("button", { class: "btn btn-primary", type: "button", disabled: busy }, "Transparent Pass-Through");
+        const presetTransparentBtn = h("button", { class: "btn", type: "button", disabled: busy }, "Transparent Pass-Through");
         presetTransparentBtn.addEventListener("click", async () => {
           busy = true;
           try {
@@ -964,6 +964,8 @@ export function mountFocusrite(host) {
             ...(st.routing?.sources?.pcm_out || []),
             ...(st.routing?.sinks?.pcm_in || []),
             ...(st.routing?.sinks?.hw_out || []),
+            ...(st.routing?.sources?.mix_out || []),
+            ...(st.routing?.sinks?.mix_in || []),
           ];
           const unique = [...new Set(allPorts)];
           if (!unique.length) {
