@@ -73,12 +73,21 @@ class PlayerSession:
         tag: str,
         rate_match: bool = False,
         rate_match_eps_max: float = 1e-3,
+        rate_match_linear: bool = False,
     ) -> None:
         self.fmt = fmt
         rate, channels, alsa_fmt = fmt
         # Clock-drift compensation (see ratematch.py): off for formats it cannot handle.
         self._matcher = (
-            RateMatcher(rate, channels, alsa_fmt, latency_ms, tag=tag, eps_max=rate_match_eps_max)
+            RateMatcher(
+                rate,
+                channels,
+                alsa_fmt,
+                latency_ms,
+                tag=tag,
+                eps_max=rate_match_eps_max,
+                linear=rate_match_linear,
+            )
             if rate_match and RateMatcher.supports(alsa_fmt)
             else None
         )
@@ -300,9 +309,9 @@ class NetworkAudioRenderer(RendererAdapter):
         """Compensate sender/DAC clock drift in the jitter buffer (see ratematch.py)."""
         return bool(getattr(self._rcfg(cfg), "rate_match", False))
 
-    def _session_rate_match(self, cfg: HydraConfig) -> tuple[bool, float]:
-        """Return (enabled, eps_max) for PlayerSession clock-drift compensation."""
-        return self._rate_match_enabled(cfg), 1e-3
+    def _session_rate_match(self, cfg: HydraConfig) -> tuple[bool, float, bool]:
+        """Return (enabled, eps_max, linear) for PlayerSession clock-drift compensation."""
+        return self._rate_match_enabled(cfg), 1e-3, False
 
     def _feed(self, pkt) -> None:
         raise NotImplementedError
@@ -528,7 +537,7 @@ class NetworkAudioRenderer(RendererAdapter):
         now: float,
     ) -> bool:
         fmt = pkt.player_format
-        rm_on, rm_eps = self._session_rate_match(cfg)
+        rm_on, rm_eps, rm_linear = self._session_rate_match(cfg)
         try:
             self._session = PlayerSession(
                 self.build_command(cfg, alsa_device, fmt),
@@ -537,6 +546,7 @@ class NetworkAudioRenderer(RendererAdapter):
                 self.SOURCE,
                 rate_match=rm_on,
                 rate_match_eps_max=rm_eps,
+                rate_match_linear=rm_linear,
             )
         except FileNotFoundError:
             self.connection_status = "not_installed"

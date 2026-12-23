@@ -128,6 +128,7 @@ def build_log_header(
             lines.append(
                 f"# focusrite: {fd.get('model')} ({fd.get('generation')}) | "
                 f"dev={fd.get('alsa_device')} | vid:pid={fd.get('usb_vid')}:{fd.get('usb_pid')} | "
+                f"bcd={fd.get('usb_bcd_device') or '-'} | serial={fd.get('usb_serial') or '-'} | "
                 f"clock={fd.get('clock_source') or '-'} ({fd.get('sync_status') or '-'}) | "
                 f"msd={fd.get('msd_mode')} | needs_fcp={fd.get('needs_fcp')} | "
                 f"scarlett2_cli={fd.get('scarlett2_cli_installed')} | fcp={fd.get('fcp_installed')}"

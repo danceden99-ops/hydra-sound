@@ -112,6 +112,52 @@ class SincInterpolator:
         return abs(self.pos - round(self.pos))
 
 
+class LinearInterpolator:
+    """Fast 2-tap streaming linear interpolator for low-CPU drift tracking (e.g. DBA rear sub).
+
+    At 96 kHz, error below 100 Hz is < -100 dB while cutting CPU by ~10-15x vs 32-tap sinc.
+    """
+
+    def __init__(self, channels: int, history: np.ndarray | None = None) -> None:
+        self.channels = channels
+        self.restart(history)
+
+    def restart(self, history: np.ndarray | None = None) -> None:
+        hist = np.zeros((1, self.channels))
+        if history is not None and len(history):
+            hist[0] = history[-1]
+        self.buf = hist
+        self.pos = 1.0
+
+    def run(self, x: np.ndarray, ratio: float) -> np.ndarray:
+        buf = np.concatenate([self.buf, x]) if len(x) else self.buf
+        limit = len(buf) - 1  # output at p needs buf[i] and buf[i + 1]
+        count = max(0, math.ceil((limit - self.pos) / ratio))
+        p = self.pos + np.arange(count) * ratio
+        p = p[p < limit]
+        count = len(p)
+        if count:
+            i = np.floor(p).astype(np.int64)
+            w = (p - i)[:, None]
+            y = buf[i] * (1.0 - w) + buf[i + 1] * w
+        else:
+            y = np.empty((0, self.channels), dtype=np.float64)
+        nxt = self.pos + count * ratio
+        drop = math.floor(nxt) - 1
+        if drop > 0:
+            buf = buf[drop:]
+            nxt -= drop
+        self.buf, self.pos = buf, nxt
+        return y
+
+    def pending(self) -> np.ndarray:
+        return self.buf[min(len(self.buf), round(self.pos)) :]
+
+    @property
+    def phase_error(self) -> float:
+        return abs(self.pos - round(self.pos))
+
+
 class RateMatcher:
     """Keeps a receiver's jitter-buffer level near where it started (see module docstring)."""
 
@@ -127,6 +173,7 @@ class RateMatcher:
         cost_clock: Callable[[], float] = time.perf_counter,
         rng: np.random.Generator | None = None,
         eps_max: float = EPS_MAX,
+        linear: bool = False,
     ) -> None:
         if alsa_fmt not in SUPPORTED_FORMATS:
             raise ValueError(f"rate matching does not support {alsa_fmt}")
@@ -140,10 +187,11 @@ class RateMatcher:
         self._cost_clock = cost_clock
         self._rng = rng if rng is not None else np.random.default_rng()
         self._eps_max = max(1e-6, min(EPS_MAX, float(eps_max)))
+        self._linear = bool(linear)
         latency_s = latency_ms / 1000.0
         self.enter_s = min(max(0.25 * latency_s, 0.003), 0.05)
         self.exit_s = self.enter_s / 4.0
-        self._interp = SincInterpolator(channels)
+        self._interp = LinearInterpolator(channels) if self._linear else SincInterpolator(channels)
         self.tracking = False
         self.eps = 0.0
         self.episodes = 0

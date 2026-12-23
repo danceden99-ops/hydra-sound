@@ -317,7 +317,7 @@ async def check_all_module_updates(
         fcp_update = False
     elif fcp_latest == "Unknown":
         fcp_latest_display = "Builds from source (no GitHub release yet)"
-        fcp_update = False
+        fcp_update = not fcp_installed
     elif not fcp_installed:
         fcp_latest_display = fcp_latest
         fcp_update = True

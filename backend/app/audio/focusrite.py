@@ -49,6 +49,34 @@ def _get_usb_vid_pid(card: int) -> tuple[str, str, str]:
     return "", "", ""
 
 
+def _format_bcd_device(raw: str) -> str:
+    """Format sysfs bcdDevice (e.g. '0963') as '9.63'."""
+    s = (raw or "").strip()
+    if len(s) == 4 and all(c in "0123456789abcdefABCDEF" for c in s):
+        major = s[:2].lstrip("0") or "0"
+        return f"{major}.{s[2:]}"
+    return s
+
+
+def _get_usb_meta(card: int) -> dict[str, str]:
+    """Return USB serial number and bcdDevice hardware/protocol revision for an ALSA card."""
+    sys_card = Path(f"/sys/class/sound/card{card}/device")
+    if not sys_card.exists():
+        return {"serial": "", "bcd_device": ""}
+    try:
+        resolved = sys_card.resolve()
+        for parent in [resolved, *resolved.parents]:
+            if (parent / "idVendor").is_file():
+                serial = _read_text(parent / "serial")
+                bcd = _format_bcd_device(_read_text(parent / "bcdDevice"))
+                return {"serial": serial, "bcd_device": bcd}
+            if parent.name == "usb" or parent == Path("/sys"):
+                break
+    except Exception:
+        pass
+    return {"serial": "", "bcd_device": ""}
+
+
 def infer_scarlett_generation(product_name: str, scontrols_text: str = "") -> str:
     """Best-effort generation string from USB product name / control names."""
     low = (product_name or "").lower()
@@ -290,6 +318,7 @@ def detect_focusrite_devices() -> list[dict[str, Any]]:
         gen = infer_scarlett_generation(model, scontrols)
         needs_fcp = is_fcp_model(model, gen)
         parsed = parse_amixer_controls_output(contents)
+        meta = _get_usb_meta(card)
         found.append(
             {
                 "card": card,
@@ -300,6 +329,8 @@ def detect_focusrite_devices() -> list[dict[str, Any]]:
                 "profile": build_device_profile(model, gen),
                 "usb_vid": vid,
                 "usb_pid": pid,
+                "usb_serial": meta["serial"],
+                "usb_bcd_device": meta["bcd_device"],
                 "needs_fcp": needs_fcp,
                 "fcp_installed": bool(get_fcp_version()),
                 "scarlett2_cli_installed": bool(get_scarlett2_version()),
