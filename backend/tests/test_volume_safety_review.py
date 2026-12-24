@@ -144,3 +144,25 @@ def test_leaving_the_subwoofer_receiver_mode_lowers_the_volume(client) -> None:
     body["aes67"].update(sub_receiver=False)
     client.put("/api/config/renderers", json=body)
     assert (cfg.volume.max_volume, cfg.volume.current_volume) == (70, 30)
+
+
+def test_the_maximum_can_be_raised_and_stays_raised(client) -> None:
+    """The settings page sends only the changed fields. They must not read as a mode or curve change."""
+    cfg = client.app.state.config_store.get()
+
+    def apply(payload: dict) -> None:
+        r = client.post("/api/v2/apply", json={"sections": [{"section": "volume", "payload": payload}]})
+        assert r.status_code == 200 and r.json()["ok"], r.text
+
+    cfg.volume.mode, cfg.volume.curve, cfg.volume.max_volume, cfg.volume.current_volume = "software", "logarithmic", 70, 70
+    apply({"max_volume": 100})
+    assert (cfg.volume.mode, cfg.volume.max_volume, cfg.volume.current_volume) == ("software", 100, 70)
+    for payload in ({"power_on_volume": 40}, {"step_size": 5}, {"max_volume": 90}):
+        apply(payload)
+    assert (cfg.volume.max_volume, cfg.volume.power_on_volume) == (90, 40)
+    cfg.volume.curve, cfg.volume.max_volume = "linear", 25
+    apply({"max_volume": 60})
+    assert cfg.volume.max_volume == 60
+    cfg.volume.mode, cfg.volume.curve, cfg.volume.max_volume = "disabled", "logarithmic", 100
+    apply({"mode": "software"})  # turning volume control on still starts from the safe value
+    assert cfg.volume.max_volume == 70

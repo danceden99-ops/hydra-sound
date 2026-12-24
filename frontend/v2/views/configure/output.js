@@ -203,7 +203,7 @@ export const BLOCKS = {
             { value: "hardware", label: "Hardware mixer (DAC)" },
             { value: "software", label: "Software (CamillaDSP)" },
           ]),
-          number("volume.max_volume", "Maximum volume", { min: 1, max: 100, unit: "%", disabled: mode === "disabled", hint: "Switching between hardware and software, or to a linear curve, lowers this to a safe value." }),
+          number("volume.max_volume", "Maximum volume", { min: 1, max: 100, unit: "%", disabled: mode === "disabled", hint: "Starts at 70%; you can raise it to 100%. Switching between hardware and software, or to a linear curve, lowers it to a safe value again." }),
           number("volume.power_on_volume", "Power-on volume", { min: 0, max: 100, unit: "%", disabled: mode === "disabled" }),
         ],
         advanced: [

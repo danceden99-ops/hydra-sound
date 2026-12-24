@@ -626,11 +626,14 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
     async with state.volume_controller._lock:
         cfg: HydraConfig = state.config_store.get()
         prev_mode = cfg.volume.mode
-        mode_changed = prev_mode != payload.mode
+        # A request may carry only the changed fields: the others hold the model's defaults and
+        # must not be compared, or setting the maximum would look like a mode change and cap it.
+        sent = payload.model_fields_set
+        mode_changed = "mode" in sent and prev_mode != payload.mode
         if "mode" in payload.model_fields_set:
             state.volume_controller.fallback_notice = None  # the user chose a mode again
-        max_changed = cfg.volume.max_volume != payload.max_volume
-        curve_changed = cfg.volume.curve != payload.curve
+        max_changed = "max_volume" in sent and cfg.volume.max_volume != payload.max_volume
+        curve_changed = "curve" in sent and cfg.volume.curve != payload.curve
         if "mode" in payload.model_fields_set and payload.mode != "disabled":
             cfg.volume.usb_disabled_confirmed = False
         for field_name in payload.model_fields_set:
