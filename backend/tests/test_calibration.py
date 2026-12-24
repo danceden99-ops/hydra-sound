@@ -295,6 +295,15 @@ def test_rear_delay_budget_adds_up() -> None:
     assert any("limit" in w for w in cal.rear_delay_budget(cfg)["warnings"])
 
 
+def test_rear_trim_that_can_clip_is_reported() -> None:
+    cfg = HydraConfig()
+    cfg.system.node_role = "master"
+    cfg.volume.mode, cfg.volume.max_volume, cfg.dba.absorption_trim_db = "software", 70, 3.0
+    assert not any("clip" in w for w in cal.rear_delay_budget(cfg)["warnings"])  # -10.9 dB + 3 dB
+    cfg.volume.max_volume = 100
+    assert any("clip" in w for w in cal.rear_delay_budget(cfg)["warnings"])
+
+
 # ------------------------------------------------------------------ DBA wizard: accept analysis
 
 REC = {

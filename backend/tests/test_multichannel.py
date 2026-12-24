@@ -98,7 +98,7 @@ def test_problems_found() -> None:
     follow = _cfg(multichannel={**_cfg().multichannel.model_dump(), "clock_source": "follow_active"})
     assert any("fixed rate" in p for p in m.problems(follow))
     two_fir = _cfg(outputs=[{"id": "bus1", "eq_enabled": True, "eq_preset_id": "fir"}, {"id": "bus2", "channel_offset": 2, "eq_enabled": True, "eq_preset_id": "fir"}])
-    assert any("Only one bus can run FIR" in p for p in m.problems(two_fir))
+    assert not any("FIR" in p for p in m.problems(two_fir))  # e.g. one FIR on the tweeter and the woofer bus
     wrong_rate = _cfg(multichannel={**_cfg().multichannel.model_dump(), "input_a_rate": 48000})
     assert any("made for 96000 Hz" in p for p in m.problems(wrong_rate))
     no_dev = _cfg(multichannel={**_cfg().multichannel.model_dump(), "device_id": ""})
@@ -660,7 +660,38 @@ def test_rear_dba_waits_for_a_fir_like_the_other_outputs(monkeypatch) -> None:
     assert c["filters"]["dba_delay"]["parameters"]["delay"] == c["filters"]["bus3_delay"]["parameters"]["delay"] > 300
     cfg.outputs[2].eq_preset_id, cfg.outputs[1].eq_enabled = "fir", False  # the FIR on the reference output itself
     c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
-    assert "dba_delay" in c["filters"] and not any(n.startswith("dba_eq_fir") for n in c["filters"])
+    assert "dba_delay" not in c["filters"] and "dba_eq_fir_l" in c["filters"]  # it runs the same FIR instead
+
+
+def _write_impulse(path, taps: int, peak: int, rate: int = 96000) -> None:
+    data = [0.0] * taps
+    data[peak] = 0.9
+    with open(path, "wb") as fh:
+        body = struct.pack(f"<{taps}f", *data)
+        fh.write(b"RIFF" + struct.pack("<I", 36 + len(body)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 3, 1, rate, rate * 4, 4, 32))
+        fh.write(b"data" + struct.pack("<I", len(body)) + body)
+
+
+def test_every_bus_waits_for_the_slowest_measured_fir(monkeypatch, tmp_path) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    presets = []
+    for pid, taps, peak in (("mixed", 65536, 8160), ("short", 4096, 1920)):  # 85 ms (not taps / 2) and 20 ms
+        _write_impulse(tmp_path / f"{pid}.wav", taps, peak)
+        path = str(tmp_path / f"{pid}.wav")
+        presets.append({"id": pid, "name": pid, "source_type": "rephase_fir", "left_impulse_path": path, "right_impulse_path": path, "impulse_taps": taps, "impulse_sample_rate": 96000})
+    data = cfg.model_dump()
+    data["eq_presets"] += presets
+    cfg = HydraConfig.model_validate(data)
+    for bus, pid in ((cfg.outputs[0], "short"), (cfg.outputs[1], "mixed")):
+        bus.eq_enabled, bus.eq_preset_id = True, pid
+    assert m.problems(cfg) == []
+    f = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)["filters"]
+    assert f["bus1_delay"]["parameters"]["delay"] == 65.0  # tweeters: 85 - 20
+    assert "bus2_delay" not in f  # woofers: the slowest FIR
+    assert f["bus3_delay"]["parameters"]["delay"] == f["dba_delay"]["parameters"]["delay"] == 85.0
+    cfg.outputs[0].eq_preset_id = "mixed"  # one FIR for the whole speaker
+    f = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)["filters"]
+    assert "bus1_delay" not in f and {"bus1_eq_fir_l", "bus1_eq_fir_r", "bus2_eq_fir_l", "bus2_eq_fir_r"} <= set(f)
 
 
 @pytest.mark.parametrize("over", [{"clock_source": "follow_active"}, {"input_a_rate": 48000}])
@@ -788,3 +819,17 @@ def test_ptp_role_follows_what_the_box_does() -> None:
     assert wanted_role(dba) == "standalone"  # a DBA box follows its PTP switch
     dba.ptp.enabled = True
     assert wanted_role(dba) == "master"
+
+
+def test_a_boosting_preset_does_not_change_the_balance_between_buses(monkeypatch) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    data = cfg.model_dump()
+    data["eq_presets"].append({"id": "boost", "name": "Boost", "bands": [{"type": "Peaking", "freq": 40, "gain": 6, "q": 1}]})
+    cfg = HydraConfig.model_validate(data)
+    cfg.outputs[1].eq_enabled, cfg.outputs[1].eq_preset_id = True, "boost"
+    c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+
+    def level(channel: int) -> float:
+        return round(sum(c["filters"][n]["parameters"]["gain"] for n in _steps_on(c, channel) if c["filters"][n]["type"] == "Gain"), 2)
+
+    assert level(0) == level(2) == level(4) == level(8) <= -6.1

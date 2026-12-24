@@ -8,11 +8,13 @@ import re
 import subprocess
 from collections.abc import Callable
 
-from app.audio.alsa import is_usb_audio_device, list_mixers
+from app.audio.alsa import list_mixers
 from app.audio.camilladsp import (
     CamillaDSPManager,
     get_effective_max_volume,
     percent_to_db,
+    safe_max_volume,
+    usb_safety_mute_needed,
 )
 from app.config import AudioOutputConfig, VolumeConfig
 
@@ -128,9 +130,7 @@ class VolumeController:
         hardware mixer themselves (settings save, start-up, DAC reconnect) leave it off."""
         if vol_cfg.mode == "disabled":
             self.hardware_error = None
-            if not vol_cfg.usb_disabled_confirmed and is_usb_audio_device(
-                audio_cfg.device_id, audio_cfg.device_name
-            ):
+            if usb_safety_mute_needed(audio_cfg, vol_cfg):
                 logger.warning(
                     "USB DAC speaker protection active: muting output until Volume=Disabled is confirmed."
                 )
@@ -185,8 +185,7 @@ class VolumeController:
             "Hardware volume mixer failed (%s); switching to Software (CamillaDSP) volume control.", error
         )
         vol_cfg.mode = "software"
-        safe_cap = 25 if vol_cfg.curve == "linear" else 70
-        vol_cfg.max_volume = min(vol_cfg.max_volume, safe_cap)
+        vol_cfg.max_volume = min(vol_cfg.max_volume, safe_max_volume(vol_cfg))
         vol_cfg.current_volume = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
         self.hardware_error = None
         self.fallback_notice = f"The hardware volume control failed ({error}). Switched to software volume control."

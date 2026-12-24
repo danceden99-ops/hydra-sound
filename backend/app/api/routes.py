@@ -22,8 +22,10 @@ from app.audio.alsa import (
 )
 from app.audio.camilladsp import (
     CAMILLA_WS_PORT,
+    enforce_software_volume,
     get_effective_max_volume,
     get_hard_max_volume,
+    safe_max_volume,
 )
 from app.audio.dba_analyzer import analyze_rew_dba, build_dba_filter_package_zip
 from app.audio.dba_pipeline import (
@@ -650,9 +652,9 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         cfg.volume.current_volume = state.volume_controller.clamp_volume(
             cfg.volume.current_volume, cfg.volume
         )
+        fallback_error: str | None = enforce_software_volume(cfg) or None
         state.config_store.save(cfg)
 
-        fallback_error: str | None = None
         if cfg.volume.mode == "hardware":
             await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
             if state.volume_controller.hardware_error:
@@ -757,6 +759,13 @@ async def _update_renderers_locked(payload: RenderersConfig, state) -> dict:
     cfg.renderers = payload
     state.config_store.save(cfg)
     # Only restart the renderers whose own settings changed (others keep playing).
+    if was_sub and not is_sub_receiver(cfg):
+        # As a subwoofer receiver this box plays at 100% (the sender sets the volume). Now it plays
+        # other sources itself again.
+        cfg.volume.max_volume = min(cfg.volume.max_volume, safe_max_volume(cfg.volume))
+        cfg.volume.current_volume = state.volume_controller.clamp_volume(min(cfg.volume.current_volume, cfg.volume.power_on_volume), cfg.volume)
+        state.config_store.save(cfg)
+        logger.info("No longer a subwoofer receiver: maximum volume set to %d%%, volume to %d%%.", cfg.volume.max_volume, cfg.volume.current_volume)
     if is_sub_receiver(cfg) != was_sub:
         await asyncio.to_thread(state.ptp_manager.sync, cfg)
         previous_renderers = None  # other sources and the DSP path change too

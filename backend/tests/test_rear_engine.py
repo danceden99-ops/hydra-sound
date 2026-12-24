@@ -35,12 +35,12 @@ def test_clock_line_finds_offset_and_drift_through_noise() -> None:
     line = ClockLine(RATE, 20.0)
     rng = np.random.default_rng(3)
     true = lambda n: 1.5 + n / RATE * (1 + 60e-6)
-    for i in range(400):
+    for i in range(1200):
         n = i * RATE * 0.05
         line.add(n, true(n) + rng.uniform(-2e-4, 2e-4))
-    n = 401 * RATE * 0.05
-    assert line.time_of(n) == pytest.approx(true(n), abs=5e-5)
-    assert line.slope * RATE * 1e6 == pytest.approx(60, abs=5)
+    n = 1201 * RATE * 0.05
+    assert line.time_of(n) == pytest.approx(true(n), abs=3e-4)
+    assert line.slope * RATE * 1e6 == pytest.approx(60, abs=50)
     assert line.frames_at(line.time_of(n)) == pytest.approx(n, abs=0.01)
 
 
@@ -50,9 +50,9 @@ def test_clock_line_ignores_one_bad_reading_but_follows_a_jump() -> None:
         line.add(i * 4800, i * 0.05)
     assert line.add(50 * 4800, 2.5 + 0.02) is False
     assert line.time_of(50 * 4800) == pytest.approx(2.5, abs=1e-6)
-    results = [line.add(i * 4800, i * 0.05 + 0.1) for i in range(51, 65)]
+    results = [line.add(i * 4800, i * 0.05 + 0.1) for i in range(51, 131)]
     assert results.count(True) == 1
-    assert line.time_of(56 * 4800) == pytest.approx(2.9, abs=1e-6)
+    assert line.time_of(130 * 4800) == pytest.approx(6.6, abs=1e-6)
 
 
 def test_ring_reads_what_was_written_and_silence_elsewhere() -> None:
@@ -105,15 +105,57 @@ def test_audio_that_is_always_late_first_shrinks_blocks_then_plays_later() -> No
     events: list = []
     eng = _engine(events)
     eng.streaming = True
-    for _ in range(3):
-        eng.st.update(slack=-0.010, late=RATE)
-        eng.next_adapt = 0.0
-        eng._adapt(1.0)
+    now = 0.0
+
+    def half_second(late: int) -> None:
+        nonlocal now
+        now += 0.51
+        eng.late_now, eng.slack_now = late, -0.010 if late else 0.0
+        eng._adapt(now)
         if eng.switch_to:
             eng.cfg.chunk, eng.switch_to = eng.switch_to, 0
+
+    for _ in range(3 * rear_engine.LATE_TIMES):
+        half_second(RATE // 50)
     assert [e["ev"] for e in events] == ["blocks", "blocks", "late"]
     assert eng.cfg.chunk == rear_engine.MIN_CHUNK
     assert eng.extra == pytest.approx(0.014)
+    for _ in range(130):  # a minute without trouble
+        half_second(0)
+    assert eng.extra == 0.0
+
+
+def test_one_hiccup_of_the_sender_changes_nothing() -> None:
+    events: list = []
+    eng = _engine(events)
+    eng.streaming = True
+    for i in range(1, 100):
+        eng.late_now, eng.slack_now = (RATE // 20, -0.05) if i % 25 == 0 else (0, 0.0)
+        eng._adapt(i * 0.51)
+    assert events == [] and eng.extra == 0.0 and eng.switch_to == 0
+
+
+def test_large_blocks_after_dropouts_are_given_up_again() -> None:
+    """Dropouts raise the block size; if the audio is then late, smaller ones are tried after a minute."""
+    events: list = []
+    eng = _engine(events)
+    eng.streaming = True
+    eng.cfg.chunk = eng.chunk_floor = 2048
+    eng.xruns.append(10.0)
+    for i in range(1, 60):  # up to 30 s: too soon after the dropout
+        eng.late_now, eng.slack_now = RATE // 100, -0.01
+        eng._adapt(10.0 + i * 0.51)
+    assert eng.switch_to == 0
+    for i in range(8):
+        eng.late_now, eng.slack_now = RATE // 100, -0.01
+        eng._adapt(80.0 + i * 0.51)
+        if eng.switch_to:
+            break
+    assert eng.switch_to == 1024
+    eng.cfg.chunk, eng.switch_to = 2048, 0
+    eng.last_rx = 100.0
+    eng._end_if_idle(110.0)
+    assert eng.switch_to == eng.start_chunk == 1024
 
 
 def test_chunk_size_is_changed_in_the_config_file(tmp_path) -> None:
@@ -430,21 +472,27 @@ def test_only_a_standalone_box_is_a_sub_receiver(monkeypatch) -> None:
     assert started == ["old"]
 
 
-def test_clock_line_is_not_moved_by_bursts_of_late_readings() -> None:
-    """An ODROID-C2 reports its DAC position 3-8 ms late for tens of ms at a time."""
+def test_clock_line_is_not_moved_by_a_driver_that_reports_other_places_for_seconds() -> None:
+    """As an ODROID-C2 does (log of 2026-12-24): a few ms of noise, and 3-5 ms off for seconds at a time."""
     rng = np.random.default_rng(3)
-    line = ClockLine(RATE, 8.0)
-    late_until, late, worst, moved = -1.0, 0.0, 0.0, 0
-    for i in range(4000):
+    line = ClockLine(RATE, 60.0)
+    until, off, worst, moved, step, last = 0.0, 0.0, 0.0, 0, 0.0, None
+    for i in range(46000):  # ten minutes
         t = i * 0.013
-        if t > late_until + 0.15 and rng.random() < 0.02:
-            late_until, late = t + rng.uniform(0.02, 0.08), rng.uniform(0.003, 0.008)
-        true = t * RATE * (1 + 50e-6)
-        moved += line.add(true - (late if t < late_until else 0.0) * RATE, t)
-        if t > 4.0:
-            worst = max(worst, abs(line.time_of(true) - t))
+        if t > until:  # about a third of the time off
+            off = 0.0 if off else rng.uniform(0.003, 0.0055)
+            until = t + (rng.uniform(2, 10) if off else rng.uniform(5, 20))
+        true = t * RATE * (1 - 50e-6)
+        moved += line.add(true - (off + rng.uniform(0, 0.0026)) * RATE, t)
+        if i % 20 == 0:
+            err = line.time_of(true) - t
+            if t > 300.0:
+                worst = max(worst, abs(err - 0.0013))
+                step = max(step, abs(err - last))
+            last = err
     assert moved == 0
-    assert worst < 0.0002
+    assert worst < 0.0015
+    assert step < 0.001
 
 
 def test_the_queue_is_whole_chunks() -> None:

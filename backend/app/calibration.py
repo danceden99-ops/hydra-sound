@@ -322,6 +322,15 @@ def rear_delay_budget(cfg: HydraConfig) -> dict:
         warnings.append(f"The rear delay is at its {REAR_DELAY_LIMIT_MS:g} ms limit; a longer FIR cannot be compensated.")
     elif baseline > REAR_DELAY_LIMIT_MS * 0.9:
         warnings.append(f"The computed delay is close to the {REAR_DELAY_LIMIT_MS:g} ms limit.")
+    if cfg.system.node_role == "master":
+        from app.audio.camilladsp import get_effective_max_volume, percent_to_db
+
+        ceiling = percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve) if cfg.volume.mode == "software" else 0.0
+        if ceiling + d.absorption_trim_db > 0.0:
+            warnings.append(
+                f"At full volume the rear can clip on loud bass: trim {d.absorption_trim_db:+.1f} dB with a maximum volume of {ceiling:.1f} dB. "
+                "Lower the trim or the maximum volume, and turn the rear subwoofer's own level up instead."
+            )
     return {
         "terms": terms,
         "baseline_ms": baseline,
@@ -375,6 +384,11 @@ def front_delay_budget(
     preset = cfg.eq.get_active_preset() if cfg.eq.enabled else None
     has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
     fir_ms = get_active_eq_fir_latency_ms(cfg.eq)[0] if has_fir else 0.0
+    if cfg.multichannel.enabled:  # every output waits for the slowest FIR
+        from app.audio.multichannel import INPUTS, routed_bus_ids, slowest_fir_ms
+
+        fir_ms = max(slowest_fir_ms(cfg, routed_bus_ids(cfg, i)) for i in INPUTS)
+        has_fir = fir_ms > 0.0
 
     eq_l_ms = round(float(preset.left_delay_ms or 0.0), 2) if preset else 0.0
     eq_r_ms = round(float(preset.right_delay_ms or 0.0), 2) if preset else 0.0

@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import logging
 
-from app.audio.alsa import is_usb_audio_device
 from app.audio.camilladsp import (
     CamillaDSPManager,
     aes67_sub_config,
     dba_slave_config,
     dba_tee_config,
+    enforce_current_software_volume,
     has_alsa_cdsp,
     multichannel_config,
+    usb_safety_mute_needed,
 )
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 
@@ -38,11 +39,7 @@ class AudioPipelineManager:
     def requires_usb_safety_mute(
         audio_cfg: AudioOutputConfig, volume_cfg: VolumeConfig
     ) -> bool:
-        return bool(
-            volume_cfg.mode == "disabled"
-            and not volume_cfg.usb_disabled_confirmed
-            and is_usb_audio_device(audio_cfg.device_id, audio_cfg.device_name)
-        )
+        return usb_safety_mute_needed(audio_cfg, volume_cfg)
 
     @staticmethod
     def requires_dsp(
@@ -83,6 +80,7 @@ class AudioPipelineManager:
         eq_cfg: RoomEQConfig | None = None,
     ) -> str:
         """Apply current audio & volume config; return ALSA device for renderers."""
+        enforce_current_software_volume()
         if self.requires_dsp(audio_cfg, volume_cfg, eq_cfg):
             if has_alsa_cdsp():
                 logger.info(
@@ -122,6 +120,7 @@ class AudioPipelineManager:
         eq_cfg: RoomEQConfig | None = None,
     ) -> bool:
         """Start CamillaDSP in ALSA capture-to-playback bridge mode for USB/Dante AVIO input."""
+        enforce_current_software_volume()
         logger.info(
             "Starting USB/Dante capture bridge: %s (%d Hz/%s) -> %s",
             capture_device,

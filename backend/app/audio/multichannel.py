@@ -7,7 +7,7 @@ is on. One CamillaDSP config does all of it:
       -> Mixer "hydra_matrix" (copies the input to every bus the routing grid selects)
       -> USB safety mute (all outputs)
       -> per bus: DSP headroom, Room EQ / FIR, trim / mute / polarity, delay,
-                  FIR alignment (sibling buses wait for the FIR bus's group delay)
+                  FIR alignment (every bus waits for the slowest FIR)
       -> master volume (Aux1 fader, all outputs) -> dither
       -> playback: the multichannel device, or "hydra_out" when AES67 buses exist
 
@@ -44,6 +44,7 @@ from app.audio.camilladsp import (
     multichannel_tee_plugin,
     usb_safety_mute_needed,
 )
+from app.audio.eq import get_active_eq_fir_latency_ms
 from app.audio.latency import chunk_frames
 from app.config import (
     TWEETER_MIN_HPF_HZ,
@@ -89,9 +90,13 @@ def bus_has_fir(cfg: HydraConfig, bus: OutputBusConfig) -> bool:
 
 
 def fir_latency_ms(preset: EQPreset | None) -> float:
-    """Group delay of a linear-phase FIR (taps / 2 / rate). 0 when unknown or no FIR."""
+    """How much a preset's FIR delays the sound: where its impulse peaks, measured in the file.
+    Where the file cannot be read, taps / 2 / rate, which is right for a linear-phase FIR only."""
     if not preset or not (preset.left_impulse_path or preset.right_impulse_path):
         return 0.0
+    ms, kind = get_active_eq_fir_latency_ms(RoomEQConfig.model_construct(enabled=True, active_preset_id=preset.id, presets=[preset]))
+    if kind not in ("none", "unknown"):
+        return ms
     if preset.impulse_taps <= 0 or preset.impulse_sample_rate <= 0:
         return 0.0
     return round(preset.impulse_taps / (2.0 * preset.impulse_sample_rate) * 1000.0, 4)
@@ -124,6 +129,11 @@ def dba_reference_bus(cfg: HydraConfig, routed: list[str]) -> OutputBusConfig | 
             if b.crossover_role == role:
                 return b
     return next((b for b in buses if b.crossover_role == "none"), buses[0] if buses else None)
+
+
+def slowest_fir_ms(cfg: HydraConfig, bus_ids: list[str]) -> float:
+    """The largest FIR latency among these buses: what all of them are lined up to."""
+    return max((fir_latency_ms(bus_preset(cfg, b)) for b in cfg.outputs if b.id in bus_ids), default=0.0)
 
 
 def layout(cfg: HydraConfig) -> tuple[list[BusSlot], int]:
@@ -227,9 +237,10 @@ def problems(cfg: HydraConfig) -> list[str]:
     if any(b.transport == "aes67" for b in cfg.outputs) and mc.clock_source == "follow_active":
         out.append("AES67 buses need a fixed rate: set the clock source to Input A or Input B.")
     fir_buses = [b for b in cfg.outputs if bus_has_fir(cfg, b)]
-    if len(fir_buses) > 1:
-        out.append(f"Only one bus can run FIR convolution ({', '.join(b.name for b in fir_buses)} have FIR presets).")
     rate = fixed_rate(cfg)
+    made_for = {p.impulse_sample_rate for b in fir_buses if (p := bus_preset(cfg, b)) and p.impulse_sample_rate}
+    if rate is None and len(made_for) > 1:
+        out.append(f"The FIR presets are made for different rates ({_khz(made_for)}). Use presets made for one rate.")
     for b in fir_buses:
         p = bus_preset(cfg, b)
         if rate is not None and p and p.impulse_sample_rate and p.impulse_sample_rate != rate:
@@ -357,8 +368,7 @@ def build_multichannel_camilladsp_config(
         pipeline.append({"type": "Filter", "channels": every, "names": ["safety_mute"]})
 
     # ---------------------------------------------------------------- per bus
-    fir_bus = next((s for s in slots if s.bus.id in routed and bus_has_fir(cfg, s.bus)), None)
-    align_ms = fir_latency_ms(bus_preset(cfg, fir_bus.bus)) if fir_bus else 0.0
+    align_ms = slowest_fir_ms(cfg, routed)
     for slot in slots:
         bus = slot.bus
         if bus.id not in routed:
@@ -382,32 +392,42 @@ def build_multichannel_camilladsp_config(
                 "parameters": {"gain": float(bus.trim_db), "inverted": bool(bus.polarity_inverted), "mute": bool(bus.muted)},
             }
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}trim"]})
-        delay = float(bus.delay_ms) + (align_ms if fir_bus is not None and bus.id != fir_bus.bus.id else 0.0)
+        delay = float(bus.delay_ms) + max(0.0, align_ms - fir_latency_ms(bus_preset(cfg, bus)))
         if delay > 0.0:
             filters[f"{prefix}delay"] = {"type": "Delay", "parameters": {"delay": round(delay, 4), "unit": "ms", "subsample": True}}
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}delay"]})
 
     # ---------------------------------------------------------------- rear DBA feed
     if reference is not None:
-        # Full range (the rear node has its own low-pass), as loud as the front bass, and as late as
-        # the other outputs when one of them runs a FIR.
-        p = bus_preset(cfg, reference)
-        no_fir = p.model_copy(update={"left_impulse_path": "", "right_impulse_path": ""}) if p else None
-        eq = RoomEQConfig.model_construct(enabled=p is not None, active_preset_id=reference.eq_preset_id, presets=[no_fir] if no_fir else [])
+        # Full range (the rear node has its own low-pass), with the Room EQ of the front bass, FIR
+        # included, and as late as the other outputs.
+        eq = RoomEQConfig.model_construct(enabled=reference.eq_enabled, active_preset_id=reference.eq_preset_id, presets=list(cfg.eq_presets))
         stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
         f, steps = _remap(stereo, "dba_", tap)
         filters.update(f)
         pipeline.extend(steps)
-        if align_ms > 0.0:
-            filters["dba_delay"] = {"type": "Delay", "parameters": {"delay": round(align_ms, 4), "unit": "ms", "subsample": True}}
+        wait = align_ms - fir_latency_ms(bus_preset(cfg, reference))
+        if wait > 0.0:
+            filters["dba_delay"] = {"type": "Delay", "parameters": {"delay": round(wait, 4), "unit": "ms", "subsample": True}}
             pipeline.append({"type": "Filter", "channels": list(tap), "names": ["dba_delay"]})
+
+    # ---------------------------------------------------------------- equal headroom
+    # A boosting EQ or FIR lowers its own bus so that it cannot clip. All buses get the lowest level
+    # of any of them, or the balance between tweeter, woofer and subwoofer would change with a preset.
+    groups = [(f"{s.bus.id}_", s.channels) for s in slots if s.bus.id in routed] + ([("dba_", tap)] if reference is not None else [])
+    own = {p: sum(float(filters[f"{p}{n}"]["parameters"]["gain"]) for n in ("dsp_headroom", "eq_headroom") if f"{p}{n}" in filters) for p, _c in groups}
+    lowest = min(own.values(), default=0.0)
+    for prefix, channels in groups:
+        if own[prefix] - lowest > 0.005:
+            filters[f"{prefix}balance"] = {"type": "Gain", "parameters": {"gain": round(lowest - own[prefix], 2), "mute": False}}
+            pipeline.append({"type": "Filter", "channels": list(channels), "names": [f"{prefix}balance"]})
 
     # ---------------------------------------------------------------- master volume, dither
     if master_vol.mode == "software":
         stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate)
         filters["master_volume"] = stereo["filters"]["master_volume"]
         pipeline.append({"type": "Filter", "channels": every, "names": ["master_volume"]})
-    bits = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_LE": 24}.get(mc.output_format)
+    bits = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_LE": 24}.get(mc.output_format, 24 if master_dev.dither_24bit_spdif else None)
     if bits is not None:
         filters["dsp_dither"] = {"type": "Dither", "parameters": {"type": "Flat", "bits": bits, "amplitude": 2.0}}
         pipeline.append({"type": "Filter", "channels": every, "names": ["dsp_dither"]})

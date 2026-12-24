@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-24  
-**Latest Release Tag:** `v6.8.26`  
+**Latest Release Tag:** `v6.8.27`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -25,7 +25,7 @@
 Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs agree). v6.8.23: the Master copies audio to AES67 when it is handed to the DAC (`scripts/native/pcm_hydratee.c`, built on the box by `app/audio/native.py`) and sends RTCP sender reports with the front DAC play time; the rear runs `rear_engine.py` (own process, DAC kept open, about 32 ms queued, locked to the front DAC). Both fall back to the old path and log why. `HYDRA_DISABLE_FAST_TEE=1` / `HYDRA_REAR_ENGINE=0` switch them off.
 
 - DBA tuned 2026-12-24 at the main listening position (REW): rear delay 15.08 ms, trim +3.0 dB, polarity inverted, DO100 volume 100%. PEQ unchanged.
-- Rear jumps over 1 ms: PTP is fine; the ODROID reads its own DAC position 3-8 ms late at times. v6.8.25 (`ClockLine` in `rear_engine.py`) refuses such readings. Simulated only: confirm `jumps 0` in a long ODROID run.
+- Rear jumps over 1 ms: PTP is fine; the ODROID reads its own DAC position 3-8 ms late at times. v6.8.25 only covered short bursts; they last for seconds. v6.8.27 fits the clock over minutes (`ClockLine`). Simulated only: confirm `jumps 0`, `late 0` and `queue 32 ms` in a long ODROID run.
 - The older receiver (`netaudio.py`) never gets a PTP lock flag, so it does not time playback by PTP. Regular AES67 subs should use **Subwoofer receiver** (`renderers.aes67.sub_receiver`) instead.
 - Front FIR with DBA (v6.8.26): the rear copy already contains the FIR, so its latency is no longer added. A delay saved by v6.8.25 or older is corrected once at start (`drop_front_fir_compensation`); `front_extra_latency_ms` stays 0.
 - v6.8.26: a receiver stall of about 16 ms made CamillaDSP pad half a block with silence, after which the rear played 5.3 ms late until a restart (since v6.8.23, not logged). The engine now writes whole blocks only and corrects any leftover (`lined up again` in the log).
@@ -37,7 +37,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.26`)
+## Recent Release History (`v6.5.0` – `v6.8.27`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -58,6 +58,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - **`v6.8.24`:** rear timing log shows the measured PTP clock offset (the old "PTP is not locked" text was a bug) and, for jumps, their size, timing noise per side and system clock rate.
 - **`v6.8.25`:** AES67 subwoofer receiver mode, Multichannel AES67 outputs on the fast feed (no loopback, no reboot), rear jumps from late DAC readings refused, DBA delay optimizer. Tests, UI smoke and simulation only.
 - **`v6.8.26`:** DBA together with Multichannel and a crossover; front FIR no longer counted twice in the rear delay; rear 5.3 ms offset after a stall fixed; an unplugged interface no longer switches the fast feed off. Tests, UI smoke and simulation only.
+- **`v6.8.27`:** FIR on several Multichannel outputs; outputs line up to the FIR latency measured in the file (was taps / 2, wrong for mixed-phase FIRs: 341 instead of 85 ms); the rear feed runs the bass reference output's FIR. Checked with the real CamillaDSP, not yet on hardware. Rear receiver after the first hour on the ODROID with v6.8.25 (log 2026-12-24): block size goes back down after dropouts, one sender stall no longer makes the rear play late, clock lines are fitted over minutes so the 3-5 ms false DAC positions the ODROID reports for seconds no longer cause jumps. Max-volume audit: no stream starts above the limit (CamillaDSP ignores it for the first 0.1 s), hardware volume is not used with DBA or Multichannel, 0 dB confirmation is per Multichannel device, equal headroom on all buses.
 
 ---
 

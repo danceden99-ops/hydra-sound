@@ -43,6 +43,18 @@ sed \
   -e "s/\\\$chunksize\\\$/${CHUNKSIZE}/g" \
   "$TMPL" > "$OUT"
 
+# CamillaDSP starts at the volume in its state file (0 dB without one), and the limit in the config
+# only takes hold after the volume ramp, about 0.1 s. So never let it start above the limit: a missing,
+# damaged or too loud state file becomes "muted". Hydra sets the volume as soon as the stream starts.
+STATE="${CFG_DIR}/camilladsp_state.yml"
+LIMIT="$(sed -n 's/^ *limit: \(-\{0,1\}[0-9.]*\)$/\1/p' "$TMPL" | head -n 1)"
+if [[ -n "$LIMIT" ]]; then
+  START="$(awk '/^volume:/ {f = 1; next} /^[a-z]/ {f = 0} f && /^ *- / {if (++n == 2) {print $2; exit}}' "$STATE" 2>/dev/null || true)"
+  if ! awk -v v="$START" -v l="$LIMIT" 'BEGIN {exit !(v ~ /^-?[0-9]+(\.[0-9]+)?$/ && v + 0 <= l + 0.01)}'; then
+    printf 'config_path: %s\nmute:\n- false\n- true\n- false\n- false\n- false\nvolume:\n- 0.0\n- -80.0\n- 0.0\n- 0.0\n- 0.0\n' "$OUT" > "${STATE}.tmp" && mv "${STATE}.tmp" "$STATE"
+  fi
+fi
+
 # Bypass Synchronous resampler when capture rate already matches target samplerate
 if grep -qE "^  samplerate: ${RATE}$" "$OUT" && grep -qE "^  capture_samplerate: ${RATE}$" "$OUT"; then
   sed -i -e '/^  resampler:/{N;d;}' -e '/^  capture_samplerate:/d' "$OUT"

@@ -54,3 +54,93 @@ def test_confirm_usb_disabled_is_rejected_outside_disabled_mode(client) -> None:
 def test_renderer_settings_can_be_saved(client) -> None:
     body = client.get("/api/v2/config").json()["renderers"]
     assert client.put("/api/config/renderers", json=body).status_code == 200
+
+
+# ---- audit 2026-12-24: the maximum volume holds in every setup
+
+
+def _script(tmp_path, state: str | None, limit: str = "      limit: -10.93\n") -> list[float]:
+    import subprocess
+    from pathlib import Path
+
+    import yaml
+
+    (tmp_path / "camilladsp_in.yml").write_text(f"devices:\n  samplerate: $samplerate$\nfilters:\n  master_volume:\n    parameters:\n      fader: Aux1\n{limit}")
+    path = tmp_path / "camilladsp_state.yml"
+    path.unlink(missing_ok=True)
+    if state is not None:
+        path.write_text(state)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "camilla_cdsp_config.sh"
+    subprocess.run(["bash", str(script), "S32_LE", "96000", "2"], check=True, env={"PATH": "/usr/bin:/bin", "HYDRA_CONFIG_PATH": str(tmp_path / "config.json")})
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text())
+    return [data["volume"][1], data["mute"][1]]
+
+
+def _state(db: float) -> str:
+    return f"config_path: x\nmute:\n- false\n- false\n- false\n- false\n- false\nvolume:\n- 0.0\n- {db}\n- 0.0\n- 0.0\n- 0.0\n"
+
+
+def test_a_stream_never_starts_above_the_limit(tmp_path) -> None:
+    """CamillaDSP starts at its state file's volume (0 dB without one) and ignores its limit until the ramp is over."""
+    assert _script(tmp_path, _state(-30.5)) == [-30.5, False]  # untouched
+    assert _script(tmp_path, _state(-10.93)) == [-10.93, False]
+    for bad in (None, "", "volume: [", _state(0.0), _state(-10.5)):
+        assert _script(tmp_path, bad) == [-80.0, True]
+    assert _script(tmp_path, None, limit="") == []  # no software volume: nothing to do
+
+
+def _master(**mc) -> object:
+    from app.config import HydraConfig
+
+    return HydraConfig.model_validate(
+        {
+            "system": {"node_role": "master"},
+            "outputs": [{"id": "bus1", "volume": {"mode": "hardware", "max_volume": 100, "current_volume": 90}}],
+            "multichannel": {"device_id": "hw:4,0", **mc},
+        }
+    )
+
+
+def test_the_dacs_own_volume_is_not_used_where_it_cannot_reach_every_output() -> None:
+    from app.audio import camilladsp as cdsp
+
+    cfg = _master()
+    assert cdsp.enforce_software_volume(cfg) == "" and cfg.volume.mode == "hardware"
+    cfg.dba.enabled = True  # the rear gets a copy taken before the DAC's volume control
+    assert "rear DBA" in cdsp.enforce_software_volume(cfg)
+    assert (cfg.volume.mode, cfg.volume.max_volume, cfg.volume.current_volume) == ("software", 70, 70)
+    cfg = _master(enabled=True)
+    assert "Multichannel" in cdsp.enforce_software_volume(cfg) and cfg.volume.mode == "software"
+
+
+def test_choosing_the_dacs_volume_is_refused_with_the_dba_on(client) -> None:
+    cfg = client.app.state.config_store.get()
+    cfg.system.node_role, cfg.dba.enabled = "master", True
+    r = client.put("/api/config/volume", json={"mode": "hardware"}).json()
+    assert r["volume"]["mode"] == "software" and r["fallback_to_software"] and "rear DBA" in r["hardware_error"]
+
+
+def test_full_level_must_be_confirmed_for_the_multichannel_device_itself(monkeypatch) -> None:
+    from app.audio import camilladsp as cdsp
+    from app.config import AudioOutputConfig, VolumeConfig
+
+    cfg = _master(enabled=True)
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
+    monkeypatch.setattr("app.audio.camilladsp.is_usb_audio_device", lambda dev, *_a: dev == "hw:4,0")
+    vol = VolumeConfig(mode="disabled", usb_disabled_confirmed=False)
+    assert cdsp.usb_safety_mute_needed(AudioOutputConfig(device_id="hw:0,0"), vol)
+
+
+def test_leaving_the_subwoofer_receiver_mode_lowers_the_volume(client) -> None:
+    cfg = client.app.state.config_store.get()
+    cfg.volume.mode = "software"
+    body = cfg.renderers.model_dump()
+    body["aes67"].update(enabled=True, sub_receiver=True)
+    client.put("/api/config/renderers", json=body)
+    cfg.volume.max_volume = cfg.volume.current_volume = 100
+    cfg.volume.power_on_volume = 30
+    body["aes67"].update(sub_receiver=False)
+    client.put("/api/config/renderers", json=body)
+    assert (cfg.volume.max_volume, cfg.volume.current_volume) == (70, 30)

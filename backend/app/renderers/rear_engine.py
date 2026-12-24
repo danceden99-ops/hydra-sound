@@ -40,8 +40,13 @@ from app.system.dac_status import read_dac_status
 
 RING = 1 << 19  # frames kept by timestamp (5.4 s at 96 kHz)
 NTP_EPOCH = 2_208_988_800
-SNAP_S = 0.003  # further off than this: jump; closer: glide (inaudible in the bass)
-MOVED_S = 0.5  # readings must agree this long before a clock counts as moved
+SNAP_S = 0.010  # further off than this: jump; closer: glide (inaudible in the bass)
+START_SNAP_S = 0.003  # the same in the first seconds of a stream, while the clocks are still being learned
+START_S = 5.0
+MOVED_S = 3.0  # nearly all readings must be this long ...
+MOVED_BY_S = 0.010  # ... and this far off before a clock counts as moved
+DRIFT_WINDOW_S = 300.0  # the drift is learned from this much of the past
+BIN_S = 0.5  # readings are kept as one median per this long
 GLIDE_S = 1.0  # time constant of the glide
 MAX_PPM = 1000.0
 STREAM_END_S = 3.0
@@ -50,6 +55,9 @@ MAX_EXTRA_S = 0.3
 MIN_CHUNK, MAX_CHUNK = 256, 2048  # MIN_CHUNK halves at 48 kHz and below: the same time
 NO_REPORT_S = 5.0  # a subwoofer receiver needs the sender's play-time reports within this time
 QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
+LATE_WINDOW_S = 10.0  # audio arrives too late in this many half seconds of these ten: do something about it
+LATE_TIMES = 4
+DRY_MEMORY_S = 60.0  # after this long without a dropout smaller blocks may be tried again
 SETTLE_S = 0.4  # the start of a stream (DAC buffers still filling) does not count as late
 
 
@@ -75,9 +83,10 @@ class EngineConfig:
 class ClockLine:
     """Straight line time = offset + frames / rate * (1 + drift), fitted to noisy readings.
 
-    Some USB drivers report the DAC's position several ms late for tens of ms at a time (seen on an
-    ODROID-C2). Such readings are left out, and the line only starts over when readings agree on a
-    new place for ``MOVED_S``: a clock that really moved stays there, a late reading does not.
+    A DAC's crystal does not jump, but what its driver reports does: an ODROID-C2 gives positions
+    3-6 ms off for seconds at a time and then goes back. So every reading counts, over a long time,
+    and the line follows the majority (medians, then a least-absolute-error fit). It only starts
+    over when nearly all readings are far off for ``MOVED_S``: then the clock really is another one.
     """
 
     def __init__(self, rate: int, window_s: float, limit_s: float = 0.003) -> None:
@@ -85,18 +94,21 @@ class ClockLine:
         self.window_s = window_s
         self.limit_s = limit_s
         self.worst, self.refused = 0.0, 0
+        self.prior = 0.0  # drift learned so far; kept when the line starts over, it is the same crystal
+        self.unsure = 1e-4  # how far that may be off (1e-6 = 1 ppm)
         self.reset()
 
     def reset(self) -> None:
-        self.pts: deque[tuple[float, float]] = deque()  # (frames, time - frames / rate)
-        self.away: list[tuple[float, float]] = []  # readings off the line since the last good one
+        self.bins: deque[tuple[float, float]] = deque()  # medians of (frames, time - frames / rate)
+        self.cur: list[tuple[float, float]] = []  # the readings of the bin being filled
+        self.recent: deque[tuple[float, float, bool]] = deque()  # (frames, reading, far off?) of the last MOVED_S
         self.base = 0.0
         self.x0 = 0.0
-        self.slope = 0.0  # seconds per frame, on top of 1 / rate
+        self.slope = self.prior  # seconds per frame, on top of 1 / rate
         self.ready = False
 
     def take_noise(self) -> tuple[float, int]:
-        """(furthest reading from the line in seconds, readings refused) since the last call."""
+        """(furthest reading from the line in seconds, readings beyond ``limit_s``) since the last call."""
         noise = (self.worst, self.refused)
         self.worst, self.refused = 0.0, 0
         return noise
@@ -106,47 +118,60 @@ class ClockLine:
         res = t - frames / self.rate
         miss = abs(res - self._res(frames)) if self.ready else 0.0
         self.worst = max(self.worst, miss)
+        self.refused += miss > self.limit_s
+        self.recent.append((frames, res, miss > MOVED_BY_S))
+        while frames - self.recent[0][0] > MOVED_S * self.rate:
+            self.recent.popleft()
         moved = False
-        if miss > self.limit_s:
-            self.refused += 1
-            self.away.append((frames, res))
-            if frames - self.away[0][0] < MOVED_S * self.rate and frames >= self.away[0][0]:
-                return False
-            settled = [p for p in self.away if abs(p[1] - res) < self.limit_s]
-            if len(settled) < 0.8 * len(self.away):
-                self.away = self.away[len(self.away) // 2 :]  # all over the place: keep the old line, keep looking
-                return False
-            self.reset()
-            self.pts.extend(settled[:-1])
-            moved = True
-        self.away = []
-        self.pts.append((frames, res))
-        while self.pts and frames - self.pts[0][0] > self.window_s * self.rate:
-            self.pts.popleft()
-        if moved or len(self.pts) <= 16 or len(self.pts) % 4 == 0:  # otherwise refit now and then
+        if miss > MOVED_BY_S and frames - self.recent[0][0] > 0.9 * MOVED_S * self.rate:
+            far = [p for p in self.recent if p[2]]
+            if len(far) >= 0.95 * len(self.recent):
+                self.reset()
+                self.cur = [(x, y) for x, y, _far in far[:-1]]
+                moved = True
+        if self.cur and frames - self.cur[0][0] >= BIN_S * self.rate:
+            self.bins.append(self._middle(self.cur))
+            self.cur = []
+            while frames - self.bins[0][0] > DRIFT_WINDOW_S * self.rate:
+                self.bins.popleft()
+        self.cur.append((frames, res))
+        if moved or len(self.bins) < 2 or len(self.cur) % 8 == 0:
             self._fit()
         return moved
 
-    def _fit(self) -> None:
-        x = np.array([p[0] for p in self.pts])
-        y = np.array([p[1] for p in self.pts])
-        self._line(x, y)
-        if len(x) >= 16:  # once more without the outliers
-            r = y - (self.base + (x - self.x0) * self.slope)
-            r -= np.median(r)
-            keep = np.abs(r) <= max(1e-4, 3.0 * float(np.median(np.abs(r))))
-            self._line(x[keep], y[keep])
-        self.ready = True
+    @staticmethod
+    def _middle(pts: list[tuple[float, float]]) -> tuple[float, float]:
+        x, y = np.array(pts).T
+        return float(x.mean()), float(np.median(y))
 
-    def _line(self, x: np.ndarray, y: np.ndarray) -> None:
-        self.x0 = float(x.mean())
-        self.base = float(y.mean())
-        dx = x - self.x0
+    def _fit(self) -> None:
+        pts = [*self.bins, self._middle(self.cur)] if self.cur else list(self.bins)
+        x, y = np.array(pts).T
         span = float(x[-1] - x[0]) / self.rate
-        # The slope is only trustworthy over a few seconds; real clocks are within +/-300 ppm.
-        slope = float((dx @ (y - self.base)) / (dx @ dx)) if span > 2.0 else 0.0
-        limit = 3e-4 / self.rate
-        self.slope = max(-limit, min(limit, slope))
+        self.x0 = float(x[-1])
+        dx = x - self.x0
+        # The drift, weighed by how sure it is: quiet readings show it within seconds, but 5 ms off for
+        # some seconds looks like hundreds of ppm, so noisy ones need minutes.
+        slope, unsure = self.prior, self.unsure
+        if len(x) >= 6:
+            limit = 3e-4 / self.rate
+            fit, base = slope, float(np.median(y - dx * slope))
+            for _ in range(8):  # least absolute error, by reweighting
+                w = 1.0 / np.maximum(np.abs(y - base - dx * fit), 1e-5)
+                mx, my = float(w @ dx / w.sum()), float(w @ y / w.sum())
+                fit = float((w * (dx - mx)) @ (y - my) / ((w * (dx - mx)) @ (dx - mx)))
+                fit = max(-limit, min(limit, fit))
+                base = my - mx * fit
+            fit_unsure = 2.0 * float(np.std(y - base - dx * fit)) / span + 1e-6
+            trust = unsure**2 / (unsure**2 + fit_unsure**2)
+            slope += trust * (fit - slope)
+            unsure = max(5e-6, unsure * fit_unsure / float(np.hypot(unsure, fit_unsure)))
+            if span > 60.0:
+                self.prior, self.unsure = slope, max(1e-5, unsure)  # a crystal drifts a little with temperature
+        # The place: the median over as long as the drift is known well enough for (0.4 ms).
+        last = dx > -max(10.0, min(self.window_s, 8e-4 / unsure)) * self.rate
+        self.base, self.slope = float(np.median((y - dx * slope)[last])), slope
+        self.ready = True
 
     def _res(self, frames: float) -> float:
         return self.base + (frames - self.x0) * self.slope
@@ -260,12 +285,14 @@ class Engine:
         # Times are seconds since a local origin: float64 keeps far below a sample.
         self.origin_ns = self._clock_ns()
         self.ring = SampleRing()
-        self.front = ClockLine(cfg.rate, 20.0)
-        self.dac = ClockLine(cfg.rate, 8.0)
+        self.front = ClockLine(cfg.rate, 120.0)
+        self.dac = ClockLine(cfg.rate, 120.0)
         self.proc: subprocess.Popen | None = None
         self.stop = False
-        self.chunk_floor = MIN_CHUNK if cfg.rate > 48000 else MIN_CHUNK // 2  # raised when the DAC ran dry with a smaller one
-        self.xruns: deque[float] = deque()
+        self.least_chunk = MIN_CHUNK if cfg.rate > 48000 else MIN_CHUNK // 2
+        self.chunk_floor = self.least_chunk  # raised for a while when the DAC ran dry with a smaller one
+        self.xruns: deque[float] = deque()  # dropouts while playing
+        self.idle_xruns: deque[float] = deque()  # and while waiting for audio, e.g. while the box starts
         self.start_chunk = cfg.chunk
         self.dac_buffer = 0  # frames, known once the DAC runs
         self.switch_to = 0  # chunk size to restart CamillaDSP with
@@ -278,7 +305,9 @@ class Engine:
         self.reports = 0
         self.wrong_clock: float | None = None  # seconds the sender's clock is away from ours
         self.checked_reports = False
-        self.late_reports = 0  # reports in a row with a little audio arriving too late
+        self.late_now, self.slack_now = 0, 0.0  # frames too late, and the worst spare time, since the last look
+        self.late_marks: deque[float] = deque()  # when audio arrived too late
+        self.on_time_since = 0.0
         self._new_stats()
 
     # -- helpers ----------------------------------------------------------
@@ -392,15 +421,20 @@ class Engine:
             self.next_level = now
             self.level = 0
             self.least_slack = 1.0
+            self.late_now, self.slack_now = 0, 0.0
+            self.late_marks.clear()
+            self.on_time_since = now
         elif jump > 0:
             self.st["lost"] += jump
         if self.pos is not None and now - self.stream_t0 > SETTLE_S:
             slack = (ts - self.pos) / self.cfg.rate
             if self.st["slack"] is None or slack < self.st["slack"]:
                 self.st["slack"] = slack
+            self.slack_now = min(self.slack_now, slack)
         late = self.ring.write(ts, pcm)
         if now - self.stream_t0 > SETTLE_S:
             self.st["late"] += late
+            self.late_now += late
         self.level = max(self.level, int(np.abs(pcm.astype(np.int64)).max()))
         self.last_rx = now
 
@@ -418,7 +452,7 @@ class Engine:
             return bytes(n * 8)
         want = self._wanted(t_out)
         err = 0.0 if self.pos is None else (want - self.pos) / self.cfg.rate
-        if self.pos is None or abs(err) > SNAP_S:
+        if self.pos is None or abs(err) > (SNAP_S if t_out - self.stream_t0 > START_S else START_SNAP_S):
             if self.pos is not None:
                 self.st["snaps"] += 1
                 self.st["jumped"].append(round(err * 1000, 2))
@@ -436,19 +470,34 @@ class Engine:
     def _adapt(self, now: float) -> None:
         """If the audio keeps arriving too late: use smaller blocks, and if that is not enough play later.
 
-        Late but whole is better than on time with holes; the log says how late it is.
+        Once is only a hiccup of the sender: that costs a short hole, and playing everything after it
+        late would be worse.
         """
         if now < self.next_adapt:
             return
         self.next_adapt = now + 0.5
-        slack = self.st["slack"]
-        if slack is None or slack >= 0 or self.st["late"] < self.cfg.rate // 50:
+        late, slack = self.late_now, self.slack_now
+        self.late_now, self.slack_now = 0, 0.0
+        while self.late_marks and now - self.late_marks[0] > LATE_WINDOW_S:
+            self.late_marks.popleft()
+        if late < self.cfg.rate // 1000:
+            if self.extra and now - self.on_time_since > DRY_MEMORY_S:
+                self.extra = 0.0  # try again; if it is still needed it comes back
+                self.on_time_since = now
+                self.emit(ev="note", text="the audio has been on time for a while: playing at the set time again")
             return
-        self.st["slack"] = None
-        self.st["late"] = 0
+        self.on_time_since = now
+        self.late_marks.append(now)
+        if len(self.late_marks) < LATE_TIMES:
+            return
+        self.late_marks.clear()
+        if self.xruns and now - self.xruns[-1] > DRY_MEMORY_S:
+            self.xruns.clear()
+        if not self.xruns:
+            self.chunk_floor = self.least_chunk
         if self.cfg.chunk // 2 >= self.chunk_floor:
             self.switch_to = self.cfg.chunk // 2
-            self.emit(ev="blocks", chunk=self.switch_to, why="the audio arrives too late")
+            self.emit(ev="blocks", chunk=self.switch_to, why="the audio keeps arriving too late")
             return
         self.extra = min(MAX_EXTRA_S, self.extra + 0.004 - slack)
         self.emit(ev="late", extra_ms=round(self.extra * 1000, 1))
@@ -495,12 +544,6 @@ class Engine:
         self.next_report = now + REPORT_S
         if self.st["slack"] is not None:
             self.least_slack = min(self.least_slack, self.st["slack"])
-        # A little is late again and again: smaller blocks leave more time. (Once is just a hiccup.)
-        self.late_reports = self.late_reports + 1 if self.st["late"] >= self.cfg.rate // 1000 else 0
-        if self.late_reports >= 2 and not self.switch_to and self.cfg.chunk // 2 >= self.chunk_floor:
-            self.late_reports = 0
-            self.switch_to = self.cfg.chunk // 2
-            self.emit(ev="blocks", chunk=self.switch_to, why="some of the audio keeps arriving too late")
         err = self.st["err"]
         front_noise, front_refused = self.front.take_noise()
         dac_noise, dac_refused = self.dac.take_noise()
@@ -532,7 +575,12 @@ class Engine:
             self.extra = 0.0
             self.emit(ev="end")
             chunk = self.cfg.chunk
-            if chunk < self.start_chunk and self.least_slack < 1.0 and self.least_slack > 3 * chunk / self.cfg.rate + 0.006:
+            if chunk > self.start_chunk and not (self.xruns and now - self.xruns[-1] < DRY_MEMORY_S):
+                self.xruns.clear()
+                self.chunk_floor = self.least_chunk
+                self.switch_to = self.start_chunk
+                self.emit(ev="blocks", chunk=self.switch_to, why="there were no more dropouts")
+            elif chunk < self.start_chunk and self.least_slack < 1.0 and self.least_slack > 3 * chunk / self.cfg.rate + 0.006:
                 self.switch_to = chunk * 2  # there is time to spare again: go back towards the safer size
                 self.emit(ev="blocks", chunk=self.switch_to, why="there is time for larger ones")
 
@@ -611,11 +659,14 @@ class Engine:
                     # The DAC ran dry. Let everything in flight drain, then start again from a known point.
                     self.emit(ev="xrun")
                     slip.clear()
-                    self.xruns.append(now)
-                    while now - self.xruns[0] > 60.0:
-                        self.xruns.popleft()
-                    if len(self.xruns) >= 3 and cfg.chunk < MAX_CHUNK:
-                        self.xruns.clear()
+                    # A box that is starting up is busy: dropouts without audio do not say much.
+                    runs, limit = (self.xruns, 3) if self.streaming else (self.idle_xruns, 6)
+                    runs.append(now)
+                    while now - runs[0] > 60.0:
+                        runs.popleft()
+                    if len(runs) >= limit and cfg.chunk < MAX_CHUNK:
+                        self.idle_xruns.clear()
+                        self.xruns = deque([now])
                         self.chunk_floor = self.switch_to = cfg.chunk * 2
                         self.emit(ev="blocks", chunk=self.switch_to, why="the DAC ran dry three times in a minute")
                     part = written % cfg.chunk

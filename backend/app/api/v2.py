@@ -15,6 +15,7 @@ from app.api import routes as classic
 from app.audio import multichannel as mc_audio
 from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
+from app.audio.camilladsp import enforce_software_volume
 from app.config import (
     CrossoverFilter,
     CrossoverRole,
@@ -437,8 +438,11 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     input_b_live = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
     if input_b_live:
         await classic.toggle_usb_input_routing(classic.USBInputToggleRequest(active=False), request)
+    if new.multichannel.enabled and (not was_on or new.multichannel.device_id != cfg.multichannel.device_id):
+        new.volume.usb_disabled_confirmed = False  # full level was confirmed for another device
     cfg.outputs = new.outputs
     cfg.multichannel = new.multichannel
+    enforce_software_volume(cfg)
     state.config_store.save(cfg)
     logger.info(
         "Multichannel %s: %d bus(es), clock %s, routing A->%s B->%s",

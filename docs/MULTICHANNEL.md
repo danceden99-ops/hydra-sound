@@ -13,7 +13,11 @@ Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_
   - its destination: a **channel pair** on the multichannel device, or a **remote Hydra node over AES67**;
   - a **Room EQ preset** (Bus 1 uses the normal Room EQ setting);
   - **trim** (down to -40 dB), **delay**, **polarity** and **mute**.
-- **One FIR bus.** Only one bus may use a FIR preset. Every other bus fed by the same input is delayed by the FIR's group delay (taps / 2 / rate), so all buses stay time-aligned. Each bus's own delay is added on top.
+- **FIR on any bus.** Hydra measures how much each FIR delays the sound (where its impulse peaks) and delays every other bus, and the rear DBA feed, to match the slowest one. Each bus's own delay is added on top. All FIR presets in use must be made for the output rate.
+  - *One FIR for the whole speaker* (made from a full-range measurement): choose the same preset on the tweeter and the woofer bus. That is the same as running it before the crossover.
+  - *One FIR per driver:* choose a different preset on each bus.
+  - A FIR or EQ that boosts needs headroom. All buses are lowered by the same amount, so the balance between the drivers stays.
+- **Volume.** Multichannel always uses software volume: a DAC's own volume control does not reach every output.
 - **Master settings.** Bus 1's volume, maximum volume, USB speaker protection, resampling algorithm and DSP headroom apply to every bus. One master volume runs over all channels.
 - **Clock source.**
   - *Follow the playing input:* the outputs run at the input's rate.
@@ -59,7 +63,7 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
 - Each AES67 bus sends a stereo stream to its multicast group. On the remote Hydra box, set **Configure → Sources → AES67 receiver** to that group and port.
 - **For a subwoofer,** turn on **Subwoofer receiver (low delay)** there. It plays a few milliseconds after this box's own speakers (**Play after the front speakers by**, 3 ms by default).
   - That box then plays nothing else and keeps its output open. PTP starts by itself on both boxes.
-  - The sending box already applies the master volume, so set the subwoofer box's volume to 100%.
+  - The sending box already applies the master volume, so set the subwoofer box's volume (and its maximum) to 100%. When you turn the receiver mode off, Hydra lowers both again.
   - For an interface with more than two outputs (Scarlett 6i6 or 16i16), turn on Multichannel on the subwoofer box too, route Input A to a bus, and give that bus the channel pair of the subwoofer.
   - Use wired Ethernet. For video use the **Low** latency mode; **Lowest** leaves too little time for a remote subwoofer.
   - To check it, look for `[aes67] sub timing` in that box's log: it should say `locked to the front DAC`, with nothing lost or late.
@@ -70,8 +74,8 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
 ## Rear DBA together with Multichannel
 A DBA Master can use Multichannel and a crossover, and still feed its rear DBA node. No output carries the whole signal then, so Hydra gives the rear node a hidden pair of its own.
 
-- **What the rear gets:** the playing input before the crossover, at the master volume, with the bass part of the front's Room EQ: the presets' PEQ filters of the first subwoofer bus, else the first woofer bus, else the first bus that isn't in a crossover. The rear node adds its own low-pass, delay, trim and PEQ as usual.
-- **Timing:** the same as without Multichannel. The rear plays the link offset (3 ms) plus the DBA delay after this box's DAC. If one bus runs a FIR, the rear waits for it like the other buses.
+- **What the rear gets:** the playing input before the crossover, at the master volume, with the Room EQ (PEQ and FIR) of the first subwoofer bus, else the first woofer bus, else the first bus that isn't in a crossover. The rear node adds its own low-pass, delay, trim and PEQ as usual.
+- **Timing:** the same as without Multichannel. The rear plays the link offset (3 ms) plus the DBA delay after this box's DAC. If a bus runs a FIR, the rear waits for it like the other buses.
 - **The rates must match:** set the clock source to Input A (or Input B) at the DBA link's rate, 96 kHz by default. A Scarlett 16i16 has 14 channels at 96 kHz. At any other rate the rear is silent, and this page says why.
 - **Tune it last:** set up the crossover and the front subwoofers first, then run the DBA wizard. Changing crossover filters, delays or trims in the bass afterwards means tuning the rear again.
 - **For movies,** a DBA rear isn't what you want. In the Home Theater DSP profile, either switch the rear off, or make it a normal subwoofer: the profile keeps its own rear delay, trim, polarity and low-pass. The output rate is shared by all profiles, so leave it at 96 kHz.
@@ -89,6 +93,5 @@ A DBA Master can use Multichannel and a crossover, and still feed its rear DBA n
 
 ## Limits
 - One input at a time. Two inputs playing to different buses at once is not implemented.
-- One FIR bus.
-- Crossover slopes are IIR (Butterworth / Linkwitz-Riley). A linear-phase FIR crossover per driver isn't possible, because only one bus can run FIR.
+- The built-in crossover slopes are IIR (Butterworth / Linkwitz-Riley). A FIR per driver can add its own steeper or linear-phase slope, but the built-in high-pass stays on for tweeter protection.
 - A rear DBA slave is not offered multichannel.

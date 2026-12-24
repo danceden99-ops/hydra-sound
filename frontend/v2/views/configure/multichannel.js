@@ -277,7 +277,7 @@ function busEditor(d, bus, edit) {
         : field(
             "Room EQ preset",
             choose([["", "None"], ...presets.map((p) => [p.id, `${p.name}${p.left_impulse_path || p.right_impulse_path ? " (FIR)" : ""}`])], bus.eq_enabled ? bus.eq_preset_id : "", (v) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.eq_preset_id = v || null; b.eq_enabled = Boolean(v); }), { dataset: { busEq: bus.id } }),
-            "Only one bus can use a FIR preset; the others get matching delay automatically."
+            "Any bus can use a FIR preset. To correct a whole speaker, choose the same preset on its tweeter and its woofer bus. The other buses get matching delay automatically."
           ),
       field("Trim", h("span", { class: "with-unit" }, input("number", bus.trim_db, (v) => set("trim_db", Math.max(-40, Math.min(0, v || 0))), { min: -40, max: 0, step: 0.5 }), h("span", { class: "unit" }, "dB"))),
       field("Delay", h("span", { class: "with-unit" }, input("number", bus.delay_ms, (v) => set("delay_ms", Math.max(0, Math.min(500, v || 0))), { min: 0, max: 500, step: 0.01 }), h("span", { class: "unit" }, "ms")), "Added to any FIR alignment delay."),

@@ -342,17 +342,61 @@ def _atomic_write_text(path: Path, content: str) -> None:
     tmp.write_text(content, encoding="utf-8")
     os.replace(tmp, path)
 
+def safe_max_volume(volume_cfg: VolumeConfig) -> int:
+    """The highest maximum volume Hydra sets by itself, when it has to take the volume over."""
+    return 25 if volume_cfg.curve == "linear" else 70
+
+
+def hardware_volume_problem(cfg) -> str:
+    """Why the DAC's own volume control cannot be used with these settings, or "".
+
+    It is one control of one card. The other outputs of a multichannel device and the copies sent to
+    remote subwoofers are taken before it, so they would play at full level whatever the volume,
+    the maximum or the mute says.
+    """
+    if cfg is None or cfg.volume.mode != "hardware":
+        return ""
+    if cfg.multichannel.enabled:
+        return "with Multichannel it would not control every output"
+    if cfg.system.node_role == "master" and cfg.dba.enabled:
+        return "the rear DBA subwoofer would play at full level whatever the volume"
+    return ""
+
+
+def enforce_software_volume(cfg) -> str:
+    """Switch to software volume where the DAC's control would leave outputs at full level.
+    Returns why, or "". Never louder: the maximum is capped as when the mode is chosen by hand."""
+    reason = hardware_volume_problem(cfg)
+    if reason:
+        v = cfg.volume
+        v.mode = "software"
+        v.max_volume = min(v.max_volume, safe_max_volume(v))
+        v.current_volume = min(v.current_volume, get_effective_max_volume(v))
+        v.power_on_volume = min(v.power_on_volume, get_effective_max_volume(v))
+        logger.warning("Volume control switched from the DAC to software: %s.", reason)
+    return reason
+
+
+def enforce_current_software_volume() -> str:
+    try:
+        return enforce_software_volume(_config_provider() if _config_provider else None)
+    except Exception:
+        logger.exception("checking the volume mode failed")
+        return ""
+
+
 def usb_safety_mute_needed(audio_cfg: AudioOutputConfig, volume_cfg: VolumeConfig) -> bool:
     """True while a USB DAC with Volume=Disabled still waits for the user to confirm full-scale output.
 
     The same test the API uses for ``usb_safety_muted``, so a mute is never engaged without the
     confirmation banner that lets the user lift it.
     """
-    return bool(
-        volume_cfg.mode == "disabled"
-        and not volume_cfg.usb_disabled_confirmed
-        and is_usb_audio_device(audio_cfg.device_id, audio_cfg.device_name)
-    )
+    if volume_cfg.mode != "disabled" or volume_cfg.usb_disabled_confirmed:
+        return False
+    mc = multichannel_config()  # then its device plays, not the main one
+    if mc is not None:
+        return bool(is_usb_audio_device(mc.multichannel.device_id, mc.multichannel.device_name))
+    return bool(is_usb_audio_device(audio_cfg.device_id, audio_cfg.device_name))
 
 
 def _default_camilla_config_path() -> Path:
@@ -834,6 +878,17 @@ def build_camilladsp_bridge_config(
     return cfg
 
 
+def _start_volume_ok(path: Path, limit_db: float) -> bool:
+    """CamillaDSP starts at the volume in its state file, or at 0 dB without one, and its own limit
+    only takes hold after the ramp (0.1 s). So that file must exist and be within the limit.
+    scripts/camilla_cdsp_config.sh does the same check for the streaming sources."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return float(data["volume"][1]) <= limit_db + 0.01
+    except (OSError, yaml.YAMLError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
 def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
     """Write CamillaDSP's config for the low-delay receiver; returns its command line.
 
@@ -843,6 +898,9 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
     from app.audio.dba_pipeline import build_rear_dba_camilladsp_config
 
     path = _default_camilla_config_path()
+    state = path.parent / "camilladsp_state.yml"
+    if cfg.volume.mode == "software" and not _start_volume_ok(state, percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve)):
+        CamillaDSPManager(path).write_statefile(-80.0, True)  # Hydra sets the volume when audio arrives
     if not is_sub_receiver(cfg):
         data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
     elif cfg.multichannel.enabled:
@@ -1325,18 +1383,23 @@ class CamillaDSPManager:
         if self._cdsp_mode:
             self.write_statefile(db, muted)
             uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
-            for attempt in range(3):
+            refused, last = 0, None
+            for _attempt in range(12):
                 try:
                     async with websockets.connect(uri, open_timeout=0.35) as ws:
                         await ws.send(json.dumps({"SetFaderVolume": [1, db]}))
-                        await ws.recv()
+                        await asyncio.wait_for(ws.recv(), timeout=1.0)
                         await ws.send(json.dumps({"SetFaderMute": [1, muted]}))
-                        await ws.recv()
+                        await asyncio.wait_for(ws.recv(), timeout=1.0)
                     return
-                except Exception:
-                    if attempt < 2:
-                        await asyncio.sleep(0.12)
-            # Idle between streams (alsa_cdsp spawns camilladsp on demand)
+                except OSError as exc:  # nobody listens: idle between streams (alsa_cdsp starts it on demand)
+                    refused, last = refused + 1, exc
+                    if refused >= 3:
+                        return
+                except Exception as exc:
+                    last = exc
+                await asyncio.sleep(0.12)
+            logger.warning("The volume could not be sent to the running CamillaDSP (%s); it is used from the next stream on.", last)
             return
 
         if not self.running:
