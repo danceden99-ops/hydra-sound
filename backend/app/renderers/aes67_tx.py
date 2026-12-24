@@ -181,13 +181,27 @@ def build_sender_report(ssrc: int, rtp_timestamp: int, clock_ns: int, packets: i
         octets & 0xFFFFFFFF,
     )
 
-_active_tx: AES67Transmitter | None = None
+_bus_txs: dict[str, AES67Transmitter] = {}  # Multichannel output name -> running sender
+_active_tx: AES67Transmitter | None = None  # the DBA link's sender
+
+
+class _BusLog(logging.LoggerAdapter):
+    """Says which Multichannel output a sender's log lines are about."""
+
+    def process(self, msg, kwargs):
+        text = str(msg).replace("sent to the rear", "sent to the remote box").replace("the rear gets", "the remote box gets")
+        return f"[{self.extra['label']}] {text}", kwargs
 
 
 def active_transmitter_status() -> dict | None:
     """Status of the running DBA AES67 sender (for the log header), or None."""
     tx = _active_tx
     return tx.get_status() if tx is not None and tx._running else None
+
+
+def bus_transmitter_status() -> dict[str, dict]:
+    """Status of the running Multichannel AES67 senders (for the log header)."""
+    return {label: tx.get_status() for label, tx in list(_bus_txs.items()) if tx._running}
 
 
 def tee_pcm_to_s32(pcm: bytes, channels: int, bits: int, frame_bytes: int) -> bytes:
@@ -240,6 +254,8 @@ class AES67Transmitter:
         self._sock: socket.socket | None = None
         self._tee_rx: socket.socket | None = None
         self._tee_path = ""
+        self._label = ""  # Multichannel output this sender belongs to; "" = the DBA link
+        self._dac_device = ""  # Multichannel: the DAC whose play times are reported
         self._source = ""
         self._tee_stats: dict = {}
         self._ssrc = random.randint(1, 0xFFFFFFFF)
@@ -257,14 +273,24 @@ class AES67Transmitter:
         origin_ip: str = "127.0.0.1",
         ptp_gm_id: str = "",
         stream_name: str = "Hydra Sound DBA Master",
+        *,
+        tee_socket: str = "",
+        dac_device: str = "",
+        label: str = "",
     ) -> bool:
         """Start streaming the Master's post-DSP audio as AES67 multicast.
 
         ``capture_device="tee"`` (the DBA Master default) receives the copy of the DAC stream
         from the ALSA tee (scripts/dba_tee_sink.py); any other value is an ALSA capture device
-        recorded with arecord.
+        recorded with arecord. A Multichannel output passes its own ``tee_socket``, the DAC of
+        this box (``dac_device``) and a ``label`` for the log.
         """
         self.stop()
+        self._label = label
+        self._dac_device = dac_device
+        self.signal.label = f"AES67 TX ({label or 'DBA link'})"
+        if label:
+            _bus_txs[label] = self
         use_tee = capture_device == TEE_SOURCE
         arecord_bin = shutil.which("arecord")
         if not use_tee and not arecord_bin:
@@ -318,7 +344,7 @@ class AES67Transmitter:
             return False
 
         if use_tee:
-            return self._start_tee(sock, dba_cfg, rate, frames_per_pkt, encoding, sdp, origin_ip)
+            return self._start_tee(sock, dba_cfg, rate, frames_per_pkt, encoding, sdp, origin_ip, tee_socket)
 
         try:
             proc = subprocess.Popen(
@@ -352,7 +378,8 @@ class AES67Transmitter:
         self._stop_event.clear()
         self.signal.reset()
         global _active_tx
-        _active_tx = self
+        if not label:
+            _active_tx = self
         with self._lock:
             self._source = f"arecord {capture_device}"
             self._sock = sock
@@ -444,12 +471,14 @@ class AES67Transmitter:
         encoding: str,
         sdp: str,
         origin_ip: str,
+        tee_socket: str = "",
     ) -> bool:
         from app.audio.camilladsp import DBA_TEE_SOCKET
 
-        path = str(DBA_TEE_SOCKET)
+        path = tee_socket or str(DBA_TEE_SOCKET)
+        log = _BusLog(logger, {"label": self._label}) if self._label else logger
         try:
-            DBA_TEE_SOCKET.parent.mkdir(parents=True, exist_ok=True)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             try:
                 os.unlink(path)
             except FileNotFoundError:
@@ -470,13 +499,19 @@ class AES67Transmitter:
             return False
         self._stop_event.clear()
         self.signal.reset()
-        self.signal.hint = (
-            "The sender receives the Master's post-DSP audio from the DAC tee (hydra_dba_out -> "
-            f"{path}); no audio is arriving, so the rear DBA slave receives nothing. Check the "
-            "'DBA Master tee' and 'AES67 TX tee' log lines."
-        )
         global _active_tx
-        _active_tx = self
+        if self._label:
+            self.signal.hint = (
+                f"No audio reaches the sender of the Multichannel output '{self._label}' ({path}). Check that the "
+                "playing input is routed to it."
+            )
+        else:
+            self.signal.hint = (
+                "The sender receives the Master's post-DSP audio from the DAC tee (hydra_dba_out -> "
+                f"{path}); no audio is arriving, so the rear DBA slave receives nothing. Check the "
+                "'DBA Master tee' and 'AES67 TX tee' log lines."
+            )
+            _active_tx = self
         with self._lock:
             self._sock = sock
             self._tee_rx = rx
@@ -498,7 +533,7 @@ class AES67Transmitter:
         self._tx_thread.start()
         self._sap_thread = threading.Thread(target=self._sap_loop, args=(origin_ip, sdp), daemon=True, name="aes67-tx-sap")
         self._sap_thread.start()
-        logger.info(
+        log.info(
             "AES67 TX started -> %s:%d (%d Hz, %s, %.2f ms ptime), source: DAC tee via %s",
             dest[0],
             dest[1],
@@ -508,6 +543,13 @@ class AES67Transmitter:
             path,
         )
         return True
+
+    def _front_dac(self) -> str:
+        """The DAC that plays this box's own speakers."""
+        if self._dac_device:
+            return self._dac_device
+        cfg = dba_tee_config()
+        return cfg.audio.device_id if cfg is not None else ""
 
     def _tee_loop(
         self,
@@ -520,6 +562,7 @@ class AES67Transmitter:
         clock=time.monotonic,
     ) -> None:
         """Receive the DAC copy from the tee sink and send it as RTP, re-stamping each new stream from PTP."""
+        log = _BusLog(logger, {"label": self._label}) if self._label else logger
         pkt_bytes = frames_per_pkt * 2 * 4  # stereo S32_LE
         buf = bytearray()
         ts = 0
@@ -532,8 +575,8 @@ class AES67Transmitter:
         lag = None  # {"t0", "next", "last"} while the tee lag can be measured
 
         def log_lag(now: float) -> None:
-            cfg = dba_tee_config()
-            dac = read_dac_status(cfg.audio.device_id) if cfg is not None else None
+            device = self._front_dac()
+            dac = read_dac_status(device) if device else None
             if dac is None or not dac.running or dac.rate != rate:
                 return
             lag["samples"].append((lag["t0"] - clock()) * 1000.0 + dac.hw_ptr * 1000.0 / rate)
@@ -548,7 +591,7 @@ class AES67Transmitter:
                 lag["said"] = now
                 lag["next"] = now + TEE_STATS_EVERY_S
                 lag["last"] = ms
-                logger.info(
+                log.info(
                     "AES67 TX tee timing: the timestamps sent to the rear are %.1f ms behind the front DAC "
                     "(tee block %d frames; DAC period %d, buffer %d frames)",
                     ms,
@@ -577,7 +620,7 @@ class AES67Transmitter:
             ahead = (fast["next"] - dac.played) * 1000.0 / rate
             if clock() - st["t0"] > 1.0 and (fast["ahead"] is None or ahead < fast["ahead"] - 5.0):
                 fast["ahead"] = ahead
-                logger.info(
+                log.info(
                     "AES67 TX tee timing: the rear gets the audio %.0f ms before the front DAC plays it "
                     "(tee block %d frames; DAC period %d, buffer %d frames)",
                     ahead,
@@ -596,7 +639,7 @@ class AES67Transmitter:
             max_peak = st.get("max_peak_dbfs")
             if isinstance(cur_peak, (int, float)) and (max_peak is None or cur_peak > max_peak):
                 max_peak = cur_peak
-            logger.info(
+            log.info(
                 "AES67 TX tee: audio stopped (%s) after %.1fs: %d packets, %.1fs of audio, largest gap between "
                 "tee chunks %.0f ms, %d chunks, peak %s dBFS (session max %s dBFS)",
                 why,
@@ -609,7 +652,7 @@ class AES67Transmitter:
                 f"{max_peak:.1f}" if isinstance(max_peak, (int, float)) else None,
             )
             if fast["holes"]:
-                logger.warning("AES67 TX tee: %d time(s) the sender was too slow and lost a block", fast["holes"])
+                log.warning("AES67 TX tee: %d time(s) the sender was too slow and lost a block", fast["holes"])
                 fast["holes"] = 0
             with self._lock:
                 self._tee_stats["state"] = f"idle ({why})"
@@ -622,7 +665,7 @@ class AES67Transmitter:
                 data = None
             except OSError as exc:
                 if not self._stop_event.is_set():
-                    logger.warning("AES67 TX tee: receive failed: %s", exc)
+                    log.warning("AES67 TX tee: receive failed: %s", exc)
                 break
             now = clock()
             if data is None or not data:
@@ -632,7 +675,7 @@ class AES67Transmitter:
             kind = data[:1]
             if kind == b"L":
                 text = data[1:].decode("utf-8", "replace")
-                logger.info("AES67 TX tee: %s", text)
+                log.info("AES67 TX tee: %s", text)
                 if "tee open" in text:
                     fresh_tee, lag = True, None
                 continue
@@ -650,7 +693,7 @@ class AES67Transmitter:
                 key = (in_rate, ch, bits, frame_bytes)
                 if key not in warned_formats:
                     warned_formats.add(key)
-                    logger.warning(
+                    log.warning(
                         "AES67 TX tee: the DAC plays %d Hz but the AES67 link is %d Hz; this audio is NOT sent "
                         "(the Master DSP should resample to %d Hz).",
                         in_rate,
@@ -664,7 +707,7 @@ class AES67Transmitter:
                 key = ("bad", in_rate, ch, bits, frame_bytes)
                 if key not in warned_formats:
                     warned_formats.add(key)
-                    logger.warning("AES67 TX tee: cannot use this audio: %s", exc)
+                    log.warning("AES67 TX tee: cannot use this audio: %s", exc)
                 continue
             restarted = bool(where) and where[0] != fast["id"]
             if streaming and (restarted or now - last_rx > TEE_GAP_S):
@@ -675,12 +718,11 @@ class AES67Transmitter:
                 buf.clear()
                 if where:
                     if restarted:
-                        cfg = dba_tee_config()
                         fast.update(
                             id=where[0],
                             base=ts - where[1],
                             next=where[1],
-                            device=cfg.audio.device_id if cfg is not None else "",
+                            device=self._front_dac(),
                             next_sr=0.0,
                             ahead=None,
                             holes=0,
@@ -702,7 +744,7 @@ class AES67Transmitter:
                 with self._lock:
                     self._tee_stats["streams"] += 1
                     self._tee_stats["state"] = "streaming"
-                logger.info(
+                log.info(
                     "AES67 TX tee: audio started (%d Hz, %d ch, %d-bit from the DAC tee) -> %s:%d, RTP ts from PTP",
                     in_rate,
                     ch,
@@ -758,7 +800,7 @@ class AES67Transmitter:
                 next_stats = now + TEE_STATS_EVERY_S
                 cur_peak = self.signal.status().get("peak_dbfs")
                 max_peak = st.get("max_peak_dbfs")
-                logger.info(
+                log.info(
                     "AES67 TX tee: streaming %.0fs: %d packets, %.1fs of audio, largest gap between tee chunks "
                     "%.0f ms, peak %s dBFS (session max %s dBFS)",
                     now - st["t0"],
@@ -826,6 +868,8 @@ class AES67Transmitter:
         global _active_tx
         if _active_tx is self:
             _active_tx = None
+        if _bus_txs.get(self._label) is self:
+            del _bus_txs[self._label]
         with self._lock:
             self._running = False
 

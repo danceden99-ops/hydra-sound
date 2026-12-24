@@ -50,7 +50,7 @@ def test_clock_line_ignores_one_bad_reading_but_follows_a_jump() -> None:
         line.add(i * 4800, i * 0.05)
     assert line.add(50 * 4800, 2.5 + 0.02) is False
     assert line.time_of(50 * 4800) == pytest.approx(2.5, abs=1e-6)
-    results = [line.add(i * 4800, i * 0.05 + 0.1) for i in range(51, 56)]
+    results = [line.add(i * 4800, i * 0.05 + 0.1) for i in range(51, 65)]
     assert results.count(True) == 1
     assert line.time_of(56 * 4800) == pytest.approx(2.9, abs=1e-6)
 
@@ -356,3 +356,92 @@ def test_timing_line_describes_jumps() -> None:
     assert "Master reports 0.80 ms (1 refused)" in note
     assert "-12 ppm" in note
     assert rear_receiver._jump_note({}) == ""
+
+
+def _sub_cfg(**mc) -> HydraConfig:
+    cfg = HydraConfig()
+    cfg.renderers.aes67.enabled = cfg.renderers.aes67.sub_receiver = True
+    cfg.renderers.aes67.sample_rate = 48000
+    cfg.audio.device_id = "hw:0,0"
+    if mc:
+        cfg = HydraConfig.model_validate({**cfg.model_dump(), **mc})
+    return cfg
+
+
+def test_sub_receiver_has_no_dba_filters(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    cfg = _sub_cfg()
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
+    cfg.audio.resample_enabled = True
+    cfg.volume.mode = "software"
+    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, dict)
+    args = EngineConfig(**json.loads(rec._args()))
+    assert args.need_reports and args.device == "hw:0,0" and args.rate == 48000
+    text = (tmp_path / "camilladsp.yml").read_text()
+    assert "dba_" not in text and "$" not in text
+    assert "resampler" not in text and "capture_samplerate" not in text and "samplerate: 48000" in text
+    assert "master_volume" in text
+
+
+def test_sub_receiver_plays_to_a_pair_of_a_multichannel_interface(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(rear_receiver.shutil, "which", lambda _n: "/usr/bin/camilladsp")
+    monkeypatch.setattr(rear_receiver, "card_dir", lambda _d: Path("/"))
+    cfg = _sub_cfg(
+        multichannel={"enabled": True, "device_id": "hw:4,0", "device_channels": 6, "matrix": {"input_a": ["bus1"], "input_b": []}},
+        outputs=[{"id": "bus1", "channel_offset": 2}],
+    )
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
+    assert rear_receiver.engine_available(cfg) == ""
+    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, dict)
+    assert EngineConfig(**json.loads(rec._args())).device == "hw:4,0"
+    text = (tmp_path / "camilladsp.yml").read_text()
+    assert "channels: 6" in text and "dest: 2" in text and "dest: 3" in text and "dest: 0" not in text
+    cfg.outputs[0].transport = "aes67"
+    assert "sends AES67 too" in rear_receiver.engine_available(cfg)
+
+
+def test_sub_receiver_gives_up_without_play_time_reports() -> None:
+    said: list[dict] = []
+    eng = Engine(
+        EngineConfig("239.1.1.1", 5004, 48000, 24, 2, "x", ["c"], 512, need_reports=True), emit=lambda **ev: said.append(ev)
+    )
+    eng.streaming = True
+    eng.stream_t0 = 0.0
+    eng._check_reports(4.0)
+    assert not said
+    eng.wrong_clock = 40.0  # PTP has not set the clock yet: wait, do not give up
+    eng._check_reports(6.0)
+    assert said[-1]["ev"] == "note" and "40 s" in said[-1]["text"]
+    eng.wrong_clock = None
+    eng._check_reports(12.0)
+    assert said[-1]["ev"] == "no_reports"
+    said.clear()
+    eng._check_reports(20.0)
+    assert not said
+
+
+def test_only_a_standalone_box_is_a_sub_receiver(monkeypatch) -> None:
+    started: list[str] = []
+    monkeypatch.setattr("app.renderers.netaudio.NetworkAudioRenderer.start", lambda *_a: started.append("old") or True)
+    cfg = _sub_cfg()
+    cfg.system.node_role = "master"
+    AES67Renderer().start(cfg, "camilladsp")
+    assert started == ["old"]
+
+
+def test_clock_line_is_not_moved_by_bursts_of_late_readings() -> None:
+    """An ODROID-C2 reports its DAC position 3-8 ms late for tens of ms at a time."""
+    rng = np.random.default_rng(3)
+    line = ClockLine(RATE, 8.0)
+    late_until, late, worst, moved = -1.0, 0.0, 0.0, 0
+    for i in range(4000):
+        t = i * 0.013
+        if t > late_until + 0.15 and rng.random() < 0.02:
+            late_until, late = t + rng.uniform(0.02, 0.08), rng.uniform(0.003, 0.008)
+        true = t * RATE * (1 + 50e-6)
+        moved += line.add(true - (late if t < late_until else 0.0) * RATE, t)
+        if t > 4.0:
+            worst = max(worst, abs(line.time_of(true) - t))
+    assert moved == 0
+    assert worst < 0.0002

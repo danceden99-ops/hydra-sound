@@ -14,6 +14,10 @@
  * first_frame counts exactly like the DAC's own hw_ptr.
  *
  * asound.conf: pcm.x { type hydratee  slave.pcm "hw:1,0"  socket "/run/hydrasound/dba_tee.sock" }
+ *
+ * Multichannel: the PCM has 2 more channels per remote output than the DAC. Those pairs only go to
+ * their own socket, the DAC never sees them:
+ *   pcm.x { type hydratee  slave.pcm "hw:4,0"  slave_channels 8  sockets { 0 "a.sock" 1 "b.sock" } }
  * Built on the box by app/audio/native.py.
  */
 #include <alsa/asoundlib.h>
@@ -30,11 +34,14 @@
 #define HDR 23
 #define MAX_FRAMES 2048
 #define MAX_FRAME_BYTES 32
+#define MAX_TAPS 8
 
 typedef struct {
 	snd_pcm_extplug_t ext;
 	int fd;
-	struct sockaddr_un addr;
+	struct sockaddr_un addr[MAX_TAPS];
+	int taps;	     /* remote outputs; 0 = copy the DAC's own channels to addr[0] */
+	unsigned int dac_ch; /* with taps: channels that go to the DAC */
 	uint32_t stream;
 	uint64_t pos;
 	unsigned char msg[HDR + MAX_FRAMES * MAX_FRAME_BYTES];
@@ -46,10 +53,11 @@ static void put(unsigned char *p, uint64_t v, int n)
 		p[i] = (unsigned char)(v >> (8 * i));
 }
 
-static void send_copy(tee_t *t, const snd_pcm_channel_area_t *src, snd_pcm_uframes_t off, snd_pcm_uframes_t size)
+static void send_copy(tee_t *t, const struct sockaddr_un *to, const snd_pcm_channel_area_t *src, unsigned int ch,
+		      snd_pcm_uframes_t off, snd_pcm_uframes_t size)
 {
 	int width = snd_pcm_format_physical_width(t->ext.format) / 8;
-	unsigned int ch = t->ext.channels, frame = width * ch;
+	unsigned int frame = width * ch;
 
 	if (t->fd < 0 || width <= 0 || frame == 0 || frame > MAX_FRAME_BYTES)
 		return;
@@ -70,8 +78,8 @@ static void send_copy(tee_t *t, const snd_pcm_channel_area_t *src, snd_pcm_ufram
 				memcpy(d, s, width);
 		}
 		put(t->msg + 15, t->pos + done, 8);
-		(void)!sendto(t->fd, t->msg, HDR + n * frame, MSG_DONTWAIT | MSG_NOSIGNAL, (struct sockaddr *)&t->addr,
-			      sizeof(t->addr));
+		(void)!sendto(t->fd, t->msg, HDR + n * frame, MSG_DONTWAIT | MSG_NOSIGNAL, (const struct sockaddr *)to,
+			      sizeof(*to));
 		done += n;
 	}
 }
@@ -82,8 +90,14 @@ static snd_pcm_sframes_t tee_transfer(snd_pcm_extplug_t *ext, const snd_pcm_chan
 {
 	tee_t *t = ext->private_data;
 
-	snd_pcm_areas_copy(dst, dst_off, src, src_off, ext->channels, size, ext->format);
-	send_copy(t, src, src_off, size);
+	if (t->taps) {
+		snd_pcm_areas_copy(dst, dst_off, src, src_off, t->dac_ch, size, ext->format);
+		for (int i = 0; i < t->taps; i++)
+			send_copy(t, &t->addr[i], src + t->dac_ch + 2 * i, 2, src_off, size);
+	} else {
+		snd_pcm_areas_copy(dst, dst_off, src, src_off, ext->channels, size, ext->format);
+		send_copy(t, &t->addr[0], src, ext->channels, src_off, size);
+	}
 	t->pos += size;
 	return size;
 }
@@ -113,10 +127,17 @@ static const snd_pcm_extplug_callback_t tee_callback = {
 	.close = tee_close,
 };
 
+static void set_addr(struct sockaddr_un *a, const char *path)
+{
+	a->sun_family = AF_UNIX;
+	strncpy(a->sun_path, path, sizeof(a->sun_path) - 1);
+}
+
 SND_PCM_PLUGIN_DEFINE_FUNC(hydratee)
 {
 	snd_config_iterator_t i, next;
-	snd_config_t *slave = NULL;
+	snd_config_t *slave = NULL, *sockets = NULL;
+	long dac_ch = 0;
 	const char *path = "/run/hydrasound/dba_tee.sock";
 	struct timespec now;
 	tee_t *t;
@@ -135,6 +156,12 @@ SND_PCM_PLUGIN_DEFINE_FUNC(hydratee)
 		}
 		if (!strcmp(id, "socket") && snd_config_get_string(n, &path) >= 0)
 			continue;
+		if (!strcmp(id, "slave_channels") && snd_config_get_integer(n, &dac_ch) >= 0)
+			continue;
+		if (!strcmp(id, "sockets") && snd_config_get_type(n) == SND_CONFIG_TYPE_COMPOUND) {
+			sockets = n;
+			continue;
+		}
 		SNDERR("hydratee: unknown field %s", id);
 		return -EINVAL;
 	}
@@ -148,8 +175,25 @@ SND_PCM_PLUGIN_DEFINE_FUNC(hydratee)
 	clock_gettime(CLOCK_REALTIME, &now);
 	t->stream = (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000) << 8;
 	t->msg[0] = 'B';
-	t->addr.sun_family = AF_UNIX;
-	strncpy(t->addr.sun_path, path, sizeof(t->addr.sun_path) - 1);
+	set_addr(&t->addr[0], path);
+	if (sockets) {
+		snd_config_for_each(i, next, sockets) {
+			const char *p;
+
+			if (t->taps == MAX_TAPS || snd_config_get_string(snd_config_iterator_entry(i), &p) < 0) {
+				SNDERR("hydratee: bad sockets list");
+				free(t);
+				return -EINVAL;
+			}
+			set_addr(&t->addr[t->taps++], p);
+		}
+		if (!t->taps || dac_ch < 1 || dac_ch > 64) {
+			SNDERR("hydratee: sockets need slave_channels");
+			free(t);
+			return -EINVAL;
+		}
+		t->dac_ch = dac_ch;
+	}
 	t->fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	t->ext.version = SND_PCM_EXTPLUG_VERSION;
 	t->ext.name = "Hydra Sound tee";
@@ -162,9 +206,14 @@ SND_PCM_PLUGIN_DEFINE_FUNC(hydratee)
 		free(t);
 		return err;
 	}
-	/* The copy must be what the DAC gets: same channels and format on both sides. */
+	/* The copy must be what the DAC gets: same format (and channels, without taps) on both sides. */
 	snd_pcm_extplug_set_param_link(&t->ext, SND_PCM_EXTPLUG_HW_FORMAT, 1);
-	snd_pcm_extplug_set_param_link(&t->ext, SND_PCM_EXTPLUG_HW_CHANNELS, 1);
+	if (t->taps) {
+		snd_pcm_extplug_set_param(&t->ext, SND_PCM_EXTPLUG_HW_CHANNELS, t->dac_ch + 2 * t->taps);
+		snd_pcm_extplug_set_slave_param(&t->ext, SND_PCM_EXTPLUG_HW_CHANNELS, t->dac_ch);
+	} else {
+		snd_pcm_extplug_set_param_link(&t->ext, SND_PCM_EXTPLUG_HW_CHANNELS, 1);
+	}
 	*pcmp = t->ext.pcm;
 	return 0;
 }

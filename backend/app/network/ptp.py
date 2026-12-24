@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
-from app.config import PTPConfig
+from app.config import PTPConfig, is_sub_receiver
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +184,22 @@ def render_ptp4l_config(
         "logSyncInterval         -3\n"
         "logMinDelayReqInterval  -3\n"
     )
+
+
+def wanted_role(cfg) -> str:
+    """The PTP role this box needs: "master", "slave_dba" (a slave clock) or "standalone" (no PTP).
+
+    DBA boxes follow their DBA role and the PTP switch. Otherwise a subwoofer receiver needs the
+    sender's clock, and a box whose Multichannel outputs feed such receivers has to provide it.
+    """
+    role = cfg.system.node_role
+    if role in ("master", "slave_dba"):
+        return role if cfg.ptp.enabled else "standalone"
+    if is_sub_receiver(cfg):
+        return "slave_dba"
+    if cfg.multichannel.enabled and any(b.transport == "aes67" for b in cfg.outputs):
+        return "master"
+    return "standalone"
 
 
 _started_manager: PTPManager | None = None
@@ -396,6 +412,18 @@ class PTPManager:
                 self._status.timing_mode = "Jitter Buffer Fallback"
                 self._status.error = str(exc)
             return False
+
+    def sync(self, cfg) -> None:
+        """Start, keep or stop PTP so that it matches the settings (a running, matching one is left alone)."""
+        role = wanted_role(cfg)
+        with self._lock:
+            running = self._ptp4l_proc is not None and self._ptp4l_proc.poll() is None
+            same = (self._role, self._interface, self._domain) == (role, resolve_ptp_interface(cfg.ptp.interface), cfg.ptp.domain)
+        if role == "standalone":
+            if running:
+                self.stop()
+        elif not (running and same):
+            self.start(cfg.ptp.model_copy(update={"enabled": True}), role)
 
     def stop(self) -> None:
         for proc_attr in ("_phc2sys_proc", "_ptp4l_proc"):

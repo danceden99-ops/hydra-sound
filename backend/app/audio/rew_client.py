@@ -182,6 +182,18 @@ class REWClient:
             res.raise_for_status()
             return _normalize_measurements_payload(res.json())
 
+    async def get_impulse_response(self, uuid: str) -> dict[str, Any]:
+        """REW's ImpulseResponse object (Base64 samples, sampleRate, startTime), unwindowed."""
+        import httpx
+
+        async with httpx.AsyncClient(timeout=max(20.0, self.timeout)) as client:
+            res = await client.get(
+                f"{self.base_url}/measurements/{uuid}/impulse-response",
+                params={"windowed": "false", "normalised": "false"},
+            )
+            res.raise_for_status()
+            return res.json()
+
     async def get_frequency_response(
         self, uuid: str, f_start: float = 15.0, f_end: float = 20000.0
     ) -> dict[str, list[float]]:

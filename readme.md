@@ -8,7 +8,7 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v6.8.24)
+## Web interface (v6.8.25)
 
 Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
@@ -84,7 +84,12 @@ Since v6.4.0–v6.8.7 the interface also includes:
 - **Room & Speaker EQ (Off by Default):**
   - **Bit-Perfect Default:** Room EQ is **Off** on fresh installs and never engages CamillaDSP unless explicitly enabled in the Web GUI.
   - **Hybrid Web GUI:** Compact `Room EQ: [ Off ▾ ]` A/B switcher on the main dashboard plus a dedicated **Room EQ** tab with preset management, per-channel (`Both` / `Left` / `Right`) parametric Biquad editor (`Peaking`, `LowShelf`, `HighShelf`, `Lowpass`, `Highpass`), per-channel delay (`ms`), and a live `20 Hz – 20 kHz` frequency-response preview chart.
-  - **REW Filter & Measurement Import + Auto-EQ:** Import REW CamillaDSP YAML or Filter `.txt` exports directly, or import REW `.txt`/`.frd` measurements to generate cut-biased, null-safe Biquad filters against **Harman In-Room** or **Flat** targets using variable octave smoothing (`1/12`, `1/6`, `1/3`).
+  - **REW Filter & Measurement Import + Auto-EQ:** Import REW CamillaDSP YAML or Filter `.txt` exports directly, fetch measurements over the LAN via REW's Web Services API (port `4735`), or upload REW `.txt`/`.frd` measurements to generate cut-biased, null-safe Biquad filters against **Harman In-Room** or **Flat** targets using variable octave smoothing (`1/12`, `1/6`, `1/3`).
+    - To make REW accessible over the LAN for remote API access from Hydra Sound, start REW on Windows with:
+      ```powershell
+      & "C:\Program Files\REW\roomeqwizard.exe" -api -host "0.0.0.0"
+      ```
+    - With `0.0.0.0`, any device on the network can read and control REW, so use it only on a trusted home network.
   - **FIR Convolution (rePhase / DecayCore):** Import mono/stereo `.wav`, `.txt`, or `.bin` FIR impulses from rePhase or DecayCore (up to 65,536 taps) for speaker phase/amplitude linearization, with automatic `AsyncSinc` sample-rate alignment when stream rates differ.
   - **FIR Compatibility Check:** Choosing a file runs a dry-run check that flags unsupported WAV encodings, too many taps, wrong text/bin formats, mono-for-stereo imports, left/right sample-rate or timing mismatches, high latency, truncated filters, clipping and large boosts. Each problem comes with how to fix it in the exporting tool; blocking problems stop the import.
   - **Fail-Closed Headroom Protection:** Automatically prepends negative headroom `Gain` (`-(max_boost + 0.1) dB`) ahead of EQ, plus the configurable **DSP Headroom** (default 3 dB, see below), and applies `Flat` TPDF `Dither` at the end of CamillaDSP's 64-bit float pipeline. There is no hard limiter: any remaining over is reported as clipped samples in the status bar.
@@ -293,6 +298,12 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    - Once synced, the Slave Web GUI automatically simplifies: Master-managed tabs (**Audio & DSP**, **Room EQ**, **Volume Settings**, **Services & Updates**, **IR Remote**) are locked/hidden, and on **Now Playing** only **AES67** remains active while other streaming service badges are greyed out.
    - Run **Calibrate → DBA wizard**. Step 2 takes the room dimensions (**in feet** by default; **meters** if you change **Maintain → System → Length unit**). Step 4 (Measure) walks through the REW sweeps, or you can tick **I already have my REW measurements: skip measuring** if you measured before. Step 5 (Analyze) takes the three REW `.txt` sweeps, or analyzes the sweeps **already stored on Hydra Sound** (they persist on the box together with their file names, so you can re-run the analysis without measuring or uploading again). Accepting the analysis applies the filters to Master and Slave. The active filters are listed under **Maintain → Logs & health → Active DSP**.
    - **REW Measurement Order (DBA First, Room EQ / FIR Second):** Always take the Left/Right REW sweeps used for the DBA Analyzer with **Room EQ / FIR bypassed (Off)** so the analyzer sees the room's true uncorrected longitudinal modes and avoids double-correcting bass peaks. Once DBA delay, trim, and LPF are finalized and active, take a fresh REW measurement to generate your Front **Room EQ / FIR** preset so it only corrects what remains after DBA.
+   - **Delay Optimizer (Analyze step):** Reads three sweeps from REW over the LAN (front left, front right, and the rear sub alone, all with the same acoustic timing reference and volume), tries thousands of rear delay, trim and polarity settings in software, and recommends the one with the most even and shortest bass at the listening position. After applying it, one more sweep checks the prediction. The sweeps stay on the box, so it can be run again without measuring.
+   - **AES67 Subwoofers Without DBA:** On a box that only feeds a subwoofer, turn on **Configure → Sources → AES67 → Subwoofer receiver (low delay)**. See [docs/MULTICHANNEL.md](docs/MULTICHANNEL.md).
+   - **REW Remote API Access Over LAN (Windows):** To make REW accessible on your local network for remote API access, launch REW with:
+     ```bat
+     "C:\Program Files\REW\roomeqwizard.exe" -api -host "0.0.0.0"
+     ```
    - **Reboot Persistence:** Both Master and Slave roles, pairing, and active DBA state persist across reboots—the Master automatically restarts `linuxptp` and Master DBA AES67 TX on boot, and the Slave automatically rejoins PTP sync and listens for the AES67 stream.
    - To return to normal non-DBA listening, turn DBA off on the Master (**Configure → Network & sync**); this also deletes the saved sweeps and filters.
 

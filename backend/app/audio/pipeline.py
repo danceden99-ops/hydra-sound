@@ -13,6 +13,7 @@ import logging
 from app.audio.alsa import is_usb_audio_device
 from app.audio.camilladsp import (
     CamillaDSPManager,
+    aes67_sub_config,
     dba_slave_config,
     dba_tee_config,
     has_alsa_cdsp,
@@ -53,6 +54,8 @@ class AudioPipelineManager:
             return True  # the routing matrix always runs in CamillaDSP
         if dba_slave_config() is not None:
             return True  # the rear DBA filters (delay, trim, low-pass, PEQ) run in CamillaDSP
+        if aes67_sub_config() is not None:
+            return True  # the low-delay receiver always plays through CamillaDSP
         if dba_tee_config() is not None:
             return True  # the DBA Master copies its output to the AES67 sender's loopback
         return bool(

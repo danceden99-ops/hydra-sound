@@ -36,7 +36,7 @@ from app.audio.aes67 import (
     parse_sdp,
     signed_diff,
 )
-from app.config import AES67Config, HydraConfig
+from app.config import AES67Config, HydraConfig, is_sub_receiver
 from app.network.ptp import read_local_clock
 from app.renderers.base import RendererMetadata
 from app.renderers.netaudio import MAX_LOSS_FILL_PACKETS, NetworkAudioRenderer
@@ -350,13 +350,16 @@ class AES67Renderer(NetworkAudioRenderer):
         return sorted(items, key=lambda e: (e["name"].lower(), e["group"]))
 
     # ------------------------------------------------------------------
-    # Low-delay receiver (DBA rear node), see rear_engine.py
+    # Low-delay receiver (DBA rear node or subwoofer receiver), see rear_engine.py
     # ------------------------------------------------------------------
 
     def start(self, cfg: HydraConfig, alsa_device: str) -> bool:
         rc = cfg.renderers.aes67
         self._suspended = False
-        if not (rc.enabled and rc.ptp_synced and cfg.system.node_role == "slave_dba") or self._engine_failed:
+        rear = rc.enabled and rc.ptp_synced and cfg.system.node_role == "slave_dba"
+        if not (rear or is_sub_receiver(cfg)) or self._engine_failed:
+            if rc.enabled and rc.sub_receiver and cfg.system.node_role == "master":
+                logger.warning("[aes67] a DBA Master cannot also be a subwoofer receiver; using the normal receiver")
             return super().start(cfg, alsa_device)
         why = engine_available(cfg)
         try:
@@ -364,7 +367,7 @@ class AES67Renderer(NetworkAudioRenderer):
         except SDPError as exc:
             why = f"stream settings invalid: {exc}"
         if why:
-            logger.warning("[aes67] using the older receiver, which plays about half a second late: %s", why)
+            logger.warning("[aes67] using the older receiver, which plays late: %s", why)
             return super().start(cfg, alsa_device)
         self.stop()
         self._stopping = False
@@ -401,9 +404,10 @@ class AES67Renderer(NetworkAudioRenderer):
                     "title": f"AES67 stream '{stream.name}'",
                 }
             )
-            check = threading.Timer(3.0, check_running_rear_dsp, args=(cfg,))
-            check.daemon = True
-            check.start()
+            if cfg.system.node_role == "slave_dba":
+                check = threading.Timer(3.0, check_running_rear_dsp, args=(cfg,))
+                check.daemon = True
+                check.start()
         elif kind == "end":
             logger.info("[aes67] stream ended")
             self._post_async({"event": "stop"})

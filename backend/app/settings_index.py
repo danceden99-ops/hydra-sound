@@ -132,6 +132,8 @@ LABELS: dict[str, tuple[str, str]] = {
     "renderers.aes67.latency_ms": ("AES67 jitter buffer", ""),
     "renderers.aes67.rate_match": ("AES67: follow the sender's clock", "Plays a few hundred ppm faster/slower only while the buffer drifts. Not used when locked to PTP."),
     "renderers.aes67.ptp_synced": ("Lock AES67 playout to PTP", ""),
+    "renderers.aes67.sub_receiver": ("AES67 subwoofer receiver (low delay)", "Plays a few ms after the sending Hydra Sound box's own speakers. This box then plays nothing else."),
+    "renderers.aes67.ptp_link_offset_ms": ("AES67: play after the front speakers by", ""),
     "renderers.usb_input.route_to_output": ("Play the input through this box's output", ""),
     "renderers.usb_input.forward_aes67": ("Send the input to the network as AES67", ""),
     "outputs.bus1.device.device_id": ("Output device (DAC)", ""),

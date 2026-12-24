@@ -262,6 +262,9 @@ class AES67Config(BaseModel):
     # Deterministic PTP playout mode (used by DBA Slave or PTP-locked AES67).
     ptp_synced: bool = False
     ptp_link_offset_ms: float = Field(default=3.0, ge=0.5, le=50.0)
+    # Low-delay subwoofer receiver: this box only plays this stream, keeps its output open and plays
+    # ``ptp_link_offset_ms`` after the sending Hydra's own speakers (see renderers/rear_engine.py).
+    sub_receiver: bool = False
     # Follow the sender's clock in jitter-buffer mode (see VBANConfig.rate_match). Never used
     # while playout is PTP-locked: there the sample clocks are already shared.
     rate_match: bool = True
@@ -1126,3 +1129,14 @@ class ConfigStore:
         self._config = config
         self._write(config)
         return self._config
+
+
+def is_sub_receiver(cfg) -> bool:
+    """This box is a low-delay AES67 subwoofer receiver (a DBA rear node or Master never is)."""
+    rc = getattr(getattr(cfg, "renderers", None), "aes67", None)
+    return bool(
+        rc is not None
+        and getattr(rc, "enabled", False)
+        and getattr(rc, "sub_receiver", False)
+        and getattr(getattr(cfg, "system", None), "node_role", "") == "standalone"
+    )

@@ -157,6 +157,9 @@ a.btn { text-decoration: none; display: inline-block; }
 .eq-chart line.grid.zero { stroke: var(--muted); } .eq-headroom { margin-left: auto; }
 .nullvals { display: flex; gap: 18px; font-size: 1.05rem; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
 figure { margin: 12px 0; }
+.opt-scroll { overflow-x: auto; }
+.opt-table { border-collapse: collapse; margin: 8px 0; font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.opt-table th, .opt-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
 
 /* room eq */
 .tabs { margin-bottom: 12px; }

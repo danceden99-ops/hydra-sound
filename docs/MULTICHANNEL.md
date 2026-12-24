@@ -57,8 +57,14 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
 
 ## Remote buses (AES67)
 - Each AES67 bus sends a stereo stream to its multicast group. On the remote Hydra box, set **Configure → Sources → AES67 receiver** to that group and port.
-- On the Master, the bus's audio leaves CamillaDSP through the ALSA loopback (`hw:Loopback,0,N`, N = 2, 3, ...). That bus's AES67 sender records it from `hw:Loopback,1,N`. CamillaDSP plays to `hydra_out`, an ALSA `multi` device (the multichannel device plus those loopbacks), written to `/etc/asound.conf`.
-- The loopback must run on the output card's clock, or the two drift apart and the output glitches. Hydra writes `options snd-aloop timer_source=<card>` to `/etc/modprobe.d/hydra-aloop.conf`. It takes effect after a **reboot**; the multichannel API reports `loopback_clock.reboot_needed` until then.
+- **For a subwoofer,** turn on **Subwoofer receiver (low delay)** there. It plays a few milliseconds after this box's own speakers (**Play after the front speakers by**, 3 ms by default).
+  - That box then plays nothing else and keeps its output open. PTP starts by itself on both boxes.
+  - The sending box already applies the master volume, so set the subwoofer box's volume to 100%.
+  - For an interface with more than two outputs (Scarlett 6i6 or 16i16), turn on Multichannel on the subwoofer box too, route Input A to a bus, and give that bus the channel pair of the subwoofer.
+  - Use wired Ethernet. For video use the **Low** latency mode; **Lowest** leaves too little time for a remote subwoofer.
+  - To check it, look for `[aes67] sub timing` in that box's log: it should say `locked to the front DAC`, with nothing lost or late.
+- **How the audio gets there.** CamillaDSP plays to `hydra_out`, Hydra's own ALSA plugin (`scripts/native/pcm_hydratee.c`). It plays the device's channels and hands each remote bus's pair to that bus's AES67 sender at once, which also reports when this box's DAC plays which sample. No loopback and no reboot are needed.
+- **Fallback.** If the plugin cannot be built or opened, `hydra_out` is an ALSA `multi` device with one loopback per remote bus, as in earlier releases. The log then says `the fast AES67 feed cannot be opened`, remote subwoofers play late, and the loopback needs `options snd-aloop timer_source=<card>` (written by Hydra, active after a reboot; see `loopback_clock.reboot_needed` in the API).
 - The AES67 rate is the fixed output rate. The encoding (L24/L16) and packet time are under the multichannel settings.
 
 ## Seeing what runs

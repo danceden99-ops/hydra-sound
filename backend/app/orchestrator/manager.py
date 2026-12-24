@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from app.audio.alsa import probe_active_hw_params
 from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
 from app.audio.pipeline import AudioPipelineManager
-from app.config import HydraConfig, RenderersConfig
+from app.config import HydraConfig, RenderersConfig, is_sub_receiver
 from app.renderers.aes67 import AES67Renderer
 from app.renderers.airplay import AirPlayRenderer
 from app.renderers.base import RendererAdapter
@@ -115,13 +115,16 @@ class StreamOrchestrator:
         else:
             self._active_capture_rate = 44100
         is_slave_dba = cfg.system.node_role == "slave_dba"
+        is_sub = is_sub_receiver(cfg)
         is_aes67_bridge = cfg.system.install_profile == "aes67_bridge"
         if is_slave_dba:
             logger.info("Slave DBA mode active: running AES67 receiver only (non-AES67 renderers stopped).")
+        elif is_sub:
+            logger.info("AES67 subwoofer receiver: this box plays the AES67 stream only (other sources stopped).")
         elif is_aes67_bridge:
             logger.info("AES67 Bridge profile active: running Line/S/PDIF/USB input and AES67 only.")
         for rid, renderer in self.renderers.items():
-            if is_slave_dba:
+            if is_slave_dba or is_sub:
                 should_run = rid == "aes67" and renderer.is_enabled(cfg)
             elif is_aes67_bridge:
                 should_run = rid in ("usb_input", "aes67") and renderer.is_enabled(cfg)

@@ -62,5 +62,5 @@ def build_tee_plugin(out_dir: Path, source: Path = TEE_SOURCE_FILE) -> tuple[Pat
     if reason:
         _failed[tag] = reason
         return None, reason
-    logger.info("DBA Master: built the fast ALSA tee plugin (%s)", out)
+    logger.info("Built the fast ALSA tee plugin (%s)", out)
     return out, ""

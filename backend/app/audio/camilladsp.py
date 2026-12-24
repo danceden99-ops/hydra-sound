@@ -23,7 +23,7 @@ from app.audio.alsa import (
 from app.audio.eq import compute_max_boost_db
 from app.audio.latency import chunk_frames, divisor
 from app.audio.native import build_tee_plugin
-from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
+from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig, is_sub_receiver
 from app.system.os_tuning import CAMILLA_LOG_PATH, RUNTIME_DIR, ensure_runtime_dirs
 
 logger = logging.getLogger(__name__)
@@ -97,11 +97,47 @@ def dba_slave_config():
     return cfg if cfg is not None and getattr(cfg.system, "node_role", "") == "slave_dba" else None
 
 
-def _probe_pcm(device: str, timeout_s: float = 6.0) -> str:
+def aes67_sub_config():
+    """The current HydraConfig when this box is a low-delay AES67 subwoofer receiver (not a DBA rear node)."""
+    if _config_provider is None:
+        return None
+    try:
+        cfg = _config_provider()
+    except Exception:
+        return None
+    return cfg if cfg is not None and is_sub_receiver(cfg) else None
+
+
+# Why Multichannel's fast tee is not used ("" = it is, where the plugin can be built).
+mc_tee_failure: str = ""
+_mc_tee_tested: str = ""  # the asound.conf section that was last opened as a test
+
+
+def multichannel_tee_plugin(cfg) -> Path | None:
+    """Hydra's tee plugin when Multichannel's AES67 outputs can use it, else None (loopback)."""
+    from app.audio.multichannel import enabled
+
+    if mc_tee_failure or not enabled(cfg) or not any(b.transport == "aes67" for b in cfg.outputs):
+        return None
+    return build_tee_plugin(_default_camilla_config_path().parent / "native")[0]
+
+
+def _test_multichannel_tee(cfg, section: str) -> str:
+    """Open ``hydra_out`` once per change of its definition. Returns why it cannot be used, or ""."""
+    global _mc_tee_tested
+    from app.audio.multichannel import fixed_rate, layout
+
+    if section == _mc_tee_tested:
+        return ""
+    _mc_tee_tested = section
+    return _probe_pcm("hydra_out", rate=fixed_rate(cfg) or 48000, channels=layout(cfg)[1])
+
+
+def _probe_pcm(device: str, timeout_s: float = 6.0, rate: int = 96000, channels: int = 2) -> str:
     """Play one second of silence to an ALSA device. Returns "" on success (or busy), else the reason."""
     try:
         proc = subprocess.run(
-            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S32_LE", "-r", "96000", "-c", "2", "-d", "1", "/dev/zero"],
+            ["aplay", "-q", "-D", device, "-t", "raw", "-f", "S32_LE", "-r", str(rate), "-c", str(channels), "-d", "1", "/dev/zero"],
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -257,16 +293,34 @@ def write_output_pcm_conf(asound_conf_path: Path, cdsp_section: str = "") -> Non
     """Write /etc/asound.conf: the alsa_cdsp PCM (if given) plus the multichannel output PCM."""
     from app.audio.multichannel import render_output_pcm
 
+    global mc_tee_failure
     cfg = multichannel_config()
-    body = cdsp_section + (("\n" + render_output_pcm(cfg)) if cfg is not None and render_output_pcm(cfg) else "")
-    if not body:
-        return
-    try:
-        parent_writable = asound_conf_path.parent.exists() and os.access(asound_conf_path.parent, os.W_OK)
-        if parent_writable and (not asound_conf_path.exists() or asound_conf_path.read_text(encoding="utf-8") != body):
-            asound_conf_path.write_text(body, encoding="utf-8")
-    except Exception as exc:
-        logger.warning("Failed to update %s: %s", asound_conf_path, exc)
+
+    def write(section: str) -> bool:
+        body = cdsp_section + (f"\n{section}" if section else "")
+        if not body:
+            return False
+        try:
+            parent_writable = asound_conf_path.parent.exists() and os.access(asound_conf_path.parent, os.W_OK)
+            if parent_writable and (not asound_conf_path.exists() or asound_conf_path.read_text(encoding="utf-8") != body):
+                asound_conf_path.write_text(body, encoding="utf-8")
+            return parent_writable
+        except Exception as exc:
+            logger.warning("Failed to update %s: %s", asound_conf_path, exc)
+            return False
+
+    plugin = multichannel_tee_plugin(cfg) if cfg is not None else None
+    section = render_output_pcm(cfg, plugin) if cfg is not None else ""
+    if write(section) and plugin is not None:
+        reason = _test_multichannel_tee(cfg, section)
+        if reason:
+            mc_tee_failure = reason
+            logger.warning(
+                "Multichannel: the fast AES67 feed cannot be opened (%s). Using the ALSA loopback until Hydra Sound "
+                "restarts: remote subwoofers will play late.",
+                reason,
+            )
+            write(render_output_pcm(cfg))
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -769,11 +823,24 @@ def build_camilladsp_bridge_config(
 
 
 def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
-    """Write CamillaDSP's config for the low-delay rear receiver; returns its command line."""
+    """Write CamillaDSP's config for the low-delay receiver; returns its command line.
+
+    A DBA rear node gets the DBA filters. A subwoofer receiver gets what this box always plays
+    through: its Room EQ and volume, or its Multichannel routing (Input A).
+    """
     from app.audio.dba_pipeline import build_rear_dba_camilladsp_config
 
     path = _default_camilla_config_path()
-    data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
+    if not is_sub_receiver(cfg):
+        data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
+    elif cfg.multichannel.enabled:
+        data = _mc_build(cfg, "input_a", use_alsa_cdsp=True)
+    else:
+        data = build_camilladsp_config(cfg.audio, cfg.volume, use_alsa_cdsp=True, eq_cfg=cfg.eq)
+    # One frame in, one frame out: the receiver itself follows both clocks, so nothing may resample here.
+    data["devices"]["samplerate"] = rate
+    for key in ("resampler", "capture_samplerate"):
+        data["devices"].pop(key, None)
     data["devices"]["capture"] = {"type": "Stdin", "channels": 2, "format": "S32_LE"}
     data["devices"]["chunksize"] = chunk
     data["devices"]["target_level"] = chunk
@@ -981,6 +1048,8 @@ class CamillaDSPManager:
             raise HotSwapError("multichannel: the routing config is rebuilt with a restart")
         self.configure_alsa_cdsp(audio_cfg, volume_cfg, eq_cfg=eq_cfg)
         new = build_camilladsp_config(audio_cfg, volume_cfg, use_alsa_cdsp=True, eq_cfg=eq_cfg)
+        if aes67_sub_config() is not None:
+            self._merge_rear_filters(new)  # the receiver restarts CamillaDSP from this file
         uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
         t0 = time.monotonic()
         try:
@@ -1031,7 +1100,7 @@ class CamillaDSPManager:
             data = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
             if "devices" not in data:
                 return
-            data.update({key: new[key] for key in ("filters", "mixers", "pipeline")})
+            data.update({key: new[key] for key in ("filters", "mixers", "pipeline") if key in new})
             _atomic_write_text(self.config_path, yaml.safe_dump(data, sort_keys=False))
         except (OSError, yaml.YAMLError):
             pass  # written in full when the receiver starts

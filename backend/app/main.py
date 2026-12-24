@@ -78,6 +78,7 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
         origin_ip = str(net_st.get("ip_address") or origin_ip)
     except Exception:
         pass
+    await asyncio.to_thread(state.ptp_manager.sync, cfg)
     gm_id = str(state.ptp_manager.get_status_dict().get("status", {}).get("gm_id") or cfg.dba.ptp_gm_id or "")
     await asyncio.to_thread(state.bus_senders.sync, cfg, origin_ip, gm_id)
     state.loopback_clock = await asyncio.to_thread(ensure_loopback_clock, cfg)
@@ -220,6 +221,8 @@ async def lifespan(app: FastAPI):
     ha_pusher.start()
 
     # Probe hardware PTP capabilities & start PTP/mDNS discovery if configured
+    if cfg.system.node_role == "standalone":  # AES67 subwoofer receiver, or Multichannel feeding one
+        await asyncio.to_thread(ptp_manager.sync, cfg)
     caps = await asyncio.to_thread(ptp_manager.probe_hardware_timestamping, cfg.ptp.interface)
     if cfg.system.node_role in ("master", "slave_dba"):
         if cfg.ptp.enabled:

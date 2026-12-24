@@ -82,6 +82,18 @@ Hydra Sound's **Automated REW `.txt` Sweep Analyzer** only uses the **SPL magnit
    - Open **Controls → Alignment Tool**, select **Front (L+R)** as Measurement A and **Rear DBA Raw** as Measurement B, and check **Invert polarity** on B.
    - Adjust the delay slider around Hydra Sound's baseline (`±5 ms` in `0.5 ms` steps) and look for the delay where the **`f1` longitudinal peak** flattens most smoothly without creating a deep suckout nearby.
 
+### 3.3 Delay Optimizer (Recommended, Requires Method 1)
+Instead of the analyzer, Hydra Sound can search delay, trim and polarity itself. It reads the impulse responses straight from REW over the network, so nothing has to be exported.
+
+1. **Three sweeps, one setup:** Sweeps 1, 2 and 3 as in Part 2, all with `Use acoustic timing reference` and the **same Ref Output**, the same volume, the same microphone position, and Room EQ bypassed. Mute the mains for the rear sweep; the reference speaker may only play the chirp.
+2. **Start REW's API** (**Preferences → API**, or start REW with `-api -host "0.0.0.0"` when it runs on another computer).
+3. In **DBA wizard step 5 (Analyze)**, connect to REW and pick the three sweeps under **Delay optimizer**.
+4. Check **Rear settings during the rear sweep**. They must be the settings that were active for Sweep 3 (`0 ms`, `0 dB`, normal when the wizard set the rear sub).
+5. Press **Find the best settings**, look at the table and chart, then **Apply delay, trim and polarity**. The low-pass, subsonic filter and PEQ are left alone. **About as good** shows how exact the delay needs to be.
+6. **Check it:** turn every speaker back on, sweep one side with the DBA on, connect to REW again and press **Compare with the prediction**. A difference up to `2 dB` counts as a match.
+
+It scores how even the bass is from `22` to `55 Hz` and how much bass is left `0.1`-`0.6 s` after the direct sound, at the one microphone position. The sweeps stay on Hydra Sound, so **Run again on the saved sweeps** works without REW. Measure again after moving a sub, a speaker or the seat, or after changing the rear filters.
+
 ---
 
 ## Part 4: Step-by-Step Live Nulling Procedure

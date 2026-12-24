@@ -40,13 +40,15 @@ from app.system.dac_status import read_dac_status
 
 RING = 1 << 19  # frames kept by timestamp (5.4 s at 96 kHz)
 NTP_EPOCH = 2_208_988_800
-SNAP_S = 0.001  # further off than this: jump; closer: glide
+SNAP_S = 0.003  # further off than this: jump; closer: glide (inaudible in the bass)
+MOVED_S = 0.5  # readings must agree this long before a clock counts as moved
 GLIDE_S = 1.0  # time constant of the glide
 MAX_PPM = 1000.0
 STREAM_END_S = 3.0
 REPORT_S = 10.0
 MAX_EXTRA_S = 0.3
-MIN_CHUNK, MAX_CHUNK = 256, 2048
+MIN_CHUNK, MAX_CHUNK = 256, 2048  # MIN_CHUNK halves at 48 kHz and below: the same time
+NO_REPORT_S = 5.0  # a subwoofer receiver needs the sender's play-time reports within this time
 QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
 SETTLE_S = 0.4  # the start of a stream (DAC buffers still filling) does not count as late
 
@@ -66,65 +68,85 @@ class EngineConfig:
     source_ip: str = ""
     interface_ip: str = ""
     channel_offset: int = 0
+    need_reports: bool = False  # subwoofer receiver: without the sender's play times it cannot line up
     env: dict = field(default_factory=dict)
 
 
 class ClockLine:
-    """Straight line time = offset + frames / rate * (1 + drift), fitted to noisy readings."""
+    """Straight line time = offset + frames / rate * (1 + drift), fitted to noisy readings.
+
+    Some USB drivers report the DAC's position several ms late for tens of ms at a time (seen on an
+    ODROID-C2). Such readings are left out, and the line only starts over when readings agree on a
+    new place for ``MOVED_S``: a clock that really moved stays there, a late reading does not.
+    """
 
     def __init__(self, rate: int, window_s: float, limit_s: float = 0.003) -> None:
         self.rate = rate
         self.window_s = window_s
         self.limit_s = limit_s
+        self.worst, self.refused = 0.0, 0
         self.reset()
-        self.take_noise()
 
     def reset(self) -> None:
         self.pts: deque[tuple[float, float]] = deque()  # (frames, time - frames / rate)
+        self.away: list[tuple[float, float]] = []  # readings off the line since the last good one
         self.base = 0.0
         self.x0 = 0.0
         self.slope = 0.0  # seconds per frame, on top of 1 / rate
-        self.off = 0
         self.ready = False
 
     def take_noise(self) -> tuple[float, int]:
         """(furthest reading from the line in seconds, readings refused) since the last call."""
-        noise = (getattr(self, "worst", 0.0), getattr(self, "refused", 0))
+        noise = (self.worst, self.refused)
         self.worst, self.refused = 0.0, 0
         return noise
 
     def add(self, frames: float, t: float) -> bool:
-        """Add a reading; True when the line had to start over because the clock jumped."""
-        jumped = False
+        """Add a reading; True when the line had to start over because the clock moved."""
         res = t - frames / self.rate
         miss = abs(res - self._res(frames)) if self.ready else 0.0
         self.worst = max(self.worst, miss)
+        moved = False
         if miss > self.limit_s:
-            self.off += 1
             self.refused += 1
-            if self.off < 3:
-                return False  # a single bad reading
+            self.away.append((frames, res))
+            if frames - self.away[0][0] < MOVED_S * self.rate and frames >= self.away[0][0]:
+                return False
+            settled = [p for p in self.away if abs(p[1] - res) < self.limit_s]
+            if len(settled) < 0.8 * len(self.away):
+                self.away = self.away[len(self.away) // 2 :]  # all over the place: keep the old line, keep looking
+                return False
             self.reset()
-            jumped = True
-        self.off = 0
+            self.pts.extend(settled[:-1])
+            moved = True
+        self.away = []
         self.pts.append((frames, res))
         while self.pts and frames - self.pts[0][0] > self.window_s * self.rate:
             self.pts.popleft()
-        if len(self.pts) % 4 and len(self.pts) > 16:
-            return jumped  # refit now and then, not on every reading
+        if moved or len(self.pts) <= 16 or len(self.pts) % 4 == 0:  # otherwise refit now and then
+            self._fit()
+        return moved
+
+    def _fit(self) -> None:
         x = np.array([p[0] for p in self.pts])
         y = np.array([p[1] for p in self.pts])
+        self._line(x, y)
+        if len(x) >= 16:  # once more without the outliers
+            r = y - (self.base + (x - self.x0) * self.slope)
+            r -= np.median(r)
+            keep = np.abs(r) <= max(1e-4, 3.0 * float(np.median(np.abs(r))))
+            self._line(x[keep], y[keep])
+        self.ready = True
+
+    def _line(self, x: np.ndarray, y: np.ndarray) -> None:
         self.x0 = float(x.mean())
-        y0 = float(y.mean())
+        self.base = float(y.mean())
         dx = x - self.x0
         span = float(x[-1] - x[0]) / self.rate
         # The slope is only trustworthy over a few seconds; real clocks are within +/-300 ppm.
-        slope = float((dx @ (y - y0)) / (dx @ dx)) if span > 2.0 else 0.0
+        slope = float((dx @ (y - self.base)) / (dx @ dx)) if span > 2.0 else 0.0
         limit = 3e-4 / self.rate
         self.slope = max(-limit, min(limit, slope))
-        self.base = y0
-        self.ready = True
-        return jumped
 
     def _res(self, frames: float) -> float:
         return self.base + (frames - self.x0) * self.slope
@@ -242,7 +264,7 @@ class Engine:
         self.dac = ClockLine(cfg.rate, 8.0)
         self.proc: subprocess.Popen | None = None
         self.stop = False
-        self.chunk_floor = MIN_CHUNK  # raised when the DAC ran dry with a smaller one
+        self.chunk_floor = MIN_CHUNK if cfg.rate > 48000 else MIN_CHUNK // 2  # raised when the DAC ran dry with a smaller one
         self.xruns: deque[float] = deque()
         self.start_chunk = cfg.chunk
         self.dac_buffer = 0  # frames, known once the DAC runs
@@ -254,6 +276,9 @@ class Engine:
         self.ts_ref = ((self.origin_ns * cfg.rate) // 1_000_000_000) & 0xFFFFFFFF
         self.last_rx = 0.0
         self.reports = 0
+        self.wrong_clock: float | None = None  # seconds the sender's clock is away from ours
+        self.checked_reports = False
+        self.late_reports = 0  # reports in a row with a little audio arriving too late
         self._new_stats()
 
     # -- helpers ----------------------------------------------------------
@@ -338,7 +363,9 @@ class Engine:
                 ns = (sec - NTP_EPOCH) * 1_000_000_000 + ((frac * 1_000_000_000) >> 32)
                 t = (ns - self.origin_ns) / 1e9
                 if abs(t - now) > 5.0:
+                    self.wrong_clock = t - now
                     continue  # the two clocks are not synchronised (yet)
+                self.wrong_clock = None
                 self.reports += 1
                 if self.front.add(unwrap(ts32 - self.ts_ref, self.ring.end), t):
                     self.emit(ev="note", text="the front DAC's timing changed; lining up again")
@@ -358,6 +385,7 @@ class Engine:
             self.ring.reset(ts)
             self.front.reset()
             self.reports = 0
+            self.checked_reports = False
             self.pos = None
             self.stream_t0 = now
             self.next_report = now + 3.0
@@ -442,6 +470,19 @@ class Engine:
         os.replace(path + ".tmp", path)
         self.cfg.chunk = chunk
 
+    def _check_reports(self, now: float) -> None:
+        if self.checked_reports or not self.cfg.need_reports or now - self.stream_t0 < NO_REPORT_S:
+            return
+        self.checked_reports = True
+        if self.reports:
+            return
+        if self.wrong_clock is not None:
+            self.checked_reports = False
+            self.stream_t0 = now  # look again: PTP is probably still setting the clock
+            self.emit(ev="note", text=f"silent: this box's clock is {abs(self.wrong_clock):.0f} s away from the sender's; waiting for PTP")
+        else:
+            self.emit(ev="no_reports")
+
     def _report(self, now: float) -> None:
         if now >= self.next_level:
             self.next_level = now + 1.0
@@ -452,6 +493,12 @@ class Engine:
         self.next_report = now + REPORT_S
         if self.st["slack"] is not None:
             self.least_slack = min(self.least_slack, self.st["slack"])
+        # A little is late again and again: smaller blocks leave more time. (Once is just a hiccup.)
+        self.late_reports = self.late_reports + 1 if self.st["late"] >= self.cfg.rate // 1000 else 0
+        if self.late_reports >= 2 and not self.switch_to and self.cfg.chunk // 2 >= self.chunk_floor:
+            self.late_reports = 0
+            self.switch_to = self.cfg.chunk // 2
+            self.emit(ev="blocks", chunk=self.switch_to, why="some of the audio keeps arriving too late")
         err = self.st["err"]
         front_noise, front_refused = self.front.take_noise()
         dac_noise, dac_refused = self.dac.take_noise()
@@ -617,6 +664,7 @@ class Engine:
                 self.stop = True  # Hydra Sound is gone
             if self.streaming:
                 self._adapt(now)
+                self._check_reports(now)
                 self._report(now)
         return ""
 

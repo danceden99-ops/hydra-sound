@@ -92,6 +92,7 @@ def _ptp_section(cfg: HydraConfig) -> list[str]:
                 lines.append(f"{d / conf}:")
                 lines += [f"  {ln}" for ln in _read(d / conf)]
                 break
+    lines.append(f"NTP services also steering the clock: {_time_services()}")
     pmc = _find_bin("pmc")
     if pmc:
         for table in ("TIME_PROPERTIES_DATA_SET", "TIME_STATUS_NP", "PARENT_DATA_SET", "CURRENT_DATA_SET"):
@@ -202,6 +203,32 @@ def _dba_tee_section(cfg: HydraConfig) -> list[str]:
     return lines
 
 
+def _multichannel_senders() -> list[str]:
+    from app.audio import camilladsp as cdsp
+    from app.renderers.aes67_tx import bus_transmitter_status
+
+    lines = [f"fast AES67 feed failure: {cdsp.mc_tee_failure or 'none'}"]
+    for label, st in bus_transmitter_status().items():
+        tee = st.get("tee") or {}
+        lines.append(f"[{label}] source={st.get('source')} packets={st.get('packets_sent')} error={st.get('error') or 'none'}")
+        if tee:
+            lines.append("  tee receive: " + ", ".join(f"{k}={v}" for k, v in tee.items()))
+    return lines
+
+
+def _time_services() -> str:
+    """NTP services that would steer the clock at the same time as PTP."""
+    out = []
+    for unit in ("systemd-timesyncd", "chrony", "ntpsec", "ntp"):
+        try:
+            res = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=3, check=False)
+            if res.stdout.strip() == "active":
+                out.append(unit)
+        except (OSError, subprocess.TimeoutExpired):
+            return "unknown"
+    return ", ".join(out) or "none"
+
+
 def _camilla_section() -> list[str]:
     from app.audio.camilladsp import _default_camilla_config_path
 
@@ -277,6 +304,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         ("processes", lambda: _processes()),
         ("ptp", lambda: _ptp_section(cfg)),
         ("dba tee", lambda: _dba_tee_section(cfg)),
+        ("multichannel aes67", _multichannel_senders),
         ("loopback", _loopback_section),
         ("camilladsp", _camilla_section),
     ]

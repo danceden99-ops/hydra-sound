@@ -1,13 +1,17 @@
 # Hydra Sound — Next Session Handoff
 
 Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat session.  
-**Updated:** 2026-12-24 for **`v6.8.24`**.
+**Updated:** 2026-12-24 for **`v6.8.25`**.
 
 ---
 
 ## Immediate Next Checks / User Testing
 
-0. **Find the source of the rear jumps:** update Master and rear slave to `v6.8.24`, play a long playlist, download both logs and read the `rear timing` lines (jump sizes, timing noise, PTP clock offset). The DBA delay fix is confirmed; tuned settings are 15.08 ms, +3.0 dB.
+0. **Install `v6.8.25` on Master, rear slave and EQ closet, then:**
+   - Play a long playlist and check the ODROID `rear timing` lines: `jumps` should stay 0. DBA settings in use: 15.08 ms, +3.0 dB, inverted.
+   - Try one regular AES67 sub: **Subwoofer receiver** on the sub box, Multichannel AES67 output on the Master, `Low` latency, low volume first.
+   - Try the delay optimizer (DBA wizard, step 5) with a rear sweep that has the mains muted.
+   - Measure the front delay with a 16i16 loopback, then set the Yamaha distances and lip sync.
 
 1. **Update the Master (`192.168.121.158`), rear slave (`.112`, still on `v6.8.18`: it could not reach GitHub on 2026-12-23) and EQ closet (`.188`) to `v6.8.21`.** On the 16i16 try Direct Monitor with a source on inputs 1-2 (monitor level low first) and Transparent Pass-Through; on the 6i6 check the output strips.
 2. **16i16 control dump and stream info** are in local `docs/16i16-controls.txt` / `docs/16i16-stream.txt` (playback channels: 18 at 44.1/48 kHz, 14 at 88.2/96, 10 at 176.4/192). Outputs 1-2 are in the Main group: reroute them with *Main Group 1/2*. Zero `Mix A Input 01` / `Mix B Input 02` (+9.5 dB on Pi playback) before connecting speakers.

@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-24  
-**Latest Release Tag:** `v6.8.24`  
+**Latest Release Tag:** `v6.8.25`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -25,14 +25,16 @@
 Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs agree). v6.8.23: the Master copies audio to AES67 when it is handed to the DAC (`scripts/native/pcm_hydratee.c`, built on the box by `app/audio/native.py`) and sends RTCP sender reports with the front DAC play time; the rear runs `rear_engine.py` (own process, DAC kept open, about 32 ms queued, locked to the front DAC). Both fall back to the old path and log why. `HYDRA_DISABLE_FAST_TEE=1` / `HYDRA_REAR_ENGINE=0` switch them off.
 
 - DBA tuned 2026-12-24 at the main listening position (REW): rear delay 15.08 ms, trim +3.0 dB, polarity inverted, DO100 volume 100%. PEQ unchanged.
-- Open: the rear receiver re-aligns (jumps over 1 ms) about twice a minute on long runs. v6.8.24 logs jump sizes, timing noise and PTP clock offset to find the source.
-- Open: the older receiver (regular AES67 subs) never gets a PTP lock flag, so it has not timed playback by PTP.
+- Rear jumps over 1 ms: PTP is fine; the ODROID reads its own DAC position 3-8 ms late at times. v6.8.25 (`ClockLine` in `rear_engine.py`) refuses such readings. Simulated only: confirm `jumps 0` in a long ODROID run.
+- The older receiver (`netaudio.py`) never gets a PTP lock flag, so it does not time playback by PTP. Regular AES67 subs should use **Subwoofer receiver** (`renderers.aes67.sub_receiver`) instead.
 - Known gap: `front_extra_latency_ms` is added to the rear delay, but the rear copy is taken after the front FIR. Fix before using a front FIR with DBA.
-- Next: use the receiver for regular (non-DBA) AES67 subs and give the Multichannel AES67 outputs the same fast feed.
+- v6.8.25, not yet run on hardware: the low-delay receiver for regular AES67 subs, and the same fast feed for the Multichannel AES67 outputs (`hydratee` with `slave_channels` and one socket per bus; falls back to ALSA `multi` + loopback).
+- v6.8.25 delay optimizer (`app/audio/dba_optimizer.py`, `/api/dba/optimize`, DBA wizard step 5): adds the rear sweep to the front sweeps in software and scores 1/6-octave unevenness (22-55 Hz) plus late bass (0.1-0.25 s and 0.25-0.6 s). On the 2026-12-24 sweeps it predicts all four DBA-on sweeps within 0.5 dB and recommends 13.25 ms, +1.5 dB (11.25-15.75 ms about as good); the 15.08 ms, +3 dB in use scores practically the same.
+- Room: 26 ft (7.92 m) long between cinder-block walls; 13 ft wide in front, 14.5 ft at the back, with one thin drywall side wall.
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.21`)
+## Recent Release History (`v6.5.0` – `v6.8.25`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -51,6 +53,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - **`v6.8.22`:** rear DBA settings (and the slave trim limit) now reach the running CamillaDSP; rear delay, Master tee timing, dropout and test-run log lines; `Mark log` button; repeated XRUN health lines summed; DBA wizard step 1 shows the rear checks more clearly. Run on Master and rear node.
 - **`v6.8.23`:** low-delay DBA rear receiver locked to the front DAC, fast Master tee, RTCP play-time reports, automatic fallback; unchanged rear settings no longer rewritten every 30 s. Confirmed on Master and rear node with REW.
 - **`v6.8.24`:** rear timing log shows the measured PTP clock offset (the old "PTP is not locked" text was a bug) and, for jumps, their size, timing noise per side and system clock rate.
+- **`v6.8.25`:** AES67 subwoofer receiver mode, Multichannel AES67 outputs on the fast feed (no loopback, no reboot), rear jumps from late DAC readings refused, DBA delay optimizer. Tests, UI smoke and simulation only.
 
 ---
 

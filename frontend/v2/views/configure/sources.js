@@ -260,7 +260,10 @@ const SOURCES = {
           enabledField("aes67"),
           h("div", { class: "field" }, h("span", { class: "field-label" }, "Announced streams"), pick),
           textarea(R("aes67", "sdp"), "Stream description (SDP)", { rows: 7, hint: "Paste the sender's SDP or pick an announced stream. When set it overrides the manual fields." }),
-          number(R("aes67", "latency_ms"), "Jitter buffer", { min: 10, max: 1000, unit: "ms" }),
+          toggle(R("aes67", "sub_receiver"), "Subwoofer receiver (low delay)", {
+            hint: "For a subwoofer fed by a Multichannel AES67 output of another Hydra Sound box: it plays a few milliseconds after that box's own speakers. This box then plays nothing else. That box already applies its volume, so set this box's volume to 100%. For an interface with more than two outputs, turn on Multichannel here and choose the outputs there.",
+          }),
+          number(R("aes67", "latency_ms"), "Jitter buffer", { min: 10, max: 1000, unit: "ms", hint: "Not used by the subwoofer receiver." }),
         ],
         advanced: [
           text(R("aes67", "multicast_group"), "Multicast group", { advanced: true, disabled: sdpMode }),
@@ -273,7 +276,7 @@ const SOURCES = {
           text(R("aes67", "interface_ip"), "Receive on NIC address", { advanced: true }),
           toggle(R("aes67", "sap_discovery"), "Listen for SAP announcements", { advanced: true }),
           toggle(R("aes67", "ptp_synced"), "Lock playout to PTP", { advanced: true, hint: "Deterministic playout used by the DBA slave. Needs PTP running (Network & sync)." }),
-          number(R("aes67", "ptp_link_offset_ms"), "PTP link offset", { min: 0.5, max: 50, step: 0.5, unit: "ms", advanced: true }),
+          number(R("aes67", "ptp_link_offset_ms"), "Play after the front speakers by (PTP link offset)", { min: 0.5, max: 50, step: 0.5, unit: "ms", advanced: true }),
         ],
       };
     },

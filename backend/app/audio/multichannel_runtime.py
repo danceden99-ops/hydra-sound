@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from app.audio.camilladsp import multichannel_tee_plugin
 from app.audio.multichannel import (
     aes67_targets,
     device_card,
@@ -34,7 +35,7 @@ class BusSenders:
         self._targets: dict[str, dict] = {}
 
     def sync(self, cfg: HydraConfig, origin_ip: str = "127.0.0.1", ptp_gm_id: str = "") -> None:
-        wanted = {t["bus_id"]: t for t in aes67_targets(cfg)}
+        wanted = {t["bus_id"]: t for t in aes67_targets(cfg, fast=multichannel_tee_plugin(cfg) is not None)}
         for bus_id in list(self._senders):
             if bus_id not in wanted or wanted[bus_id] != self._targets.get(bus_id):
                 self._senders.pop(bus_id).stop()
@@ -52,7 +53,8 @@ class BusSenders:
                 aes67_port=t["port"],
                 ptp_gm_id=ptp_gm_id,
             )
-            ok = sender.start(stream, cfg.ptp, t["capture_device"], origin_ip, ptp_gm_id, stream_name=t["stream_name"])
+            extra = {k: t[k] for k in ("tee_socket", "dac_device", "label") if k in t}
+            ok = sender.start(stream, cfg.ptp, t["capture_device"], origin_ip, ptp_gm_id, stream_name=t["stream_name"], **extra)
             logger.info(
                 "Multichannel: AES67 sender for %s -> %s:%d from %s (%d Hz, %s): %s",
                 bus_id,
@@ -87,6 +89,7 @@ def _stable_card_id(card: str, proc: Path = Path("/proc/asound")) -> str:
 
 
 DBA_CLOCK_MARKER = "Written by Hydra Sound (DBA Master)"
+MC_CLOCK_MARKER = "Written by Hydra Sound (multichannel AES67 buses)"
 
 
 def _remove_dba_loopback_clock(conf_path: Path) -> None:
@@ -114,7 +117,8 @@ def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, par
     snd-aloop reads ``timer_source`` when it loads, so a change takes effect after a reboot.
     Returns {"needed", "configured", "active", "reboot_needed"}.
     """
-    needed = enabled(cfg) and any(b.transport == "aes67" for b in cfg.outputs) and bool(device_card(cfg.multichannel.device_id))
+    fast = multichannel_tee_plugin(cfg) is not None  # the tee plugin needs no loopback
+    needed = not fast and enabled(cfg) and any(b.transport == "aes67" for b in cfg.outputs) and bool(device_card(cfg.multichannel.device_id))
     want = device_card(cfg.multichannel.device_id) if needed else ""
     try:
         active = param_path.read_text(encoding="utf-8").strip() if param_path.exists() else ""
@@ -133,6 +137,12 @@ def ensure_loopback_clock(cfg: HydraConfig, conf_path: Path = MODPROBE_CONF, par
             logger.warning("Multichannel: could not write %s: %s", conf_path, exc)
     else:
         _remove_dba_loopback_clock(conf_path)
+        try:
+            if fast and conf_path.exists() and MC_CLOCK_MARKER in conf_path.read_text(encoding="utf-8"):
+                conf_path.unlink()
+                logger.info("Multichannel: removed the loopback clock setting %s; AES67 outputs no longer use the loopback.", conf_path)
+        except OSError as exc:
+            logger.warning("Multichannel: could not remove %s: %s", conf_path, exc)
     live = active.split(",")[0].strip()
     live = "" if live == "(null)" else live
     same = bool(live) and bool(want) and _stable_card_id(live) == _stable_card_id(want)

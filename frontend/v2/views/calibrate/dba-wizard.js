@@ -316,7 +316,7 @@ export function mount(el) {
     function paintMethod() {
       clear(
         methodBox,
-        [["1", "Method 1: with timing reference (for REW's Alignment Tool)"], ["2", "Method 2: no timing reference (Hydra's analyzer only, simpler)"]].map(([v, t]) =>
+        [["1", "Method 1: with timing reference (needed for the delay optimizer; also for REW's Alignment Tool)"], ["2", "Method 2: no timing reference (simpler; Hydra's analyzer only, not the optimizer)"]].map(([v, t]) =>
           h("label", { class: "inline" }, h("input", { type: "radio", name: "method", value: v, checked: saved.method === v, onchange: () => { saved.method = v; save(saved); paintMethod(); } }), " ", t)
         )
       );
@@ -357,7 +357,7 @@ export function mount(el) {
       "div",
       { id: "measure-guide", hidden: Boolean(saved.skipMeasure) },
       h("h3", {}, "Sweeps 1 and 2: the fronts"),
-        h("ol", {}, h("li", {}, "Mute or power off the rear DBA sub."), h("li", {}, "REW Measure: range 15\u2013250 Hz, length 256k or 512k."), h("li", {}, "Sweep 1 \u201cFront Left + Front Subs\u201d: output Left. Sweep 2 \u201cFront Right + Front Subs\u201d: output Right, same timing setting."), h("li", {}, "Export each: File \u2192 Export \u2192 Export measurement as text.")),
+        h("ol", {}, h("li", {}, "Mute or power off the rear DBA sub."), h("li", {}, "REW Measure: range 15\u2013250 Hz, length 256k or 512k."), h("li", {}, "Sweep 1 \u201cFront Left + Front Subs\u201d: output Left. Sweep 2 \u201cFront Right + Front Subs\u201d: output Right, same timing setting."), h("li", {}, "For the delay optimizer, set Timing \u201cUse acoustic timing reference\u201d with the same Ref output (Left) for all three sweeps."), h("li", {}, "Export each: File \u2192 Export \u2192 Export measurement as text. (Not needed if Hydra reads the sweeps from REW over the network.)")),
         frontState,
         h("div", { class: "buttons" }, h("button", { class: "btn", type: "button", id: "measure-rear-muted", onclick: () => act(() => manual("manual.rear_muted", "Rear DBA sub muted or off", "dba/measure")) }, "I muted the rear sub")),
         h("h3", {}, "Sweep 3: the rear sub alone"),
@@ -397,10 +397,10 @@ export function mount(el) {
   }
 
   // ------------------------------------------------------------------ 5 analyze
-  function chart(a) {
+  function chart(a, lines, label = "Front, rear and predicted bass response") {
     const f = a.freqs_hz || [];
     if (!f.length) return null;
-    const series = [[a.front_combined_spl_db, "#d29922", "Front (L+R)"], [a.rear_dba_spl_db, "#3fb950", "Rear DBA"], [a.predicted_dba_spl_db, "#39c5cf", "Predicted with DBA"]].filter(([s]) => Array.isArray(s) && s.length === f.length);
+    const series = (lines || [[a.front_combined_spl_db, "#d29922", "Front (L+R)"], [a.rear_dba_spl_db, "#3fb950", "Rear DBA"], [a.predicted_dba_spl_db, "#39c5cf", "Predicted with DBA"]]).filter(([s]) => Array.isArray(s) && s.length === f.length);
     const all = series.flatMap(([s]) => s);
     const lo = Math.min(...all) - 3;
     const hi = Math.max(...all) + 3;
@@ -413,7 +413,7 @@ export function mount(el) {
     svg.setAttribute("viewBox", `0 0 ${W} ${H + 20}`);
     svg.setAttribute("class", "dba-chart");
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "Front, rear and predicted bass response");
+    svg.setAttribute("aria-label", label);
     for (const hz of [20, 30, 50, 80, 100, 150, 200]) {
       if (hz < f[0] || hz > f[f.length - 1]) continue;
       const t = document.createElementNS(ns, "text");
@@ -448,6 +448,7 @@ export function mount(el) {
     const rewSelR = h("select", { id: "dba-rew-right", "aria-label": "REW Right + subs" }, h("option", { value: "" }, "Connect to REW first"));
     const rewSelRear = h("select", { id: "dba-rew-rear", "aria-label": "REW Rear DBA raw (optional)" }, h("option", { value: "" }, "(none)"));
     const rewFetchBtn = h("button", { class: "btn btn-primary", type: "button", id: "dba-rew-fetch", disabled: true }, "Fetch & Analyze from REW");
+    const optimizer = optimizerBox((r) => accept(r));
     const rewConn = createRewConnector({
       idPrefix: "dba-rew",
       onLoaded(list) {
@@ -456,6 +457,7 @@ export function mount(el) {
         populateRewSelect(rewSelRear, list, { optional: true });
         if (list.length >= 2 && rewSelR.selectedIndex === 0) rewSelR.selectedIndex = 1;
         rewFetchBtn.disabled = list.length < 2;
+        optimizer.loaded(list);
       },
     });
     rewFetchBtn.onclick = () => act(async () => {
@@ -484,8 +486,7 @@ export function mount(el) {
       "div",
       { class: "note", id: "analysis-rew-api" },
       h("h3", {}, "Fetch directly from REW API"),
-      h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect and pick your sweeps."),
-      rewConn.el,
+      h("p", { class: "muted small" }, "Uses the REW connection made above."),
       h("div", { class: "fields" },
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 1: Left + subs"), rewSelL),
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 2: Right + subs"), rewSelR),
@@ -544,8 +545,7 @@ export function mount(el) {
       show(analysis);
       await loadSweeps();
     }
-    async function accept() {
-      const r = analysis.recommended;
+    async function accept(r = analysis.recommended) {
       const payload = { ...r, confirm_overwrite: false };
       if (data?.live_nulled_since_analysis) {
         if (!window.confirm("Replace the live-nulled delay and trim with the analyzer's values?")) return;
@@ -565,7 +565,10 @@ export function mount(el) {
       el: h(
         "div",
         {},
-        h("p", {}, "Use the REW Web Services API directly, analyze the sweeps already stored on Hydra Sound, or upload exported REW .txt files. The analyzer finds f1 and proposes the delay, trim and low-pass; live nulling then refines them."),
+        h("p", {}, "The delay optimizer works from impulse responses and needs sweeps with a timing reference. The analyzer below it works from frequency responses or exported REW .txt files, and also proposes the low-pass. Use one of them; live nulling can then refine the result."),
+        h("div", { class: "note", id: "optimizer-rew" }, h("h3", {}, "Connect to REW"), h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect."), rewConn.el),
+        optimizer.el,
+        h("h3", {}, "Analyzer (frequency responses)"),
         rewBox,
         storedBox,
         h("div", { class: "fields" }, fL, fR, fRear),
@@ -576,10 +579,149 @@ export function mount(el) {
       paintSweeps,
       paint(d) {
         overwrite.hidden = !d.live_nulled_since_analysis;
+        optimizer.paint();
       },
       ready(d) {
         const fresh = ["dba.rear_delay_ms", "dba.absorption_trim_db", "dba.polarity_inverted"].some((k) => has(d, k));
         return [Boolean(d?.marks?.dba_analysis_applied) && !fresh, "Accept an analysis first."];
+      },
+    };
+  }
+
+  // Delay optimizer: rear delay, trim and polarity searched on the impulse responses of three sweeps.
+  function optimizerBox(apply) {
+    let list = [];
+    let edited = false;
+    const select = (id, label) => h("select", { id, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
+    const selL = select("opt-left", "Front left with front subs");
+    const selR = select("opt-right", "Front right with front subs");
+    const selRear = select("opt-rear", "Rear sub alone");
+    const selCheck = select("opt-check", "New sweep with the DBA on");
+    const side = h("select", { id: "opt-check-side", "aria-label": "Side of the check sweep" }, h("option", { value: "left" }, "Left"), h("option", { value: "right" }, "Right"));
+    const num = (id, min, max, step) => h("input", { type: "number", id, min, max, step, oninput: () => { edited = true; } });
+    const refDelay = num("opt-ref-delay", 0, 600, 0.01);
+    const refTrim = num("opt-ref-trim", -30, 6, 0.5);
+    const refInv = h("input", { type: "checkbox", id: "opt-ref-inverted", onchange: () => { edited = true; } });
+    const out = h("div", { id: "opt-out" });
+    const checkOut = h("div", { id: "opt-check-out" });
+    const run = h("button", { class: "btn btn-primary", type: "button", id: "opt-run", disabled: true }, "Find the best settings");
+    const rerun = h("button", { class: "btn", type: "button", id: "opt-saved", hidden: true }, "Run again on the saved sweeps");
+    const check = h("button", { class: "btn", type: "button", id: "opt-check-run", disabled: true }, "Compare with the prediction");
+    const rewUrl = () => document.getElementById("dba-rew-url")?.value.trim() || "localhost:4735";
+    const title = (uuid) => (uuid ? rewOptionLabel(list.find((m) => m.uuid === uuid)) : "");
+    const fmt = (v) => Number(v).toFixed(2);
+
+    function show(res, meta) {
+      const r = res.recommended;
+      const m = res.metrics;
+      const ref = res.reference;
+      const row = (name, v) => h("tr", {}, h("th", {}, name), h("td", {}, fmt(v.unevenness_left)), h("td", {}, fmt(v.unevenness_right)), h("td", {}, `${(v.late_db - m.off.late_db).toFixed(1)} dB`));
+      const alt = res.alternative_normal_polarity;
+      clear(
+        out,
+        res.warnings.map((w) => h("p", { class: "note warn" }, w)),
+        h("dl", { class: "facts", id: "opt-facts" },
+          h("dt", {}, "Rear delay"), h("dd", { id: "opt-delay" }, `${r.rear_delay_ms} ms`),
+          h("dt", {}, "About as good"), h("dd", {}, `${res.delay_range_ms[0]} to ${res.delay_range_ms[1]} ms`),
+          h("dt", {}, "Trim"), h("dd", { id: "opt-trim" }, `${r.absorption_trim_db} dB`),
+          h("dt", {}, "Polarity"), h("dd", {}, "inverted")
+        ),
+        h("div", { class: "opt-scroll" }, h("table", { class: "opt-table" },
+          h("tr", {}, h("th", {}, "At your seat"), h("th", {}, "Unevenness, left (dB)"), h("th", {}, "Unevenness, right (dB)"), h("th", {}, "Late bass vs rear off")),
+          row("Rear subs off", m.off),
+          row(`Sweep settings (${ref.delay_ms} ms, ${ref.trim_db} dB)`, m.reference),
+          row("Recommended (predicted)", m.predicted)
+        )),
+        h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better."),
+        chart(res.curves, [[res.curves.off, "#d29922", "Rear off"], [res.curves.reference, "#8b949e", "Sweep settings"], [res.curves.predicted, "#39c5cf", "Recommended"]], "Bass response with the rear subs off, at the sweep settings and as recommended"),
+        alt ? h("p", { class: "note" }, `Not a classic DBA, but normal polarity at ${alt.rear_delay_ms} ms and ${alt.absorption_trim_db} dB also scores well in this room. It is not applied from here.`) : null,
+        h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "opt-apply", onclick: () => act(async () => {
+          const d = cfgDba();
+          await apply({ rear_delay_ms: r.rear_delay_ms, absorption_trim_db: r.absorption_trim_db, polarity_inverted: r.polarity_inverted, lowpass_hz: d.lowpass_hz, lowpass_slope: d.lowpass_slope, subsonic_hpf_enabled: d.subsonic_hpf_enabled, subsonic_hpf_hz: d.subsonic_hpf_hz, peq_bands: d.peq_bands || [] });
+        }) }, "Apply delay, trim and polarity"))
+      );
+      rerun.hidden = !meta;
+      check.disabled = list.length === 0;
+    }
+
+    run.onclick = () => act(async () => {
+      run.disabled = true;
+      clear(out, h("p", { class: "muted" }, "Reading the sweeps from REW and searching\u2026"));
+      try {
+        const res = await post("/api/dba/optimize", {
+          rew_url: rewUrl(),
+          left_uuid: selL.value,
+          right_uuid: selR.value,
+          rear_uuid: selRear.value,
+          left_title: title(selL.value),
+          right_title: title(selR.value),
+          rear_title: title(selRear.value),
+          rear_delay_ms: Number(refDelay.value),
+          rear_trim_db: Number(refTrim.value),
+          rear_inverted: refInv.checked,
+        });
+        show(res.result, res.saved);
+      } catch (err) {
+        clear(out, h("p", { class: "note warn" }, errText(err)));
+      } finally {
+        run.disabled = list.length < 3;
+      }
+    });
+    rerun.onclick = () => act(async () => {
+      const res = await post("/api/dba/optimize", { use_saved: true });
+      show(res.result, res.saved);
+    });
+    check.onclick = () => act(async () => {
+      try {
+        const res = await post("/api/dba/optimize/verify", { rew_url: rewUrl(), uuid: selCheck.value, side: side.value });
+        const c = res.result;
+        clear(checkOut, h("p", { class: c.matches ? "note" : "note warn", id: "opt-check-result" },
+          c.matches
+            ? `It matches: the measured bass is within ${c.difference_db} dB of the prediction. Unevenness ${c.measured.unevenness} measured, ${c.predicted.unevenness} predicted.`
+            : `It does not match: the measured bass differs from the prediction by ${c.difference_db} dB. Check the volume, mic position, side and timing reference, then measure again.`));
+      } catch (err) {
+        clear(checkOut, h("p", { class: "note warn" }, errText(err)));
+      }
+    });
+    get("/api/dba/optimize/saved").then((r) => {
+      if (!r.saved) return;
+      rerun.hidden = false;
+      check.disabled = list.length === 0;
+    }).catch(() => {});
+
+    const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
+    return {
+      el: h(
+        "div",
+        { class: "note", id: "optimizer" },
+        h("h3", {}, "Delay optimizer"),
+        h("p", { class: "muted small" }, "Needs three sweeps at the listening position, all with the same acoustic timing reference and the same volume, with Room EQ bypassed: front left and front right with the rear sub muted, and the rear sub alone with the mains muted."),
+        h("div", { class: "fields" }, field("Front left + front subs", selL), field("Front right + front subs", selR), field("Rear sub alone", selRear)),
+        h("h4", {}, "Rear settings during the rear sweep"),
+        h("p", { class: "muted small" }, "Filled with the settings in use now (0 ms, 0 dB, normal if the wizard set the rear sub for its sweep). Change them if the sweep was taken at other settings, or the result will be wrong."),
+        h("div", { class: "fields" }, field("Delay (ms)", refDelay), field("Trim (dB)", refTrim), field("Polarity", h("span", {}, refInv, " inverted"))),
+        h("div", { class: "buttons" }, run, rerun),
+        out,
+        h("h4", {}, "Check it after applying"),
+        h("p", { class: "muted small" }, "Turn every speaker back on, sweep one side again with the DBA on, connect to REW again, and choose the new sweep."),
+        h("div", { class: "fields" }, field("New sweep", selCheck), field("Side", side)),
+        h("div", { class: "buttons" }, check),
+        checkOut
+      ),
+      loaded(measurements) {
+        list = measurements;
+        for (const s of [selL, selR, selRear, selCheck]) populateRewSelect(s, list);
+        // Three different entries to start from, not the same one three times.
+        [selL, selR, selRear].forEach((s, i) => { if (s.selectedIndex <= 0 && i < list.length) s.selectedIndex = i; });
+        run.disabled = list.length < 3;
+        check.disabled = list.length === 0;
+      },
+      paint() {
+        if (edited) return;
+        const d = cfgDba();
+        refDelay.value = d.rear_delay_ms;
+        refTrim.value = d.absorption_trim_db;
+        refInv.checked = Boolean(d.polarity_inverted);
       },
     };
   }

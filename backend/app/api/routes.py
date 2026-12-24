@@ -65,6 +65,7 @@ from app.config import (
     RoomEQConfig,
     SystemConfig,
     VolumeConfig,
+    is_sub_receiver,
 )
 from app.features import build_manifest, node_role_conflict, room_eq_conflict
 from app.renderers.aes67_tx import TEE_SOURCE
@@ -751,9 +752,13 @@ async def _update_renderers_locked(payload: RenderersConfig, state) -> dict:
     payload.googlecast.device_name = name
     payload.bluetooth.device_name = name
     previous_renderers = cfg.renderers.model_copy(deep=True)
+    was_sub = is_sub_receiver(cfg)
     cfg.renderers = payload
     state.config_store.save(cfg)
     # Only restart the renderers whose own settings changed (others keep playing).
+    if is_sub_receiver(cfg) != was_sub:
+        await asyncio.to_thread(state.ptp_manager.sync, cfg)
+        previous_renderers = None  # other sources and the DSP path change too
     state.orchestrator.start_enabled_renderers(cfg, previous_renderers=previous_renderers)
     await state.volume_controller._apply_locked(cfg.audio, cfg.volume, notify_client=False)
     return {"ok": True}
@@ -1289,6 +1294,8 @@ async def _apply_restored_config(state, restored_cfg: HydraConfig) -> None:
     handler = getattr(state, "log_handler", None)
     if handler:
         handler.set_enabled(restored_cfg.system.logging_enabled)
+    if restored_cfg.system.node_role == "standalone":
+        await asyncio.to_thread(state.ptp_manager.sync, restored_cfg)
     state.orchestrator.start_enabled_renderers(restored_cfg)
     await state.volume_controller.apply(restored_cfg.audio, restored_cfg.volume)
 
@@ -2174,6 +2181,7 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
             await asyncio.to_thread(state.ptp_manager.start, cfg.ptp, cfg.system.node_role)
         else:
             await asyncio.to_thread(state.ptp_manager.stop)
+            await asyncio.to_thread(state.ptp_manager.sync, cfg)  # Multichannel or a subwoofer receiver may need it
 
         ptp_dict = state.ptp_manager.get_status_dict()
         await asyncio.to_thread(
@@ -3265,6 +3273,148 @@ async def analyze_dba_from_rew_api(payload: REWDbaAnalyzeRequest, request: Reque
         asymmetric_rear_sub=payload.asymmetric_rear_sub,
     )
     return await analyze_dba_rew(dba_payload, request)
+
+
+# ---------------------------------------------------------------------------
+# DBA delay optimizer: delay / trim / polarity from the impulse responses of three sweeps
+# ---------------------------------------------------------------------------
+
+
+class DBAOptimizeRequest(BaseModel):
+    rew_url: str = "http://localhost:4735"
+    left_uuid: str = ""
+    right_uuid: str = ""
+    rear_uuid: str = ""
+    left_title: str = ""
+    right_title: str = ""
+    rear_title: str = ""
+    use_saved: bool = False
+    # The rear settings that were active while the rear sub was swept alone.
+    rear_delay_ms: float = Field(default=0.0, ge=0.0, le=600.0)
+    rear_trim_db: float = Field(default=0.0, ge=-30.0, le=6.0)
+    rear_inverted: bool = False
+
+
+class DBAOptimizeVerifyRequest(BaseModel):
+    rew_url: str = "http://localhost:4735"
+    uuid: str
+    side: Literal["left", "right"] = "left"
+
+
+def _dba_optimizer_path(state) -> Path:
+    return _dba_sweeps_dir(state) / "optimizer.npz"
+
+
+async def _fetch_impulses(rew_url: str, wanted: dict[str, str]) -> dict:
+    import httpx
+    from app.audio.dba_optimizer import decode_impulse
+    from app.audio.rew_client import REWClient, normalize_rew_base_url
+
+    client = REWClient(normalize_rew_base_url(rew_url))
+    out = {}
+    for name, uuid in wanted.items():
+        try:
+            payload = await client.get_impulse_response(uuid)
+            out[name] = await asyncio.to_thread(decode_impulse, payload)
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Could not get the {name} sweep's impulse response from REW: {exc}"
+            ) from exc
+    return out
+
+
+@router.get("/dba/optimize/saved")
+async def get_dba_optimizer_saved(request: Request) -> dict:
+    from app.audio.dba_optimizer import load_sweeps
+
+    saved = await asyncio.to_thread(load_sweeps, _dba_optimizer_path(request.app.state))
+    return {"saved": saved[1] if saved else None}
+
+
+@router.post("/dba/optimize")
+async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
+    """Search rear delay, trim and polarity using front-left, front-right and rear-only sweeps."""
+    from app.audio.dba_optimizer import load_sweeps, optimize, save_sweeps
+
+    state = request.app.state
+    path = _dba_optimizer_path(state)
+    if payload.use_saved:
+        saved = await asyncio.to_thread(load_sweeps, path)
+        if not saved:
+            raise HTTPException(status_code=400, detail="No optimizer sweeps are saved on Hydra Sound yet.")
+        sweeps, meta = saved
+    else:
+        ids = {"left": payload.left_uuid, "right": payload.right_uuid, "rear": payload.rear_uuid}
+        if not all(ids.values()) or len(set(ids.values())) != 3:
+            raise HTTPException(status_code=400, detail="Choose three different sweeps: left, right and rear sub alone.")
+        sweeps = await _fetch_impulses(payload.rew_url, ids)
+        meta = {
+            "titles": {"left": payload.left_title, "right": payload.right_title, "rear": payload.rear_title},
+            "reference": {
+                "delay_ms": payload.rear_delay_ms,
+                "trim_db": payload.rear_trim_db,
+                "inverted": payload.rear_inverted,
+            },
+            "saved_at": datetime.now(tz=UTC).isoformat(),
+        }
+    try:
+        result = await asyncio.to_thread(optimize, sweeps["left"], sweeps["right"], sweeps["rear"], meta["reference"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not payload.use_saved:
+        await asyncio.to_thread(save_sweeps, path, sweeps, meta)
+    logger.info(
+        "DBA optimizer: sweeps=%s rear measured at delay=%.2fms trim=%+.1fdB inverted=%s -> "
+        "recommended delay=%.2fms (%.2f-%.2f about as good) trim=%+.1fdB inverted=%s; unevenness off=%.2f now=%.2f predicted=%.2f%s",
+        meta["titles"],
+        meta["reference"]["delay_ms"],
+        meta["reference"]["trim_db"],
+        meta["reference"]["inverted"],
+        result["recommended"]["rear_delay_ms"],
+        *result["delay_range_ms"],
+        result["recommended"]["absorption_trim_db"],
+        result["recommended"]["polarity_inverted"],
+        result["metrics"]["off"]["unevenness"],
+        result["metrics"]["reference"]["unevenness"],
+        result["metrics"]["predicted"]["unevenness"],
+        f"; warnings: {' | '.join(result['warnings'])}" if result["warnings"] else "",
+    )
+    return {"ok": True, "result": result, "saved": meta}
+
+
+@router.post("/dba/optimize/verify")
+async def verify_dba_optimizer(payload: DBAOptimizeVerifyRequest, request: Request) -> dict:
+    """Compare a new DBA-on sweep with the prediction for the settings in use now."""
+    from app.audio.dba_optimizer import load_sweeps, verify
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    saved = await asyncio.to_thread(load_sweeps, _dba_optimizer_path(state))
+    if not saved:
+        raise HTTPException(status_code=400, detail="Run the optimizer first.")
+    sweeps, meta = saved
+    measured = (await _fetch_impulses(payload.rew_url, {"check": payload.uuid}))["check"]
+    applied = {
+        "delay_ms": cfg.dba.rear_delay_ms,
+        "trim_db": cfg.dba.absorption_trim_db,
+        "inverted": cfg.dba.polarity_inverted,
+    }
+    try:
+        result = await asyncio.to_thread(
+            verify, sweeps[payload.side], sweeps["rear"], measured, meta["reference"], applied
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.info(
+        "DBA optimizer check (%s): delay=%.2fms trim=%+.1fdB inverted=%s difference=%.2f dB (%s)",
+        payload.side,
+        applied["delay_ms"],
+        applied["trim_db"],
+        applied["inverted"],
+        result["difference_db"],
+        "matches" if result["matches"] else "does NOT match",
+    )
+    return {"ok": True, "result": result, "applied": applied}
 
 
 @router.post("/rew/eq/import-measurement")

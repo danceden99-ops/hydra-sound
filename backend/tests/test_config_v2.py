@@ -47,7 +47,7 @@ V1_DUMPS = FIXTURES / "config_v1"
 ADDED_KEYS = {
     "system": {"ui_preference", "ui_preference_chosen", "length_unit", "dba_slave_max_trim_db"},
     "renderers.vban": {"rate_match"},
-    "renderers.aes67": {"rate_match"},
+    "renderers.aes67": {"rate_match", "sub_receiver"},
     # v6.6.0 DSP profiles
     "audio": {"latency_mode"},
     "dba": {"rear_output_enabled"},

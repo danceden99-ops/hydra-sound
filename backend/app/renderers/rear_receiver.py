@@ -16,7 +16,7 @@ from pathlib import Path
 
 from app.audio.camilladsp import prepare_rear_engine, reap_orphan_camilladsp
 from app.audio.signal_monitor import SignalMonitor
-from app.config import HydraConfig
+from app.config import HydraConfig, is_sub_receiver
 from app.system.dac_status import card_dir
 from app.system.diagnostics import XRUNS
 
@@ -27,16 +27,24 @@ PTP_OFFSET_WARN_US = 500.0  # about 14 degrees at 80 Hz
 TIMING_LOG_S = 60.0  # the first timing line of a stream is logged at once, then one per minute
 
 
+def output_device(cfg: HydraConfig) -> str:
+    """The DAC the receiver plays to."""
+    return cfg.multichannel.device_id if cfg.multichannel.enabled else cfg.audio.device_id
+
+
 def engine_available(cfg: HydraConfig) -> str:
     """"" when the low-delay receiver can run here, else the reason it cannot."""
     if os.environ.get("HYDRA_REAR_ENGINE") == "0":
         return "switched off with HYDRA_REAR_ENGINE=0"
     if cfg.multichannel.enabled:
-        return "Multichannel is on"
+        if not is_sub_receiver(cfg):
+            return "Multichannel is on"
+        if any(b.transport == "aes67" for b in cfg.outputs):
+            return "this box's own Multichannel setup sends AES67 too"
     if not shutil.which("camilladsp"):
         return "CamillaDSP is not installed"
-    if card_dir(cfg.audio.device_id) is None:
-        return f"the position of {cfg.audio.device_id} cannot be read"
+    if card_dir(output_device(cfg)) is None:
+        return f"the position of {output_device(cfg)} cannot be read"
     return ""
 
 
@@ -66,6 +74,8 @@ class RearReceiver:
         self.stream = stream
         self.on_event = on_event
         self.read_clock = read_clock
+        self.sub = is_sub_receiver(cfg)
+        self.name = "sub" if self.sub else "rear"
         self.timing: dict = {}
         self.streaming = False
         self.signal = SignalMonitor(
@@ -108,7 +118,8 @@ class RearReceiver:
                 "rate": s.sample_rate,
                 "bits": s.bit_depth,
                 "channels": s.channels,
-                "device": self.cfg.audio.device_id,
+                "device": output_device(self.cfg),
+                "need_reports": self.sub,
                 "camilla": prepare_rear_engine(self.cfg, s.sample_rate, chunk),
                 "chunk": chunk,
                 "offset_ms": rc.ptp_link_offset_ms,
@@ -137,7 +148,7 @@ class RearReceiver:
                     try:
                         self._handle(json.loads(line))
                     except Exception:
-                        logger.debug("[aes67] rear receiver said: %s", line.strip(), exc_info=True)
+                        logger.debug("[aes67] low-delay receiver said: %s", line.strip(), exc_info=True)
                 code = self._proc.wait()
                 err.join(timeout=1.0)
             except OSError as exc:
@@ -149,7 +160,7 @@ class RearReceiver:
             now = time.monotonic()
             self._crashes = [t for t in self._crashes if now - t < 120.0] + [now]
             logger.error(
-                "[aes67] the low-delay rear receiver stopped (exit code %s)%s", code, f": {tail[-1]}" if tail else ""
+                "[aes67] the low-delay receiver stopped (exit code %s)%s", code, f": {tail[-1]}" if tail else ""
             )
             if len(self._crashes) >= 3:
                 self._give_up("it stopped three times in two minutes")
@@ -164,7 +175,7 @@ class RearReceiver:
                 del tail[:-5]
 
     def _give_up(self, why: str) -> None:
-        logger.error("[aes67] going back to the older receiver, which plays about half a second late: %s", why)
+        logger.error("[aes67] going back to the older receiver, which plays late, until Hydra Sound restarts: %s", why)
         self._stop.set()
         proc = self._proc
         if proc is not None and proc.poll() is None:
@@ -189,27 +200,32 @@ class RearReceiver:
         elif kind == "dac":
             self._dsp_failures = 0
             logger.info(
-                "[aes67] rear receiver: DAC running and kept open (rate %s Hz, period %s, buffer %s frames)",
+                "[aes67] low-delay receiver: DAC running and kept open (rate %s Hz, period %s, buffer %s frames)",
                 ev["rate"], ev["period"], ev["buffer"],
             )
         elif kind == "xrun":
             XRUNS.record("aes67")
-            logger.warning("[aes67] rear receiver: the DAC ran dry (dropout); lining up again")
+            logger.warning("[aes67] low-delay receiver: the DAC ran dry (dropout); lining up again")
         elif kind == "late":
             logger.warning(
-                "[aes67] rear receiver: the audio reaches this box too late, so the rear now plays %.1f ms later than set. "
+                "[aes67] low-delay receiver: the audio reaches this box too late, so it now plays %.1f ms later than set. "
                 "Look at the Master's 'tee timing' line.",
                 ev["extra_ms"],
             )
         elif kind == "blocks":
-            logger.info("[aes67] rear receiver: using %s-frame blocks because %s", ev["chunk"], ev["why"])
+            logger.info("[aes67] low-delay receiver: using %s-frame blocks because %s", ev["chunk"], ev["why"])
         elif kind == "dsp_stopped":
             self._dsp_failures += 1
-            logger.warning("[aes67] rear receiver: %s; trying again in %.0f s", ev["why"], ev["retry_s"])
-            if self._dsp_failures >= 5 and card_dir(self.cfg.audio.device_id) is not None:
+            logger.warning("[aes67] low-delay receiver: %s; trying again in %.0f s", ev["why"], ev["retry_s"])
+            if self._dsp_failures >= 5 and card_dir(output_device(self.cfg)) is not None:
                 self._give_up(ev["why"])
+        elif kind == "no_reports":
+            self._give_up(
+                "the sender does not say when its own speakers play. It must be a Hydra Sound box with this release, "
+                "sending from a Multichannel AES67 output"
+            )
         elif kind == "note":
-            logger.info("[aes67] rear receiver: %s", ev["text"])
+            logger.info("[aes67] low-delay receiver: %s", ev["text"])
 
     def _clock_note(self) -> tuple[str, bool]:
         """This box's PTP clock for the timing line, and whether it deserves a warning."""
@@ -237,13 +253,14 @@ class RearReceiver:
         if now - self._last_timing_log < TIMING_LOG_S and self._last_timing_log and not trouble:
             return
         self._last_timing_log = now
-        delay = self.cfg.dba.rear_delay_ms
+        delay = "" if self.sub else f", plus the {self.cfg.dba.rear_delay_ms:.2f} ms DBA delay setting"
         clock, clock_bad = self._clock_note()
         logger.log(
             logging.WARNING if trouble or clock_bad else logging.INFO,
-            "[aes67] rear timing: plays %.2f ms after the front DAC, plus the %.2f ms DBA delay setting (%s; off by at "
+            "[aes67] %s timing: plays %.2f ms after the front DAC%s (%s; off by at "
             "most %.2f ms); spare time %s ms; queue %.0f ms; clock difference %.0f ppm; lost %.0f ms, late %.0f ms, "
             "jumps %d%s%s",
+            self.name,
             ev["after_front_ms"],
             delay,
             "locked to the front DAC" if ev["locked"] else "NOT locked: the Master sends no DAC timing, so PTP time is used",

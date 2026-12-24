@@ -272,6 +272,12 @@ def test_pipeline_always_needs_dsp_in_multichannel(monkeypatch) -> None:
 # ------------------------------------------------------------------ runtime
 
 
+@pytest.fixture(autouse=True)
+def _no_tee_plugin(monkeypatch):
+    """The loopback path, unless a test asks for the tee plugin (which would be compiled here)."""
+    monkeypatch.setattr(cdsp, "build_tee_plugin", lambda *_a, **_k: (None, "not in tests"))
+
+
 class FakeSender:
     made: ClassVar[list] = []
 
@@ -280,7 +286,8 @@ class FakeSender:
         self.stopped = False
         FakeSender.made.append(self)
 
-    def start(self, stream, ptp, capture, origin, gm, stream_name=""):
+    def start(self, stream, ptp, capture, origin, gm, stream_name="", **extra):
+        self.extra = extra
         self.started = (stream.aes67_multicast_group, stream.aes67_port, stream.aes67_sample_rate, capture, stream_name)
         return True
 
@@ -615,3 +622,59 @@ def test_probe_playback_device(tmp_path) -> None:
     assert probe_playback_device("hw:4,0", proc=tmp_path) == (True, [(18, {44100, 48000})])
     assert probe_playback_device("hw:7,0", proc=tmp_path) == (False, [])
     assert probe_playback_device("default", proc=tmp_path) == (True, [])
+
+
+# ------------------------------------------------------------------ fast AES67 feed
+
+
+def test_fast_feed_replaces_the_loopback(monkeypatch, tmp_path) -> None:
+    from pathlib import Path
+
+    plugin = Path("/etc/hydrasound/native/tee.so")
+    monkeypatch.setattr(cdsp, "build_tee_plugin", lambda *_a, **_k: (plugin, ""))
+    monkeypatch.setattr(cdsp, "mc_tee_failure", "")
+    cfg = _cfg()
+    pcm = m.render_output_pcm(cfg, plugin)
+    assert "type hydratee" in pcm and "Loopback" not in pcm
+    assert f"slave_channels {cfg.multichannel.device_channels}" in pcm
+    assert f'0 "{m.tee_socket("bus4")}"' in pcm
+    FakeSender.made = []
+    BusSenders(factory=FakeSender).sync(cfg)
+    assert FakeSender.made[0].started[3] == "tee"
+    assert FakeSender.made[0].extra["dac_device"] == DEV
+    assert FakeSender.made[0].extra["tee_socket"] == m.tee_socket("bus4")
+    # No loopback, so no loopback clock and no reboot; the old setting is taken away.
+    conf = tmp_path / "hydra-aloop.conf"
+    conf.write_text(m.loopback_timer_conf(cfg))
+    st = ensure_loopback_clock(cfg, conf_path=conf, param_path=tmp_path / "none")
+    assert st["needed"] is False and st["reboot_needed"] is False and not conf.exists()
+
+
+def test_fast_feed_falls_back_when_it_cannot_be_opened(monkeypatch, tmp_path) -> None:
+    from pathlib import Path
+
+    monkeypatch.setattr(cdsp, "build_tee_plugin", lambda *_a, **_k: (Path("/x/tee.so"), ""))
+    monkeypatch.setattr(cdsp, "mc_tee_failure", "")
+    monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
+    monkeypatch.setattr(cdsp, "_config_provider", _cfg)
+    monkeypatch.setattr(cdsp, "_probe_pcm", lambda *_a, **_k: "cannot open")
+    conf = tmp_path / "asound.conf"
+    cdsp.write_output_pcm_conf(conf, "# head\n")
+    assert "type multi" in conf.read_text() and "hydratee" not in conf.read_text()
+    assert cdsp.multichannel_tee_plugin(_cfg()) is None
+
+
+def test_ptp_role_follows_what_the_box_does() -> None:
+    from app.network.ptp import wanted_role
+
+    cfg = HydraConfig()
+    assert wanted_role(cfg) == "standalone"
+    cfg.renderers.aes67.enabled = cfg.renderers.aes67.sub_receiver = True
+    assert wanted_role(cfg) == "slave_dba"
+    assert wanted_role(_cfg()) == "master"  # it feeds a remote output
+    dba = _cfg()
+    dba.system.node_role = "master"
+    dba.ptp.enabled = False
+    assert wanted_role(dba) == "standalone"  # a DBA box follows its PTP switch
+    dba.ptp.enabled = True
+    assert wanted_role(dba) == "master"

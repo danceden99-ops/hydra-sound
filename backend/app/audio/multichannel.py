@@ -16,10 +16,12 @@ Each bus's EQ / FIR / headroom stages come from the existing stereo builder
 sounds exactly like the single-output path with the same preset.
 
 Output channel layout: local buses use their pair on the device (``channel_offset``); every
-AES67 bus gets two extra channels after the device's channels. With AES67 buses, the
-playback device is the ALSA ``multi`` PCM ``hydra_out``: the device plus one ALSA loopback
-substream per AES67 bus (``hw:Loopback,0,N``), which that bus's AES67 sender records from
-(``hw:Loopback,1,N``).
+AES67 bus gets two extra channels after the device's channels. With AES67 buses the playback
+device is ``hydra_out``: Hydra's tee plugin (scripts/native/pcm_hydratee.c), which plays the
+device's channels and hands each bus's pair to that bus's AES67 sender at once. Where the plugin
+cannot be used, ``hydra_out`` is an ALSA ``multi`` PCM instead: the device plus one loopback
+substream per AES67 bus (``hw:Loopback,0,N``), recorded by the sender (``hw:Loopback,1,N``). That
+way adds an unknown delay, so a remote subwoofer cannot be lined up with this box's speakers.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from app.audio.camilladsp import (
     RESAMPLER_PROFILES,
@@ -43,6 +46,7 @@ from app.config import (
     OutputBusConfig,
     RoomEQConfig,
 )
+from app.system.os_tuning import RUNTIME_DIR
 
 INPUTS = ("input_a", "input_b")
 INPUT_LABELS = {"input_a": "Streaming sources", "input_b": "Line / S/PDIF / USB input"}
@@ -371,10 +375,15 @@ def device_card(device_id: str) -> str:
     return m.group(1) if m else ""
 
 
-def render_output_pcm(cfg: HydraConfig) -> str:
+def tee_socket(bus_id: str) -> str:
+    """Where the tee plugin leaves an AES67 bus's audio for its sender."""
+    return str(RUNTIME_DIR / f"mc_{re.sub(r'[^A-Za-z0-9_-]', '_', bus_id)[:40]}.sock")
+
+
+def render_output_pcm(cfg: HydraConfig, plugin: Path | None = None) -> str:
     """asound.conf section for ``hydra_out`` (only needed when AES67 buses exist).
 
-    A ``multi`` PCM: the multichannel device plus one loopback substream per AES67 bus. The
+    With ``plugin`` (Hydra's tee) the remote pairs go straight to their senders. Without it, a ``multi`` PCM: the multichannel device plus one loopback substream per AES67 bus. The
     loopback must be clocked by the same card (snd-aloop ``timer_source``; see
     ``loopback_timer_conf``), or the two drift apart and the output glitches.
     """
@@ -383,6 +392,21 @@ def render_output_pcm(cfg: HydraConfig) -> str:
     if not aes:
         return ""
     mc = cfg.multichannel
+    if plugin is not None:
+        sockets = "\n".join(f'        {i} "{tee_socket(s.bus.id)}"' for i, s in enumerate(aes))
+        return (
+            f'pcm_type.hydratee {{ lib "{plugin}" }}\n'
+            f"pcm.{OUTPUT_PCM} {{\n"
+            "    type plug\n"
+            f'    slave.pcm "{OUTPUT_PCM}_tee"\n'
+            "}\n"
+            f"pcm.{OUTPUT_PCM}_tee {{\n"
+            "    type hydratee\n"
+            f'    slave.pcm "{mc.device_id}"\n'
+            f"    slave_channels {mc.device_channels}\n"
+            f"    sockets {{\n{sockets}\n    }}\n"
+            "}\n"
+        )
     lines = [
         f"pcm.{OUTPUT_PCM} {{",
         "    type plug",
@@ -413,8 +437,11 @@ def loopback_timer_conf(cfg: HydraConfig) -> str:
     return f"# Written by Hydra Sound (multichannel AES67 buses): clock the loopback from the output card.\noptions snd-aloop timer_source={card}\n"
 
 
-def aes67_targets(cfg: HydraConfig) -> list[dict]:
-    """One AES67 sender per AES67 bus: where it records and where it sends."""
+def aes67_targets(cfg: HydraConfig, fast: bool = False) -> list[dict]:
+    """One AES67 sender per AES67 bus: where its audio comes from and where it sends.
+
+    ``fast``: ``hydra_out`` uses the tee plugin, else the sender records the loopback.
+    """
     if not enabled(cfg):
         return []
     rate = fixed_rate(cfg)
@@ -428,7 +455,8 @@ def aes67_targets(cfg: HydraConfig) -> list[dict]:
         out.append(
             {
                 "bus_id": b.id,
-                "capture_device": f"hw:Loopback,1,{s.loopback_subdevice}",
+                "capture_device": "tee" if fast else f"hw:Loopback,1,{s.loopback_subdevice}",
+                **({"tee_socket": tee_socket(b.id), "dac_device": cfg.multichannel.device_id, "label": b.name} if fast else {}),
                 "multicast_group": b.aes67_multicast_group,
                 "port": b.aes67_port,
                 "stream_name": b.aes67_stream_name or f"Hydra Sound {b.name}",
@@ -533,6 +561,10 @@ def setup_warnings(cfg: HydraConfig, present: bool = True, modes: list[tuple[int
         add("error", "Streaming sources are not routed to any output, so streaming music will be silent. Check the routing grid.")
     if cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.rear_output_enabled:
         add("warn", "Multichannel is on, so the rear DBA feed is off. Turn Multichannel off to use the rear subwoofers.")
+    if any(b.transport == "aes67" for b in cfg.outputs) and cfg.system.node_role == "master" and not cfg.ptp.enabled:
+        add("warn", "PTP is off, so remote subwoofers cannot play in time with this box. Turn PTP on under Network & sync.")
+    if any(b.transport == "aes67" for b in cfg.outputs) and cfg.bus1.device.latency_mode == "lowest":
+        add("warn", "The Lowest latency mode leaves too little time to send audio to remote subwoofers, so they may drop out. Use Low.")
     if len(cfg.outputs) == 1 and cfg.outputs[0].crossover_role == "none":
         add("warn", "Multichannel is on with only one stereo output. For music streaming, normal mode (Multichannel off) is simpler.")
     if mc.clock_source != "follow_active" and rate is not None:
