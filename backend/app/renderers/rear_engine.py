@@ -1,0 +1,662 @@
+"""Low-delay, clock-locked AES67 receiver for a remote subwoofer (runs as its own process).
+
+    AES67 packets -> sample ring (indexed by RTP timestamp) -> CamillaDSP (stdin) -> DAC
+
+The older path (jitter buffer -> aplay -> alsa_cdsp -> CamillaDSP) lets every buffer fill to the
+brim, which made the rear play about half a second late. Here nothing fills up by itself:
+
+* CamillaDSP and the DAC run all the time, fed with silence between streams, so nothing has to be
+  opened when music starts;
+* only three CamillaDSP chunks are ever handed over ahead of the DAC, paced by the DAC's own
+  position (``/proc/asound/.../status``);
+* which sample to hand over is decided by time, not by arrival. The Master sends RTCP sender
+  reports saying when its front DAC plays which sample; from the two clocks this node computes when
+  the next frame will leave its own DAC and picks the sample that belongs there. The clocks of the
+  two DACs drift, so the audio is resampled by a few ppm to stay on that line.
+
+It is a separate process because Python threads share one interpreter lock: web requests in the
+main program would delay the audio. It imports only the standard library, numpy and one small
+helper. Start it with one JSON argument (see ``EngineConfig``); it prints one JSON event per line.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+import numpy as np
+from app.system.dac_status import read_dac_status
+
+RING = 1 << 19  # frames kept by timestamp (5.4 s at 96 kHz)
+NTP_EPOCH = 2_208_988_800
+SNAP_S = 0.001  # further off than this: jump; closer: glide
+GLIDE_S = 1.0  # time constant of the glide
+MAX_PPM = 1000.0
+STREAM_END_S = 3.0
+REPORT_S = 10.0
+MAX_EXTRA_S = 0.3
+MIN_CHUNK, MAX_CHUNK = 256, 2048
+QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
+SETTLE_S = 0.4  # the start of a stream (DAC buffers still filling) does not count as late
+
+
+@dataclass
+class EngineConfig:
+    group: str
+    port: int
+    rate: int
+    bits: int  # 16 or 24
+    channels: int
+    device: str  # the DAC, for its position
+    camilla: list[str]  # command line, config file last; reads S32_LE stereo from stdin
+    chunk: int  # CamillaDSP chunk size in its config file, frames
+    offset_ms: float = 3.0  # play this long after the front DAC (the DBA delay filter comes on top)
+    payload_type: int | None = None
+    source_ip: str = ""
+    interface_ip: str = ""
+    channel_offset: int = 0
+    env: dict = field(default_factory=dict)
+
+
+class ClockLine:
+    """Straight line time = offset + frames / rate * (1 + drift), fitted to noisy readings."""
+
+    def __init__(self, rate: int, window_s: float, limit_s: float = 0.003) -> None:
+        self.rate = rate
+        self.window_s = window_s
+        self.limit_s = limit_s
+        self.reset()
+
+    def reset(self) -> None:
+        self.pts: deque[tuple[float, float]] = deque()  # (frames, time - frames / rate)
+        self.base = 0.0
+        self.x0 = 0.0
+        self.slope = 0.0  # seconds per frame, on top of 1 / rate
+        self.off = 0
+        self.ready = False
+
+    def add(self, frames: float, t: float) -> bool:
+        """Add a reading; True when the line had to start over because the clock jumped."""
+        jumped = False
+        res = t - frames / self.rate
+        if self.ready and abs(res - self._res(frames)) > self.limit_s:
+            self.off += 1
+            if self.off < 3:
+                return False  # a single bad reading
+            self.reset()
+            jumped = True
+        self.off = 0
+        self.pts.append((frames, res))
+        while self.pts and frames - self.pts[0][0] > self.window_s * self.rate:
+            self.pts.popleft()
+        if len(self.pts) % 4 and len(self.pts) > 16:
+            return jumped  # refit now and then, not on every reading
+        x = np.array([p[0] for p in self.pts])
+        y = np.array([p[1] for p in self.pts])
+        self.x0 = float(x.mean())
+        y0 = float(y.mean())
+        dx = x - self.x0
+        span = float(x[-1] - x[0]) / self.rate
+        # The slope is only trustworthy over a few seconds; real clocks are within +/-300 ppm.
+        slope = float((dx @ (y - y0)) / (dx @ dx)) if span > 2.0 else 0.0
+        limit = 3e-4 / self.rate
+        self.slope = max(-limit, min(limit, slope))
+        self.base = y0
+        self.ready = True
+        return jumped
+
+    def _res(self, frames: float) -> float:
+        return self.base + (frames - self.x0) * self.slope
+
+    def time_of(self, frames: float) -> float:
+        return frames / self.rate + self._res(frames)
+
+    def frames_at(self, t: float) -> float:
+        n = (t - self.base) * self.rate
+        for _ in range(2):
+            n = (t - self._res(n)) * self.rate
+        return n
+
+
+class SampleRing:
+    """Stereo samples stored at their (unwrapped) RTP timestamp; holes read as silence."""
+
+    def __init__(self) -> None:
+        self.buf = np.zeros((RING, 2), dtype=np.int32)
+        self.end = 0  # first timestamp not yet received
+        self.done = 0  # everything before this was played (and cleared)
+
+    def reset(self, ts: int) -> None:
+        self.buf[:] = 0
+        self.end = self.done = ts
+
+    def write(self, ts: int, pcm: np.ndarray) -> int:
+        """Store frames; returns how many came too late to be played."""
+        self.end = max(self.end, ts + len(pcm))
+        late = max(0, min(len(pcm), self.done - ts))
+        if late:
+            pcm = pcm[late:]
+            ts += late
+        n = len(pcm)
+        if n:
+            i = ts % RING
+            k = min(n, RING - i)
+            self.buf[i : i + k] = pcm[:k]
+            self.buf[: n - k] = pcm[k:]
+        return late
+
+    def read(self, pos: float, step: float, n: int) -> np.ndarray:
+        """``n`` frames starting at ``pos`` (fractional), ``step`` apart; linear interpolation.
+
+        Good enough for a subwoofer: below 200 Hz the error is under -100 dB at 96 kHz.
+        """
+        first = int(np.floor(pos))
+        count = int(pos - first + step * (n - 1)) + 2
+        seg = self.buf[np.arange(first, first + count) % RING]
+        at = pos - first + step * np.arange(n)
+        i = at.astype(np.int64)
+        f = (at - i)[:, None]
+        out = seg[i] * (1.0 - f) + seg[i + 1] * f
+        return np.rint(out).astype("<i4")
+
+    def clear_before(self, ts: int) -> None:
+        if ts <= self.done:
+            return
+        n = min(ts - self.done, RING)
+        i = (ts - n) % RING
+        k = min(n, RING - i)
+        self.buf[i : i + k] = 0
+        self.buf[: n - k] = 0
+        self.done = ts
+
+
+def decode(payload: bytes, bits: int, channels: int, first: int) -> np.ndarray:
+    """Big-endian L16/L24 -> stereo int32, left-justified (mono is doubled)."""
+    width = bits // 8
+    b = np.frombuffer(payload, dtype=np.uint8).reshape(-1, channels, width)
+    first = min(first, channels - 1)
+    pick = b[:, [first, min(first + 1, channels - 1)], :]
+    out = np.zeros((len(b), 2, 4), dtype=np.uint8)
+    out[:, :, 4 - width :] = pick[:, :, ::-1]
+    return out.view("<i4").reshape(-1, 2)
+
+
+def _rtp(data: bytes) -> tuple[int, int, int] | None:
+    """(timestamp, payload type, payload offset) of a plain RTP packet."""
+    if len(data) < 13 or data[0] >> 6 != 2:
+        return None
+    off = 12 + 4 * (data[0] & 0x0F)
+    if data[0] & 0x10:
+        if len(data) < off + 4:
+            return None
+        off += 4 + 4 * int.from_bytes(data[off + 2 : off + 4], "big")
+    if off >= len(data) or data[0] & 0x20:
+        return None
+    return int.from_bytes(data[4:8], "big"), data[1] & 0x7F, off
+
+
+def unwrap(value: int, near: int) -> int:
+    d = (value - near) & 0xFFFFFFFF
+    return near + (d - (1 << 32) if d >= 1 << 31 else d)
+
+
+def _child_setup() -> None:
+    """In the CamillaDSP child: die with the engine, run ahead of ordinary programs."""
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    try:
+        os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(61))
+    except (OSError, AttributeError):
+        pass
+
+
+class Engine:
+    def __init__(self, cfg: EngineConfig, emit=None, clock_ns=None) -> None:
+        self.cfg = cfg
+        self.emit = emit or (lambda **ev: print(json.dumps(ev), flush=True))
+        self._clock_ns = clock_ns or (lambda: time.clock_gettime_ns(time.CLOCK_REALTIME))
+        # Times are seconds since a local origin: float64 keeps far below a sample.
+        self.origin_ns = self._clock_ns()
+        self.ring = SampleRing()
+        self.front = ClockLine(cfg.rate, 20.0)
+        self.dac = ClockLine(cfg.rate, 8.0)
+        self.proc: subprocess.Popen | None = None
+        self.stop = False
+        self.chunk_floor = MIN_CHUNK  # raised when the DAC ran dry with a smaller one
+        self.xruns: deque[float] = deque()
+        self.start_chunk = cfg.chunk
+        self.dac_buffer = 0  # frames, known once the DAC runs
+        self.switch_to = 0  # chunk size to restart CamillaDSP with
+        self.extra = 0.0  # added delay when the audio arrives too late to be in time
+        self.streaming = False
+        self.pos: float | None = None  # next timestamp to hand over
+        # Timestamps are counted from the one that belongs to the origin (keeps the numbers small).
+        self.ts_ref = ((self.origin_ns * cfg.rate) // 1_000_000_000) & 0xFFFFFFFF
+        self.last_rx = 0.0
+        self.reports = 0
+        self._new_stats()
+
+    # -- helpers ----------------------------------------------------------
+
+    def now(self) -> float:
+        return (self._clock_ns() - self.origin_ns) / 1e9
+
+    def _new_stats(self) -> None:
+        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0}
+
+    def _open_sockets(self) -> list[socket.socket]:
+        socks = []
+        for port in (self.cfg.port, self.cfg.port + 1):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+            except OSError:
+                pass
+            s.bind((self.cfg.group, port))
+            iface = socket.inet_aton(self.cfg.interface_ip) if self.cfg.interface_ip else b"\0" * 4
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(self.cfg.group) + iface)
+            s.setblocking(False)
+            socks.append(s)
+        return socks
+
+    # -- network ----------------------------------------------------------
+
+    def _receive(self, rtp: socket.socket, rtcp: socket.socket) -> None:
+        run: list[bytes] = []
+        run_ts = run_end = 0
+        frame = self.cfg.channels * self.cfg.bits // 8
+        now = self.now()
+
+        def store() -> None:
+            nonlocal run
+            if run:
+                self._store(run_ts, b"".join(run), now)
+                run = []
+
+        while True:
+            try:
+                data, addr = rtp.recvfrom(9000)
+            except (BlockingIOError, InterruptedError):
+                break
+            if self.cfg.source_ip and addr[0] != self.cfg.source_ip:
+                continue
+            head = _rtp(data)
+            if head is None or (self.cfg.payload_type is not None and head[1] != self.cfg.payload_type):
+                continue
+            payload = data[head[2] :]
+            if len(payload) % frame:
+                continue
+            ts = unwrap(head[0] - self.ts_ref, run_end if run else self.ring.end if self.streaming else self._ts_now(now))
+            self.st["packets"] += 1
+            if run and ts != run_end:
+                store()
+            if not run:
+                run_ts = ts
+            run.append(payload)
+            run_end = ts + len(payload) // frame
+        store()
+        while True:
+            try:
+                data, addr = rtcp.recvfrom(1500)
+            except (BlockingIOError, InterruptedError):
+                break
+            if self.cfg.source_ip and addr[0] != self.cfg.source_ip:
+                continue
+            if len(data) >= 28 and data[0] >> 6 == 2 and data[1] == 200 and self.streaming:
+                sec, frac, ts32 = struct.unpack_from("!III", data, 8)
+                ns = (sec - NTP_EPOCH) * 1_000_000_000 + ((frac * 1_000_000_000) >> 32)
+                t = (ns - self.origin_ns) / 1e9
+                if abs(t - now) > 5.0:
+                    continue  # the two clocks are not synchronised (yet)
+                self.reports += 1
+                if self.front.add(unwrap(ts32 - self.ts_ref, self.ring.end), t):
+                    self.emit(ev="note", text="the front DAC's timing changed; lining up again")
+
+    def _ts_now(self, now: float) -> int:
+        """The timestamp a PTP-stamped stream carries at ``now``."""
+        return int(now * self.cfg.rate)
+
+    def _store(self, ts: int, payload: bytes, now: float) -> None:
+        pcm = decode(payload, self.cfg.bits, self.cfg.channels, self.cfg.channel_offset)
+        jump = ts - self.ring.end
+        if not self.streaming or abs(jump) > self.cfg.rate // 5:
+            if not self.streaming:
+                self.streaming = True
+                self._new_stats()
+                self.emit(ev="start")
+            self.ring.reset(ts)
+            self.front.reset()
+            self.reports = 0
+            self.pos = None
+            self.stream_t0 = now
+            self.next_report = now + 3.0
+            self.next_level = now
+            self.level = 0
+            self.least_slack = 1.0
+        elif jump > 0:
+            self.st["lost"] += jump
+        if self.pos is not None and now - self.stream_t0 > SETTLE_S:
+            slack = (ts - self.pos) / self.cfg.rate
+            if self.st["slack"] is None or slack < self.st["slack"]:
+                self.st["slack"] = slack
+        late = self.ring.write(ts, pcm)
+        if now - self.stream_t0 > SETTLE_S:
+            self.st["late"] += late
+        self.level = max(self.level, int(np.abs(pcm.astype(np.int64)).max()))
+        self.last_rx = now
+
+    # -- playout ----------------------------------------------------------
+
+    def _wanted(self, t_out: float) -> float:
+        """The timestamp that must leave this DAC at ``t_out``."""
+        t = t_out - self.cfg.offset_ms / 1000.0 - self.extra
+        if self.front.ready:
+            return self.front.frames_at(t)
+        return t * self.cfg.rate  # until the first report: stamps follow PTP time
+
+    def _next_block(self, t_out: float, n: int) -> bytes:
+        if not self.streaming:
+            return bytes(n * 8)
+        want = self._wanted(t_out)
+        err = 0.0 if self.pos is None else (want - self.pos) / self.cfg.rate
+        if self.pos is None or abs(err) > SNAP_S:
+            if self.pos is not None:
+                self.st["snaps"] += 1
+            self.pos = want  # when this goes back, played (cleared) frames read as silence: a short pause
+            err = 0.0
+        self.st["err"].append(err)
+        # Base step from both fitted clocks, plus a gentle pull towards the line.
+        nominal = (1.0 + self.dac.slope * self.cfg.rate) / (1.0 + self.front.slope * self.cfg.rate)
+        step = nominal + max(-MAX_PPM, min(MAX_PPM, err / GLIDE_S * 1e6)) * 1e-6
+        out = self.ring.read(self.pos, step, n)
+        self.pos += step * n
+        self.ring.clear_before(int(np.floor(self.pos)))
+        return out.tobytes()
+
+    def _adapt(self, now: float) -> None:
+        """If the audio keeps arriving too late: use smaller blocks, and if that is not enough play later.
+
+        Late but whole is better than on time with holes; the log says how late it is.
+        """
+        if now < self.next_adapt:
+            return
+        self.next_adapt = now + 0.5
+        slack = self.st["slack"]
+        if slack is None or slack >= 0 or self.st["late"] < self.cfg.rate // 50:
+            return
+        self.st["slack"] = None
+        self.st["late"] = 0
+        if self.cfg.chunk // 2 >= self.chunk_floor:
+            self.switch_to = self.cfg.chunk // 2
+            self.emit(ev="blocks", chunk=self.switch_to, why="the audio arrives too late")
+            return
+        self.extra = min(MAX_EXTRA_S, self.extra + 0.004 - slack)
+        self.emit(ev="late", extra_ms=round(self.extra * 1000, 1))
+
+    @property
+    def queue(self) -> int:
+        want = QUEUE_CHUNKS * self.cfg.chunk
+        return min(want, self.dac_buffer - self.cfg.chunk) if self.dac_buffer else want
+
+    def _use_chunk(self, chunk: int) -> None:
+        """Write another chunk size into CamillaDSP's config file (used at its next start)."""
+        path = self.cfg.camilla[-1]
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        text = re.sub(r"(?m)^(\s+chunksize:) .*$", rf"\1 {chunk}", text)
+        text = re.sub(r"(?m)^(\s+target_level:) .*$", rf"\1 {chunk}", text)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(path + ".tmp", path)
+        self.cfg.chunk = chunk
+
+    def _report(self, now: float) -> None:
+        if now >= self.next_level:
+            self.next_level = now + 1.0
+            self.emit(ev="level", peak=self.level)
+            self.level = 0
+        if not self.streaming or now < self.next_report:
+            return
+        self.next_report = now + REPORT_S
+        if self.st["slack"] is not None:
+            self.least_slack = min(self.least_slack, self.st["slack"])
+        err = self.st["err"]
+        self.emit(
+            ev="timing",
+            after_front_ms=round(self.cfg.offset_ms + self.extra * 1000, 2),
+            locked=self.front.ready and self.reports > 3,
+            err_ms=round(1000 * max((abs(e) for e in err), default=0.0), 3),
+            drift_ppm=round((self.dac.slope - self.front.slope) * self.cfg.rate * 1e6, 1),
+            slack_ms=None if self.st["slack"] is None else round(self.st["slack"] * 1000, 1),
+            queue_ms=round(self.queue * 1000 / self.cfg.rate, 1),
+            packets=self.st["packets"],
+            lost_ms=round(self.st["lost"] * 1000 / self.cfg.rate, 1),
+            late_ms=round(self.st["late"] * 1000 / self.cfg.rate, 1),
+            jumps=self.st["snaps"],
+        )
+        self._new_stats()
+
+    def _end_if_idle(self, now: float) -> None:
+        if self.streaming and now - self.last_rx > STREAM_END_S:
+            self.streaming = False
+            self.pos = None
+            self.extra = 0.0
+            self.emit(ev="end")
+            chunk = self.cfg.chunk
+            if chunk < self.start_chunk and self.least_slack < 1.0 and self.least_slack > 3 * chunk / self.cfg.rate + 0.006:
+                self.switch_to = chunk * 2  # there is time to spare again: go back towards the safer size
+                self.emit(ev="blocks", chunk=self.switch_to, why="there is time for larger ones")
+
+    # -- main loop --------------------------------------------------------
+
+    def _write(self, data: bytes) -> bool:
+        """Hand bytes to CamillaDSP; False when it stopped or does not take them."""
+        fd = self.proc.stdin.fileno()
+        view = memoryview(data)
+        deadline = time.monotonic() + 1.0
+        while view:
+            try:
+                view = view[os.write(fd, view) :]
+            except BlockingIOError:
+                if time.monotonic() > deadline or self.stop:
+                    return False
+                select.select([], [fd], [], 0.05)
+            except OSError:
+                return False
+        return True
+
+    def _run_dsp(self, socks: list[socket.socket]) -> str:
+        """Run CamillaDSP and feed it until something fails; returns the reason."""
+        cfg = self.cfg
+        self.proc = subprocess.Popen(
+            cfg.camilla,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, **cfg.env},
+            preexec_fn=_child_setup,  # noqa: PLW1509 - this process has a single thread
+        )
+        os.set_blocking(self.proc.stdin.fileno(), False)
+        written = 0  # frames handed over
+        zero = 0  # ``written`` when the DAC's position counter was 0
+        trigger = ""
+        wrote_at = 0.0  # when the last block was handed over
+        slip: list[int] = []
+        opened = time.monotonic()
+        self.dac.reset()
+        self.dac_buffer = 0
+        state = "prime"
+        next_status = 0.0
+        while not self.stop:
+            if self.switch_to:
+                return ""
+            if self.proc.poll() is not None:
+                return f"CamillaDSP stopped (exit code {self.proc.returncode})"
+            now = self.now()
+            if state == "prime":
+                # The first frames start the DAC; it then always has ``queue`` frames ahead of it.
+                if not self._write(bytes(self.queue * 8)):
+                    return "CamillaDSP does not take audio"
+                zero = written
+                written += self.queue
+                self.dac.reset()
+                state = "wait"
+                opened = time.monotonic()
+            if now >= next_status or state != "run":
+                next_status = now + 0.013
+                t1 = self.now()
+                dac = read_dac_status(cfg.device)
+                t2 = self.now()
+                ran_dry = dac is not None and not dac.running and dac.appl_ptr > 0 and time.monotonic() - opened > 1.5
+                if state == "wait" and not ran_dry:
+                    if dac is not None and dac.running and dac.hw_ptr > 0 and dac.trigger_time != trigger:
+                        trigger = dac.trigger_time
+                        state = "run"
+                        self.dac_buffer = max(dac.buffer_size, 2 * cfg.chunk)
+                        self.emit(ev="dac", rate=dac.rate, period=dac.period_size, buffer=dac.buffer_size)
+                        if dac.rate and dac.rate != cfg.rate:
+                            return f"the DAC runs at {dac.rate} Hz instead of {cfg.rate} Hz"
+                    elif time.monotonic() - opened > 8.0:
+                        return "the DAC did not start"
+                elif dac is None or not dac.running or dac.trigger_time != trigger:
+                    # The DAC ran dry. Let everything in flight drain, then start again from a known point.
+                    self.emit(ev="xrun")
+                    slip.clear()
+                    self.xruns.append(now)
+                    while now - self.xruns[0] > 60.0:
+                        self.xruns.popleft()
+                    if len(self.xruns) >= 3 and cfg.chunk < MAX_CHUNK:
+                        self.xruns.clear()
+                        self.chunk_floor = self.switch_to = cfg.chunk * 2
+                        self.emit(ev="blocks", chunk=self.switch_to, why="the DAC ran dry three times in a minute")
+                    part = written % cfg.chunk
+                    if part and not self._write(bytes((cfg.chunk - part) * 8)):
+                        return "CamillaDSP does not take audio"
+                    written += (cfg.chunk - part) % cfg.chunk
+                    self._drain(cfg)
+                    trigger = getattr(read_dac_status(cfg.device), "trigger_time", trigger)
+                    state = "prime"
+                    continue
+                if state == "run" and dac is not None and t2 - t1 < 0.002:
+                    self.dac.add(dac.played, (t1 + t2) / 2)
+                    # Cross-check the bookkeeping: between blocks CamillaDSP holds less than one chunk,
+                    # everything else must have reached the DAC (its buffer is never full, because
+                    # ``queue`` is a chunk smaller). Frames left over from before an underrun show here.
+                    if t1 - wrote_at > min(0.0012, 0.2 * cfg.chunk / cfg.rate) and self.queue < dac.buffer_size:
+                        slip.append((written - zero - dac.appl_ptr) // cfg.chunk)
+                        if len(slip) >= 12:
+                            by = max(set(slip), key=slip.count)
+                            if by and slip.count(by) >= 9:
+                                zero += by * cfg.chunk
+                            slip.clear()
+            wait = 0.005
+            if state == "run":
+                played = self.dac.frames_at(self.now())
+                block = cfg.chunk // 2
+                ahead = written - zero - played
+                if ahead <= self.queue - block:
+                    if ahead < -cfg.rate:
+                        return "lost track of the DAC position"
+                    n = block * max(1, int((self.queue - ahead) // block))
+                    t_out = self.dac.time_of(written - zero)
+                    if not self._write(self._next_block(t_out, n)):
+                        return "CamillaDSP does not take audio"
+                    written += n
+                    wrote_at = self.now()
+                    wait = 0.0
+                else:
+                    wait = (ahead - (self.queue - block)) / cfg.rate
+            ready = select.select(socks, [], [], min(0.02, max(0.0, wait)))[0]
+            if ready:
+                self._receive(*socks)
+                if wait > 0.002:
+                    time.sleep(0.001)  # let a burst arrive as a whole
+            now = self.now()
+            self._end_if_idle(now)
+            if os.getppid() != self.parent:
+                self.stop = True  # Hydra Sound is gone
+            if self.streaming:
+                self._adapt(now)
+                self._report(now)
+        return ""
+
+    def _drain(self, cfg: EngineConfig) -> None:
+        """Wait until the DAC stands still (everything handed over was played or lost)."""
+        last, still = None, 0
+        for _ in range(100):
+            time.sleep(0.02)
+            dac = read_dac_status(cfg.device)
+            mark = None if dac is None else (dac.running, dac.appl_ptr, dac.trigger_time)
+            still = still + 1 if mark == last and (dac is None or not dac.running) else 0
+            last = mark
+            if still >= 3:
+                return
+
+    def run(self) -> int:
+        try:
+            os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(62))
+        except (OSError, AttributeError):
+            pass
+        self.parent = os.getppid()
+        socks = self._open_sockets()
+        self.emit(ev="ready")
+        self.next_adapt = self.next_report = self.next_level = self.stream_t0 = 0.0
+        delay = 1.0
+        while not self.stop:
+            began = time.monotonic()
+            why = self._run_dsp(socks)
+            self._kill_dsp()
+            if self.stop:
+                break
+            if self.switch_to:
+                self._use_chunk(self.switch_to)
+                self.switch_to = 0
+                continue
+            delay = 1.0 if time.monotonic() - began > 30 else min(delay * 2, 15.0)
+            self.emit(ev="dsp_stopped", why=why, retry_s=delay)
+            end = time.monotonic() + delay
+            while not self.stop and time.monotonic() < end:
+                time.sleep(0.05)
+            self._receive(*socks)  # drop what queued up meanwhile
+        return 0
+
+    def _kill_dsp(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def main() -> int:
+    engine = Engine(EngineConfig(**json.loads(sys.argv[1])))
+
+    def on_signal(*_a) -> None:
+        engine.stop = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    return engine.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

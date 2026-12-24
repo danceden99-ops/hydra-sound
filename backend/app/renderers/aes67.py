@@ -40,6 +40,7 @@ from app.config import AES67Config, HydraConfig
 from app.renderers.base import RendererMetadata
 from app.renderers.netaudio import MAX_LOSS_FILL_PACKETS, NetworkAudioRenderer
 from app.renderers.rear_monitor import RearTimingMonitor, check_running_rear_dsp
+from app.renderers.rear_receiver import RearReceiver, engine_available
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +116,9 @@ class AES67Renderer(NetworkAudioRenderer):
         self._discovered_lock = threading.Lock()
         self._ptp_scheduler = PTPPlayoutScheduler()
         self._ptp_synced = False
+        self._engine: RearReceiver | None = None
+        self._engine_failed = False
+        self._suspended = False
         super().__init__()
 
     def set_ptp_lock_state(self, locked: bool, link_offset_ms: float | None = None) -> None:
@@ -344,7 +348,94 @@ class AES67Renderer(NetworkAudioRenderer):
             ]
         return sorted(items, key=lambda e: (e["name"].lower(), e["group"]))
 
+    # ------------------------------------------------------------------
+    # Low-delay receiver (DBA rear node), see rear_engine.py
+    # ------------------------------------------------------------------
+
+    def start(self, cfg: HydraConfig, alsa_device: str) -> bool:
+        rc = cfg.renderers.aes67
+        self._suspended = False
+        if not (rc.enabled and rc.ptp_synced and cfg.system.node_role == "slave_dba") or self._engine_failed:
+            return super().start(cfg, alsa_device)
+        why = engine_available(cfg)
+        try:
+            stream = rc.stream()
+        except SDPError as exc:
+            why = f"stream settings invalid: {exc}"
+        if why:
+            logger.warning("[aes67] using the older receiver, which plays about half a second late: %s", why)
+            return super().start(cfg, alsa_device)
+        self.stop()
+        self._stopping = False
+        self._last_cfg = cfg
+        self._last_alsa_device = alsa_device
+        self._stream = stream
+        self._ptp_synced = True
+        self._start_sap(rc)
+        label = stream.name if rc.sdp.strip() else stream.group
+        self._idle_detail = f"Listening for AES67 stream '{label}' ({stream.describe()})"
+        self.connection_status = "advertising"
+        self.connection_detail = self._idle_detail
+        self._engine = RearReceiver(cfg, stream, self._on_engine_event, lambda: self._ptp_scheduler.ptp_locked)
+        self._engine.start()
+        logger.info("[aes67] %s, low-delay receiver", self._idle_detail)
+        return True
+
+    def _on_engine_event(self, kind: str) -> None:
+        stream, cfg = self._stream, self._last_cfg
+        if stream is None or cfg is None or self._stopping:
+            return
+        if kind == "start":
+            self.connection_status = "connected"
+            self.connection_detail = (
+                f"Receiving '{stream.name}': {stream.sample_rate / 1000:g} kHz, {stream.bit_depth}-bit, {stream.channels} ch"
+            )
+            logger.info("[aes67] %s", self.connection_detail)
+            self._post_async(
+                {
+                    "event": "play",
+                    "incoming_format": "AES67",
+                    "incoming_rate": stream.sample_rate,
+                    "incoming_bit_depth": stream.bit_depth,
+                    "title": f"AES67 stream '{stream.name}'",
+                }
+            )
+            check = threading.Timer(3.0, check_running_rear_dsp, args=(cfg,))
+            check.daemon = True
+            check.start()
+        elif kind == "end":
+            logger.info("[aes67] stream ended")
+            self._post_async({"event": "stop"})
+            self.connection_status = "advertising"
+            self.connection_detail = self._idle_detail
+        elif kind == "gave_up":
+            self._engine_failed = True  # until Hydra Sound restarts
+            self.start(cfg, self._last_alsa_device)
+
+    def suspend(self) -> bool:
+        """Free the DAC (a test signal on this box needs it); True when ``resume`` must follow."""
+        engine, self._engine = self._engine, None
+        if engine is not None:
+            self._suspended = True
+            engine.stop()
+        return self._suspended
+
+    def resume(self) -> None:
+        if self._suspended and self._last_cfg is not None and not self._stopping:
+            self.start(self._last_cfg, self._last_alsa_device)
+
+    def is_running(self) -> bool:
+        return self._engine.alive() if self._engine is not None else super().is_running()
+
+    def signal_status(self) -> dict | None:
+        if self._engine is None:
+            return super().signal_status()
+        return self._engine.signal.status() if self._engine.streaming else None
+
     def stop(self) -> None:
+        engine, self._engine = self._engine, None
+        if engine is not None:
+            engine.stop()
         self._stop_sap()
         with self._discovered_lock:
             self._discovered.clear()

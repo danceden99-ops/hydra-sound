@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ from app.audio.alsa import (
 )
 from app.audio.eq import compute_max_boost_db
 from app.audio.latency import chunk_frames, divisor
+from app.audio.native import build_tee_plugin
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
 from app.system.os_tuning import CAMILLA_LOG_PATH, RUNTIME_DIR, ensure_runtime_dirs
 
@@ -138,6 +140,26 @@ def diagnose_dba_tee(dac_device: str) -> str:
     dac = _probe_pcm(dac_device, 4.0)
     sink = "ok" if DBA_TEE_SINK.exists() else f"missing ({DBA_TEE_SINK})"
     return f"DAC alone ({dac_device}): {dac or 'ok'}; tee sink script: {sink}; command: {tee_sink_command()}"
+
+
+def render_fast_tee_pcm(dac_device: str, plugin: Path, sock: Path | None = None) -> str:
+    """``hydra_dba_out`` with Hydra's own tee plugin: the copy leaves when the DAC gets the audio.
+
+    See scripts/native/pcm_hydratee.c. ``render_dba_tee_pcm`` is the fallback; its copy only leaves
+    when the DAC plays the audio, which is too late for a remote subwoofer to play in time.
+    """
+    return (
+        f'pcm_type.hydratee {{ lib "{plugin}" }}\n'
+        f"pcm.{DBA_TEE_PCM} {{\n"
+        "    type plug\n"
+        f'    slave.pcm "{DBA_TEE_PCM}_tee"\n'
+        "}\n"
+        f"pcm.{DBA_TEE_PCM}_tee {{\n"
+        "    type hydratee\n"
+        f'    slave.pcm "{dac_device}"\n'
+        f'    socket "{sock or DBA_TEE_SOCKET}"\n'
+        "}\n"
+    )
 
 
 def render_dba_tee_pcm(dac_device: str, sink_cmd: str | None = None) -> str:
@@ -746,6 +768,27 @@ def build_camilladsp_bridge_config(
     return cfg
 
 
+def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
+    """Write CamillaDSP's config for the low-delay rear receiver; returns its command line."""
+    from app.audio.dba_pipeline import build_rear_dba_camilladsp_config
+
+    path = _default_camilla_config_path()
+    data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
+    data["devices"]["capture"] = {"type": "Stdin", "channels": 2, "format": "S32_LE"}
+    data["devices"]["chunksize"] = chunk
+    data["devices"]["target_level"] = chunk
+    _atomic_write_text(path, yaml.safe_dump(data, sort_keys=False))
+    ensure_runtime_dirs()
+    return [
+        shutil.which("camilladsp") or "/usr/local/bin/camilladsp",
+        "-p", str(CAMILLA_WS_PORT),
+        "-a", "127.0.0.1",
+        "-s", str(path.parent / "camilladsp_state.yml"),
+        "-o", str(CAMILLA_LOG_PATH),
+        str(path),
+    ]  # fmt: skip
+
+
 class HotSwapError(RuntimeError):
     """A live CamillaDSP config swap could not be completed."""
 
@@ -770,6 +813,9 @@ class CamillaDSPManager:
         self._proc: subprocess.Popen | None = None
         self.running = False
         self._cdsp_mode = False
+        self.fast_tee = False  # asound.conf uses Hydra's tee plugin
+        self._fast_tee_off = ""  # why it is not used although it was built
+        self._fast_tee_said = ""
 
     def write_statefile(self, db: float, muted: bool) -> None:
         """Persist Aux1 volume & mute into CamillaDSP statefile for alsa_cdsp spawns."""
@@ -821,8 +867,13 @@ class CamillaDSPManager:
             # The tee PCM must exist in asound.conf before it can be tested, so write it first.
             self._write_asound_conf(audio_cfg, asound_conf_path)
             reason = probe_dba_tee() if DBA_TEE_SINK.exists() else f"tee sink script missing: {DBA_TEE_SINK}"
+            if reason and self.fast_tee:
+                self._fast_tee_off = f"it cannot be opened: {reason}"
+                self._write_asound_conf(audio_cfg, asound_conf_path)
+                reason = probe_dba_tee()
             logger.info(
-                "DBA Master tee test: %s", reason or f"ok (DAC + AES67 copy opened; sink {tee_sink_command()})"
+                "DBA Master tee test: %s", reason
+                or f"ok (DAC + AES67 copy opened; {'fast tee plugin' if self.fast_tee else 'sink ' + tee_sink_command()})"
             )
             if reason:
                 tee_failure = reason
@@ -887,7 +938,19 @@ class CamillaDSPManager:
         global tee_pcm_written
         tee_pcm_written = dba_tee_config() is not None
         if tee_pcm_written:
-            asound_body += "\n" + render_dba_tee_pcm(audio_cfg.device_id)
+            plugin, why = (None, self._fast_tee_off) if self._fast_tee_off else build_tee_plugin(self.config_path.parent / "native")
+            self.fast_tee = plugin is not None
+            if plugin is not None:
+                asound_body += "\n" + render_fast_tee_pcm(audio_cfg.device_id, plugin)
+            else:
+                if why != self._fast_tee_said:
+                    self._fast_tee_said = why
+                    logger.warning(
+                        "DBA Master: the fast tee is not available (%s). Using the older one: the rear subwoofer "
+                        "will play a little late.",
+                        why,
+                    )
+                asound_body += "\n" + render_dba_tee_pcm(audio_cfg.device_id)
         write_output_pcm_conf(asound_conf_path, asound_body)
 
     async def swap_dsp_config_live(
@@ -962,6 +1025,17 @@ class CamillaDSPManager:
         )
         return True
 
+    def _merge_rear_filters(self, new: dict) -> None:
+        """Put new rear settings into camilladsp.yml, which the rear receiver starts CamillaDSP with."""
+        try:
+            data = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
+            if "devices" not in data:
+                return
+            data.update({key: new[key] for key in ("filters", "mixers", "pipeline")})
+            _atomic_write_text(self.config_path, yaml.safe_dump(data, sort_keys=False))
+        except (OSError, yaml.YAMLError):
+            pass  # written in full when the receiver starts
+
     async def apply_rear_dba_live(
         self,
         audio_cfg: AudioOutputConfig,
@@ -979,16 +1053,25 @@ class CamillaDSPManager:
         """
         from app.audio.dba_pipeline import rear_dsp_differences
 
-        self.configure_alsa_cdsp(audio_cfg, volume_cfg)
         new = build_camilladsp_config(audio_cfg, volume_cfg, use_alsa_cdsp=True)
+        # The Master repeats its settings every 30 s: only touch the files when something changed.
+        try:
+            stored = self.template_path.read_text(encoding="utf-8")
+        except OSError:
+            stored = ""
+        idle = "unchanged"
+        if stored != self.render_cdsp_template(audio_cfg, volume_cfg):
+            self.configure_alsa_cdsp(audio_cfg, volume_cfg)
+            self._merge_rear_filters(new)
+            idle = "idle"
         try:
             ws = await websockets.connect(f"ws://127.0.0.1:{CAMILLA_WS_PORT}", open_timeout=0.5)
         except Exception:
-            return "idle"
+            return idle
         try:
             async with ws:
                 if await _ws_call(ws, "GetState") not in ("Running", "Paused", "Starting"):
-                    return "idle"
+                    return idle
                 active = json.loads(await _ws_call(ws, "GetConfigJson"))
                 diffs = rear_dsp_differences(new, active)
                 if not diffs:

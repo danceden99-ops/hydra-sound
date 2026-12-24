@@ -156,6 +156,30 @@ TEE_SOURCE = "tee"
 TEE_GAP_S = 0.3  # no audio for this long = the stream paused/stopped; the next audio re-stamps from PTP
 TEE_STATS_EVERY_S = 600.0
 _TEE_HDR = struct.Struct("<IHHH")
+# Fast tee (scripts/native/pcm_hydratee.c): the same, plus a stream id and the DAC frame position.
+_FAST_HDR = struct.Struct("<IHHHIQ")
+SR_EVERY_S = 0.05  # how often the rear is told when the front DAC plays which sample
+_NTP_EPOCH = 2_208_988_800  # seconds from 1900 to 1970
+
+
+def build_sender_report(ssrc: int, rtp_timestamp: int, clock_ns: int, packets: int, octets: int) -> bytes:
+    """RTCP sender report (RFC 3550): the sample ``rtp_timestamp`` is played at ``clock_ns``.
+
+    ``clock_ns`` is the PTP-disciplined wall clock. Other AES67 receivers ignore or accept it.
+    """
+    sec, ns = divmod(clock_ns, 1_000_000_000)
+    return struct.pack(
+        "!BBHIIIIII",
+        0x80,
+        200,
+        6,
+        ssrc,
+        (sec + _NTP_EPOCH) & 0xFFFFFFFF,
+        (ns << 32) // 1_000_000_000,
+        rtp_timestamp & 0xFFFFFFFF,
+        packets & 0xFFFFFFFF,
+        octets & 0xFFFFFFFF,
+    )
 
 _active_tx: AES67Transmitter | None = None
 
@@ -533,6 +557,35 @@ class AES67Transmitter:
                     dac.buffer_size,
                 )
 
+        # Fast tee: RTP timestamp = base + DAC frame position, for as long as the DAC keeps running.
+        fast: dict = {"id": None, "base": 0, "next": 0, "device": "", "next_sr": 0.0, "ahead": None, "holes": 0}
+
+        def report_front_dac() -> None:
+            """Tell the rear when the front DAC plays which sample, and note how far ahead it is fed."""
+            t1 = time.clock_gettime_ns(time.CLOCK_REALTIME)
+            dac = read_dac_status(fast["device"])
+            t2 = time.clock_gettime_ns(time.CLOCK_REALTIME)
+            if dac is None or not dac.running or dac.rate != rate or not 0 < dac.played <= fast["next"]:
+                return
+            sr = build_sender_report(
+                self._ssrc, fast["base"] + dac.played, (t1 + t2) // 2, self._packets_sent, self._bytes_sent
+            )
+            try:
+                sock.sendto(sr, (dest[0], dest[1] + 1))
+            except OSError:
+                return
+            ahead = (fast["next"] - dac.played) * 1000.0 / rate
+            if clock() - st["t0"] > 1.0 and (fast["ahead"] is None or ahead < fast["ahead"] - 5.0):
+                fast["ahead"] = ahead
+                logger.info(
+                    "AES67 TX tee timing: the rear gets the audio %.0f ms before the front DAC plays it "
+                    "(tee block %d frames; DAC period %d, buffer %d frames)",
+                    ahead,
+                    st.get("block", 0),
+                    dac.period_size,
+                    dac.buffer_size,
+                )
+
         def end_stream(why: str) -> None:
             nonlocal streaming
             if not streaming:
@@ -555,6 +608,9 @@ class AES67Transmitter:
                 cur_peak,
                 f"{max_peak:.1f}" if isinstance(max_peak, (int, float)) else None,
             )
+            if fast["holes"]:
+                logger.warning("AES67 TX tee: %d time(s) the sender was too slow and lost a block", fast["holes"])
+                fast["holes"] = 0
             with self._lock:
                 self._tee_stats["state"] = f"idle ({why})"
             buf.clear()
@@ -580,10 +636,11 @@ class AES67Transmitter:
                 if "tee open" in text:
                     fresh_tee, lag = True, None
                 continue
-            if kind != b"A" or len(data) < 1 + _TEE_HDR.size:
+            hdr = _FAST_HDR if kind == b"B" else _TEE_HDR
+            if kind not in (b"A", b"B") or len(data) < 1 + hdr.size:
                 continue
-            in_rate, ch, bits, frame_bytes = _TEE_HDR.unpack_from(data, 1)
-            pcm = data[1 + _TEE_HDR.size :]
+            in_rate, ch, bits, frame_bytes, *where = hdr.unpack_from(data, 1)
+            pcm = data[1 + hdr.size :]
             with self._lock:
                 self._tee_stats["datagrams"] += 1
                 self._tee_stats["format"] = f"{in_rate} Hz {ch} ch {bits}-bit"
@@ -609,12 +666,27 @@ class AES67Transmitter:
                     warned_formats.add(key)
                     logger.warning("AES67 TX tee: cannot use this audio: %s", exc)
                 continue
-            if streaming and now - last_rx > TEE_GAP_S:
-                end_stream(f"gap of {(now - last_rx) * 1000:.0f} ms")
+            restarted = bool(where) and where[0] != fast["id"]
+            if streaming and (restarted or now - last_rx > TEE_GAP_S):
+                end_stream("the DAC was restarted" if restarted else f"gap of {(now - last_rx) * 1000:.0f} ms")
             if not streaming:
                 streaming = True
                 ts = ptp_rtp_timestamp(rate)
                 buf.clear()
+                if where:
+                    if restarted:
+                        cfg = dba_tee_config()
+                        fast.update(
+                            id=where[0],
+                            base=ts - where[1],
+                            next=where[1],
+                            device=cfg.audio.device_id if cfg is not None else "",
+                            next_sr=0.0,
+                            ahead=None,
+                            holes=0,
+                        )
+                    ts = (fast["base"] + where[1]) & 0xFFFFFFFF
+                    fast["next"] = where[1]
                 lag = {"t0": now, "next": now + 1.0, "last": None, "said": now, "samples": []} if fresh_tee else None
                 fresh_tee = False
                 st = {
@@ -643,6 +715,12 @@ class AES67Transmitter:
             last_rx = now
             st["datagrams"] += 1
             st["block"] = len(s32) // 8
+            if where:
+                if where[1] != fast["next"]:  # copies were dropped: leave a hole, keep every other sample in place
+                    fast["holes"] += 1
+                    buf.clear()
+                    ts = (fast["base"] + where[1]) & 0xFFFFFFFF
+                fast["next"] = where[1] + len(s32) // 8
             buf += s32
             while len(buf) >= pkt_bytes:
                 raw = bytes(buf[:pkt_bytes])
@@ -666,6 +744,9 @@ class AES67Transmitter:
                 self._seq = (self._seq + 1) & 0xFFFF
                 ts = (ts + frames_per_pkt) & 0xFFFFFFFF
                 st["frames"] += frames_per_pkt
+            if where and now >= fast["next_sr"]:
+                fast["next_sr"] = now + SR_EVERY_S
+                report_front_dac()
             if lag is not None and now >= lag["t0"] + 1.0:
                 log_lag(now)
             if now >= st.get("next_peak_check", 0.0):

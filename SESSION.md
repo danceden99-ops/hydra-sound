@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-23  
-**Latest Release Tag:** `v6.8.22`  
+**Latest Release Tag:** `v6.8.23`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -21,8 +21,12 @@
 
 ---
 
-## Open Issue: DBA rear delay (keep DBA off for listening)
-The rear sub plays about 500 ms late (measured in REW and reproduced in simulation). Causes: the rear playback chain queues far more audio than the delay formula assumes, and nothing delays the fronts. A prototype low-delay receiver (DAC kept open, playout by PTP timestamp) reached 35-100 ms in simulation. Next: test with the v6.8.22 timing logs, then build that receiver and a faster Master feed.
+## Open Issue: DBA rear delay (fixed in v6.8.23 in simulation, not yet confirmed on hardware)
+Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs agree). v6.8.23: the Master copies audio to AES67 when it is handed to the DAC (`scripts/native/pcm_hydratee.c`, built on the box by `app/audio/native.py`) and sends RTCP sender reports with the front DAC play time; the rear runs `rear_engine.py` (own process, DAC kept open, about 32 ms queued, locked to the front DAC). Both fall back to the old path and log why. `HYDRA_DISABLE_FAST_TEE=1` / `HYDRA_REAR_ENGINE=0` switch them off.
+
+- DBA delay, trim and PEQ must be recalibrated: they were set while the rear was half a second late.
+- Known gap: `front_extra_latency_ms` is added to the rear delay, but the rear copy is taken after the front FIR. Fix before using a front FIR with DBA.
+- Next: use the receiver for regular (non-DBA) AES67 subs and give the Multichannel AES67 outputs the same fast feed.
 
 ---
 
@@ -42,7 +46,8 @@ The rear sub plays about 500 ms late (measured in REW and reproduced in simulati
 - **`v6.8.19`:** 16i16 4th Gen routing (outputs, mixer inputs, monitor group sources), `S/PDIF` sources accepted, Direct Monitor at -12 dB on Mix A/B only, one log line per preset/snapshot load. Tested against a simulated 16i16 only.
 - **`v6.8.20`:** 16i16 clock source control name, output volume/mute strips, REW API import (Base64 arrays), AES67/VBAN startup drain no longer trims below target, test and lint fixes. Routing and parsing checked against the real 16i16 control dump, REW import against real REW data; not yet run on the Master.
 - **`v6.8.21`:** 6i6 2nd Gen output strips and dB scale; 16i16 Direct Monitor uses the hard-wired analogue mixer inputs (19/20); locked controls read-only; no preset button highlighted; mixer ports can be hidden; Multichannel setup warnings. Not yet tried on hardware.
-- **`v6.8.22`:** rear DBA settings (and the slave trim limit) now reach the running CamillaDSP; rear delay, Master tee timing, dropout and test-run log lines; `Mark log` button; repeated XRUN health lines summed; DBA wizard step 1 shows the rear checks more clearly. Not yet tried on hardware.
+- **`v6.8.22`:** rear DBA settings (and the slave trim limit) now reach the running CamillaDSP; rear delay, Master tee timing, dropout and test-run log lines; `Mark log` button; repeated XRUN health lines summed; DBA wizard step 1 shows the rear checks more clearly. Run on Master and rear node.
+- **`v6.8.23`:** low-delay DBA rear receiver locked to the front DAC, fast Master tee, RTCP play-time reports, automatic fallback; unchanged rear settings no longer rewritten every 30 s. Simulation only so far.
 
 ---
 

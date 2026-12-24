@@ -1,0 +1,317 @@
+"""The low-delay rear receiver: clock fit, sample ring, playout position, Master feed."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+from app.audio import camilladsp as cdsp
+from app.audio import native
+from app.config import DBAConfig, HydraConfig, PTPConfig
+from app.renderers import aes67_tx, rear_engine, rear_receiver
+from app.renderers.aes67 import AES67Renderer
+from app.renderers.rear_engine import (
+    ClockLine,
+    Engine,
+    EngineConfig,
+    SampleRing,
+    decode,
+    unwrap,
+)
+from app.system.dac_status import DacStatus
+
+RATE = 96000
+
+
+def test_clock_line_finds_offset_and_drift_through_noise() -> None:
+    line = ClockLine(RATE, 20.0)
+    rng = np.random.default_rng(3)
+    true = lambda n: 1.5 + n / RATE * (1 + 60e-6)
+    for i in range(400):
+        n = i * RATE * 0.05
+        line.add(n, true(n) + rng.uniform(-2e-4, 2e-4))
+    n = 401 * RATE * 0.05
+    assert line.time_of(n) == pytest.approx(true(n), abs=5e-5)
+    assert line.slope * RATE * 1e6 == pytest.approx(60, abs=5)
+    assert line.frames_at(line.time_of(n)) == pytest.approx(n, abs=0.01)
+
+
+def test_clock_line_ignores_one_bad_reading_but_follows_a_jump() -> None:
+    line = ClockLine(RATE, 20.0)
+    for i in range(50):
+        line.add(i * 4800, i * 0.05)
+    assert line.add(50 * 4800, 2.5 + 0.02) is False
+    assert line.time_of(50 * 4800) == pytest.approx(2.5, abs=1e-6)
+    results = [line.add(i * 4800, i * 0.05 + 0.1) for i in range(51, 56)]
+    assert results.count(True) == 1
+    assert line.time_of(56 * 4800) == pytest.approx(2.9, abs=1e-6)
+
+
+def test_ring_reads_what_was_written_and_silence_elsewhere() -> None:
+    ring = SampleRing()
+    ring.reset(-50)
+    ramp = np.repeat(np.arange(1, 201, dtype=np.int32)[:, None] * 1000, 2, axis=1)
+    assert ring.write(-50, ramp) == 0
+    out = np.frombuffer(ring.read(-50.0, 1.0, 100).tobytes(), "<i4").reshape(-1, 2)
+    assert np.array_equal(out, ramp[:100])
+    half = ring.read(-49.5, 1.0, 4)
+    assert half[:, 0].tolist() == [1500, 2500, 3500, 4500]
+    ring.clear_before(0)
+    assert not ring.read(-50.0, 1.0, 49).any()
+    assert ring.write(-10, ramp[:20]) == 10  # half of it is too late
+    assert ring.end == 150
+
+
+def test_decode_and_unwrap() -> None:
+    l24 = bytes([0x12, 0x34, 0x56, 0xFF, 0xFF, 0xFF])
+    assert decode(l24, 24, 2, 0).tolist() == [[0x12345600, -256]]
+    assert decode(b"\x7f\xff", 16, 1, 0).tolist() == [[0x7FFF0000, 0x7FFF0000]]
+    assert unwrap(5, (1 << 32) - 3) == (1 << 32) + 5
+    assert unwrap((1 << 32) - 3, 5) == -3
+
+
+def _engine(events: list, **kw) -> Engine:
+    cfg = EngineConfig(
+        group="239.1.1.1", port=5004, rate=RATE, bits=24, channels=2, device="hw:9,0", camilla=["x"], chunk=1024, **kw
+    )
+    eng = Engine(cfg, emit=lambda **ev: events.append(ev), clock_ns=lambda: 1_800_000_000_000_000_000)
+    eng.next_adapt = eng.next_report = eng.next_level = eng.stream_t0 = 0.0
+    return eng
+
+
+def test_each_sample_is_placed_by_the_front_dac_clock() -> None:
+    """The front plays timestamp n at 0.2 s + n/rate; the rear must hand over what belongs 3 ms later."""
+    events: list = []
+    eng = _engine(events)
+    ramp = np.arange(1, 40001, dtype=np.int64) << 8
+    pcm = b"".join(int(v >> 8).to_bytes(3, "big") * 2 for v in ramp)
+    eng._store(0, pcm, now=0.0)
+    for i in range(20):
+        eng.front.add(i * 960, 0.2 + i * 0.01)
+    out = np.frombuffer(eng._next_block(0.2 + 0.003 + 0.1, 8), "<i4").reshape(-1, 2)
+    assert out[0, 0] / 256 == pytest.approx(9601, abs=0.5)
+    assert events[0]["ev"] == "start"
+
+
+def test_audio_that_is_always_late_first_shrinks_blocks_then_plays_later() -> None:
+    events: list = []
+    eng = _engine(events)
+    eng.streaming = True
+    for _ in range(3):
+        eng.st.update(slack=-0.010, late=RATE)
+        eng.next_adapt = 0.0
+        eng._adapt(1.0)
+        if eng.switch_to:
+            eng.cfg.chunk, eng.switch_to = eng.switch_to, 0
+    assert [e["ev"] for e in events] == ["blocks", "blocks", "late"]
+    assert eng.cfg.chunk == rear_engine.MIN_CHUNK
+    assert eng.extra == pytest.approx(0.014)
+
+
+def test_chunk_size_is_changed_in_the_config_file(tmp_path) -> None:
+    path = tmp_path / "camilladsp.yml"
+    path.write_text("devices:\n  samplerate: 96000\n  chunksize: 1024\n  target_level: 1024\nfilters: {}\n")
+    eng = _engine([])
+    eng.cfg.camilla = ["camilladsp", str(path)]
+    eng._use_chunk(512)
+    assert "  chunksize: 512\n  target_level: 512\n" in path.read_text()
+
+
+def test_sender_report_carries_the_play_time() -> None:
+    sr = aes67_tx.build_sender_report(7, 0x1_0000_0005, 1_800_000_000_250_000_000, 3, 4)
+    b0, pt, length, ssrc, sec, frac, ts, _p, _o = struct.unpack("!BBHIIIIII", sr)
+    assert (b0, pt, length, ssrc, ts) == (0x80, 200, 6, 7, 5)
+    assert sec - rear_engine.NTP_EPOCH == 1_800_000_000
+    assert frac / 2**32 == pytest.approx(0.25)
+
+
+def test_fast_tee_audio_is_stamped_by_dac_position_and_timed(tmp_path, monkeypatch) -> None:
+    """A block lost on the way leaves a hole; everything else keeps its place."""
+    monkeypatch.setattr(cdsp, "DBA_TEE_SOCKET", tmp_path / "tee.sock")
+    cfg = HydraConfig()
+    monkeypatch.setattr(aes67_tx, "dba_tee_config", lambda: cfg)
+    dac = DacStatus(True, hw_ptr=100, appl_ptr=960, trigger_time="1", delay=880, rate=RATE)
+    monkeypatch.setattr(aes67_tx, "read_dac_status", lambda _d: dac)
+    rtp, rtcp = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+    for port in range(45000, 45100, 2):
+        try:
+            rtp.bind(("127.0.0.1", port))
+            rtcp.bind(("127.0.0.1", port + 1))
+            break
+        except OSError:
+            continue
+    rtp.settimeout(2)
+    rtcp.settimeout(2)
+    tx = aes67_tx.AES67Transmitter()
+    dba = DBAConfig(aes67_multicast_group="127.0.0.1", aes67_port=port)
+    assert tx.start(dba, PTPConfig(), capture_device=aes67_tx.TEE_SOURCE)
+    try:
+        out = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        for pos in (0, 960, 2880):  # the block at 1920 is missing
+            msg = b"B" + aes67_tx._FAST_HDR.pack(RATE, 2, 32, 8, 77, pos) + bytes(960 * 8)
+            out.sendto(msg, str(tmp_path / "tee.sock"))
+        stamps = [struct.unpack_from("!I", rtp.recv(2000), 4)[0] for _ in range(30)]
+        report = rtcp.recv(200)
+    finally:
+        tx.stop()
+    rel = [(s - stamps[0]) & 0xFFFFFFFF for s in stamps]
+    assert rel == [*range(0, 1920, 96), *range(2880, 3840, 96)]
+    # 880 of 960 frames are still to be played: the DAC has played 80, not the 100 of hw_ptr.
+    assert (struct.unpack_from("!I", report, 16)[0] - stamps[0]) & 0xFFFFFFFF == 80
+
+
+def test_played_uses_the_delay_only_when_it_makes_sense() -> None:
+    assert DacStatus(True, 1000, 3000, "", delay=2100).played == 900
+    assert DacStatus(True, 1000, 3000, "", delay=None).played == 1000
+    assert DacStatus(True, 1000, 3000, "", delay=1500).played == 1000
+
+
+def test_plugin_build_failure_is_reported_not_raised(tmp_path, monkeypatch) -> None:
+    src = tmp_path / "bad.c"
+    src.write_text("this is not C")
+    path, why = native.build_tee_plugin(tmp_path, src)
+    assert path is None
+    assert why
+    monkeypatch.setenv("HYDRA_DISABLE_FAST_TEE", "1")
+    assert native.build_tee_plugin(tmp_path)[0] is None
+
+
+@pytest.mark.skipif(
+    not (shutil.which("gcc") and shutil.which("aplay") and Path("/usr/include/alsa/pcm_external.h").exists()),
+    reason="needs gcc, the ALSA headers and aplay",
+)
+def test_real_plugin_copies_every_frame(tmp_path) -> None:
+    plugin, why = native.build_tee_plugin(tmp_path / "native")
+    assert plugin, why
+    sock = tmp_path / "t.sock"
+    conf = cdsp.render_fast_tee_pcm("null", plugin, sock)
+    (tmp_path / ".asoundrc").write_text(conf)
+    rx = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    rx.bind(str(sock))
+    rx.settimeout(1.0)
+    pcm = np.random.default_rng(1).integers(-(2**31), 2**31, (RATE // 4, 2), dtype=np.int64).astype("<i4").tobytes()
+    got: list[tuple[int, bytes]] = []
+
+    def collect() -> None:
+        try:
+            while True:
+                msg = rx.recv(1 << 18)
+                got.append((aes67_tx._FAST_HDR.unpack_from(msg, 1)[5], msg[1 + aes67_tx._FAST_HDR.size :]))
+        except TimeoutError:
+            pass
+
+    t = threading.Thread(target=collect)
+    t.start()
+    res = subprocess.run(
+        ["aplay", "-q", "-D", cdsp.DBA_TEE_PCM, "-t", "raw", "-f", "S32_LE", "-r", str(RATE), "-c", "2", "-"],
+        input=pcm, env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, timeout=20, check=False,
+    )  # fmt: skip
+    t.join()
+    if res.returncode:
+        pytest.skip(f"this ALSA cannot run the test: {res.stderr.decode()[-200:]}")
+    pos = 0
+    for first, block in got:
+        assert first == pos
+        pos += len(block) // 8
+    assert b"".join(b for _p, b in got)[: len(pcm)] == pcm
+
+
+def _slave_cfg() -> HydraConfig:
+    cfg = HydraConfig()
+    cfg.system.node_role = "slave_dba"
+    cfg.renderers.aes67.enabled = True
+    cfg.renderers.aes67.ptp_synced = True
+    return cfg
+
+
+def test_renderer_uses_the_engine_and_falls_back(monkeypatch) -> None:
+    started: list[str] = []
+
+    class FakeReceiver:
+        streaming = False
+
+        def __init__(self, cfg, stream, on_event, ptp_locked) -> None:
+            self.on_event = on_event
+
+        def start(self) -> None:
+            started.append("engine")
+
+        def stop(self) -> None:
+            started.append("stopped")
+
+        def alive(self) -> bool:
+            return True
+
+    monkeypatch.setattr("app.renderers.aes67.RearReceiver", FakeReceiver)
+    monkeypatch.setattr("app.renderers.netaudio.NetworkAudioRenderer.start", lambda *_a: started.append("old") or True)
+    monkeypatch.setattr("app.renderers.aes67.engine_available", lambda _c: "")
+    r = AES67Renderer()
+    r._start_sap = lambda _rc: None
+    posted: list = []
+    r._post_async = posted.append
+    assert r.start(_slave_cfg(), "camilladsp")
+    assert started == ["engine"]
+    r._on_engine_event("start")
+    assert r.connection_status == "connected"
+    r._on_engine_event("end")
+    assert [p["event"] for p in posted] == ["play", "stop"]
+    assert r.suspend()
+    r.resume()
+    assert started == ["engine", "stopped", "engine"]
+    r._on_engine_event("gave_up")
+    assert started[-1] == "old"
+    started.clear()
+    standalone = _slave_cfg()
+    standalone.system.node_role = "standalone"
+    AES67Renderer().start(standalone, "camilladsp")
+    assert started == ["old"]
+
+
+def test_engine_is_not_used_without_a_readable_dac(monkeypatch) -> None:
+    monkeypatch.setattr(rear_receiver.shutil, "which", lambda _n: "/usr/bin/camilladsp")
+    monkeypatch.setattr(rear_receiver, "card_dir", lambda _d: None)
+    assert "cannot be read" in rear_receiver.engine_available(_slave_cfg())
+    monkeypatch.setattr(rear_receiver, "card_dir", lambda _d: Path("/"))
+    assert rear_receiver.engine_available(_slave_cfg()) == ""
+
+
+def test_unchanged_settings_do_not_rewrite_files(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    cfg = _slave_cfg()
+    monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
+    monkeypatch.setattr(cdsp, "CAMILLA_WS_PORT", 1)
+    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    writes: list[int] = []
+
+    def configure(audio, volume, **_k) -> None:
+        writes.append(1)
+        mgr.template_path.write_text(mgr.render_cdsp_template(audio, volume))
+
+    monkeypatch.setattr(mgr, "configure_alsa_cdsp", configure)
+    apply = lambda: asyncio.run(mgr.apply_rear_dba_live(cfg.audio, cfg.volume))
+    assert [apply(), apply()] == ["idle", "unchanged"]
+    cfg.dba.rear_delay_ms += 1
+    assert apply() == "idle"
+    assert len(writes) == 2
+
+
+def test_engine_config_survives_the_trip_through_json(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    cfg = _slave_cfg()
+    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, lambda: True)
+    parsed = EngineConfig(**json.loads(rec._args()))
+    assert parsed.chunk == rear_receiver.start_chunk(parsed.rate)
+    assert parsed.camilla[-1] == str(tmp_path / "camilladsp.yml")
+    text = (tmp_path / "camilladsp.yml").read_text()
+    assert f"chunksize: {parsed.chunk}" in text
+    assert "$" not in text
+

@@ -532,6 +532,9 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             fmt = "S32_LE"
         cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt]
         stderr = subprocess.DEVNULL
+    # The rear node's low-delay receiver keeps the DAC open: free it for the length of the test.
+    receiver = state.orchestrator.renderers.get("aes67")
+    paused = await asyncio.to_thread(receiver.suspend) if hasattr(receiver, "suspend") else False
     try:
         state.test_tone_proc = await asyncio.to_thread(
             subprocess.Popen,
@@ -540,13 +543,15 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             stderr=stderr,
         )
     except FileNotFoundError:
+        if paused:
+            receiver.resume()
         pkg = "aplay" if tone_path is not None else "speaker-test"
         raise HTTPException(status_code=500, detail=f"{pkg} (alsa-utils) is not installed")
     state.test_tone_file = tone_name
     logger.info("test tone: started %s on %s", tone_name or "440 Hz sine", target)
     run_name = tone_name or "440 Hz sine"
     await _mark_log(state, cfg, f"TEST RUN start: {run_name}{_test_run_context(cfg)}")
-    watcher = asyncio.create_task(_watch_test_run(state, cfg, state.test_tone_proc, run_name))
+    watcher = asyncio.create_task(_watch_test_run(state, cfg, state.test_tone_proc, run_name, receiver if paused else None))
     _background_tasks.add(watcher)
     watcher.add_done_callback(_background_tasks.discard)
 
@@ -1071,11 +1076,13 @@ def _test_run_context(cfg: HydraConfig) -> str:
     return f", DBA ON (rear delay {cfg.dba.rear_delay_ms:.2f} ms, trim {cfg.dba.absorption_trim_db:+.1f} dB)"
 
 
-async def _watch_test_run(state, cfg: HydraConfig, proc, name: str) -> None:
+async def _watch_test_run(state, cfg: HydraConfig, proc, name: str, paused_receiver=None) -> None:
     """Mark the end of a test signal, whether it finished by itself or was stopped."""
     started = time.monotonic()
     while proc.poll() is None:
         await asyncio.sleep(0.25)
+    if paused_receiver is not None and not _is_test_tone_running(state):
+        await asyncio.to_thread(paused_receiver.resume)
     await _mark_log(state, cfg, f"TEST RUN end: {name} after {time.monotonic() - started:.1f} s")
 
 
