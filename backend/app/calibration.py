@@ -483,6 +483,24 @@ def _check(cid: str, label: str, ok: bool | None, detail: str = "") -> dict:
     return {"id": cid, "label": label, "ok": ok, "detail": detail}
 
 
+def _rear_node_checks(health: dict) -> list[dict]:
+    """The rear node's three link requirements, each with its current state and what to do.
+
+    ``ok`` is None (shown as a dash) when it cannot be known because the node is not answering.
+    """
+    online = bool(health.get("online"))
+    lock = str(health.get("ptp_lock_state") or "").upper()
+    locked = lock == "SLAVE_LOCKED"
+    receiving = aes67_receiving(health.get("aes67_status"))
+    ptp_help = f"Now {lock or 'unknown'}. Wait a minute or two; software PTP can take longer. If it stays, reboot the rear node."
+    audio_help = "No audio is arriving. Play music on this box, leave it playing, then press Check again."
+    return [
+        _check("slave_online", "Rear node is online", online, "" if online else "Not answering. Check its power and network cable."),
+        _check("slave_ptp", "Rear node clock is locked (PTP)", locked if online else None, "" if locked or not online else ptp_help),
+        _check("slave_audio", "Rear node is receiving audio", receiving if online else None, "" if receiving or not online else audio_help),
+    ]
+
+
 def _fir_preset(cfg: HydraConfig):
     for p in cfg.eq.presets:
         if p.id == cfg.eq.active_preset_id:
@@ -516,20 +534,10 @@ def build_plan(
     align_now = dba_alignment(cfg)
     stages: list[dict] = []
 
-    slave_ok = (
-        bool(slave_health.get("online"))
-        and str(slave_health.get("ptp_lock_state", "")).upper() == "SLAVE_LOCKED"
-        and aes67_receiving(slave_health.get("aes67_status"))
-    )
     link_checks = [
         _check("role", "This box is the DBA master", cfg.system.node_role == "master"),
         _check("paired", "A rear node is paired", bool(cfg.dba.paired_slave_ip), cfg.dba.paired_slave_ip),
-        _check(
-            "slave",
-            "Rear node ONLINE \u00b7 SLAVE_LOCKED \u00b7 AES67 RX",
-            slave_ok,
-            " \u00b7 ".join(str(x) for x in (slave_health.get("status"), slave_health.get("ptp_lock_state"), slave_health.get("aes67_status")) if x),
-        ),
+        *_rear_node_checks(slave_health),
         _check("tx", "AES67 sending to the rear node", bool(aes67_tx.get("running")), f"{aes67_tx.get('packets_sent', 0)} packets"),
     ]
 

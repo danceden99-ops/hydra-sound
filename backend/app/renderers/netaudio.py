@@ -39,6 +39,7 @@ from app.config import HydraConfig
 from app.renderers.base import RendererAdapter
 from app.renderers.ratematch import RateMatcher
 from app.system.diagnostics import XRUNS, is_xrun_line
+from app.system.rollup import EventRollup
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,6 @@ MAX_LOSS_FILL_PACKETS = 64  # lost packets replaced by silence (keeps timing)
 SAME_COUNTER_LIMIT = 3  # identical counters in a row => sender does not count frames
 WRITE_BLOCK_S = 0.02  # audio handed to aplay per write
 SILENCE_CHUNK_S = 0.01  # silence written when the jitter buffer runs dry
-HEALTH_LOG_INTERVAL_S = 15.0
 RECV_BYTES = 65535  # largest UDP datagram we will read
 
 _SAMPLE_BYTES = {"S8": 1, "S16_LE": 2, "S24_3LE": 3, "S32_LE": 4}
@@ -112,7 +112,11 @@ class PlayerSession:
         self.dropped_frames = 0
         self.starved = 0  # starvation episodes (buffer ran dry), not silence ticks
         self._starving = False
+        self._starve_started = 0.0
         self.failed = False
+        self.events = EventRollup()  # dropouts, logged by the receive thread
+        self.frames_handed = 0  # frames passed to the player (incl. silence), for timing logs
+        self.end_ts: int | None = None  # RTP timestamp following the last queued frame
         self._chunks: list[bytes] = []
         self._buffered = 0  # frames
         self._cond = threading.Condition()
@@ -150,13 +154,21 @@ class PlayerSession:
 
     # -- producer side ---------------------------------------------------
 
-    def feed(self, data: bytes, measure: bool = True) -> None:
+    def timing_snapshot(self) -> tuple[int | None, int, int, bool]:
+        """(RTP timestamp of the next frame to hand over, frames handed, frames queued, starving)."""
+        with self._cond:
+            next_ts = None if self.end_ts is None else (self.end_ts - self._buffered) & 0xFFFFFFFF
+            return next_ts, self.frames_handed, self._buffered, self._starving
+
+    def feed(self, data: bytes, measure: bool = True, end_ts: int | None = None) -> None:
         if measure:
             self.signal.feed(data, self.sample_bytes)
         frames = len(data) // self.frame_bytes
         with self._cond:
             self._chunks.append(data)
             self._buffered += frames
+            if end_ts is not None:
+                self.end_ts = end_ts
             # Sender clock faster than the DAC (or a burst): drop the oldest audio so
             # latency stays bounded instead of growing until the socket overflows.
             while self._buffered > self.max_frames and len(self._chunks) > 1:
@@ -164,6 +176,7 @@ class PlayerSession:
                 n = len(old) // self.frame_bytes
                 self._buffered -= n
                 self.dropped_frames += n
+                self.events.add("overrun, audio dropped", n * 1000.0 / self.rate)
             self._cond.notify()
 
     def feed_silence(self, frames: int) -> None:
@@ -213,17 +226,23 @@ class PlayerSession:
                         size += len(parts[-1])
                     chunk = parts[0] if len(parts) == 1 else b"".join(parts)
                     self._buffered -= size // self.frame_bytes
+                    self.frames_handed += size // self.frame_bytes  # same lock: see timing_snapshot
             if chunk is None:
                 if self._closed:
                     break
                 chunk = silence  # keep the DAC fed; avoids an ALSA underrun
                 if not self._starving:
                     self._starving = True
+                    self._starve_started = time.monotonic()
                     self.starved += 1
                 if self._matcher is not None:
                     chunk = self._matcher.flush() + chunk
                     self._matcher.reset_reference()  # the level baseline changed
+                with self._cond:
+                    self.frames_handed += len(chunk) // self.frame_bytes
             else:
+                if self._starving:  # audio is back: it was a dropout, not the end of the stream
+                    self.events.add("buffer ran dry", (time.monotonic() - self._starve_started) * 1000.0)
                 self._starving = False
                 if self._matcher is not None:
                     chunk = self._matcher.process(chunk, level)
@@ -319,6 +338,10 @@ class NetworkAudioRenderer(RendererAdapter):
 
     def _feed(self, pkt) -> None:
         raise NotImplementedError
+
+    def _timing_monitor(self, cfg: HydraConfig, fmt: tuple[int, int, str]):
+        """A per-stream timing logger (see rear_monitor.py), or None."""
+        return
 
     def _reset_protocol_state(self) -> None:
         """Forget sequence tracking (new stream / new player)."""
@@ -434,8 +457,7 @@ class NetworkAudioRenderer(RendererAdapter):
         self._next_reap = 0.0
         self._last_rx = 0.0
         self._idle_detail = "Listening"
-        self._last_health_log = 0.0
-        self._logged_drop = 0
+        self._monitor = None
         self._reset_protocol_state()
 
     def _run(self, sock: socket.socket, cfg: HydraConfig, alsa_device: str) -> None:
@@ -567,7 +589,7 @@ class NetworkAudioRenderer(RendererAdapter):
             self._end_stream(report=True, detail=None, keep_status=True)
             return False
         self._reset_protocol_state()
-        self._logged_drop = 0
+        self._monitor = self._timing_monitor(cfg, fmt)
         self.connection_status = "connected"
         self.connection_detail = self._describe(pkt, sender)
         logger.info("[%s] %s", self.SOURCE, self.connection_detail)
@@ -578,6 +600,10 @@ class NetworkAudioRenderer(RendererAdapter):
         if session is None:
             return
         session.close()
+        self._monitor = None
+        line = session.events.due(force=True)
+        if line:
+            logger.warning("[%s] dropouts: %s", self.SOURCE, line)
         matcher = getattr(session, "_matcher", None)
         if matcher is not None and (matcher.episodes or matcher.disabled):
             logger.info("[%s] rate matching: %s", self.SOURCE, matcher.stats())
@@ -612,16 +638,17 @@ class NetworkAudioRenderer(RendererAdapter):
             self._end_stream(report=True, detail=None)
             return
         session = self._session
-        if session is not None and now - self._last_health_log > HEALTH_LOG_INTERVAL_S:
-            self._last_health_log = now
-            if session.dropped_frames > self._logged_drop:
-                logger.warning(
-                    "[%s] jitter buffer overrun: dropped %d ms of audio "
-                    "(sender clock faster than the DAC, or a packet burst)",
-                    self.SOURCE,
-                    (session.dropped_frames - self._logged_drop) * 1000 // max(1, session.rate),
-                )
-                self._logged_drop = session.dropped_frames
+        if session is None:
+            return
+        line = session.events.due(now)
+        if line:
+            logger.warning("[%s] dropouts: %s", self.SOURCE, line)
+        if self._monitor is not None:
+            try:
+                self._monitor.tick(now, session, session.events)
+            except Exception:
+                logger.debug("[%s] timing log failed", self.SOURCE, exc_info=True)
+                self._monitor = None
 
     # ------------------------------------------------------------------
     # Hydra API (loopback HTTP, same mechanism as the DLNA adapter)

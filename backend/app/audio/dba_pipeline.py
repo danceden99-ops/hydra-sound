@@ -272,6 +272,40 @@ def build_rear_dba_camilladsp_config(
     }
 
 
+def rear_dsp_differences(saved: dict, running: dict) -> list[str]:
+    """Where the running rear CamillaDSP config differs from the one built from the saved settings.
+
+    Only the keys Hydra Sound sets are compared (CamillaDSP adds defaults of its own to the
+    config it reports). Returns short readable lines; empty means the settings are in effect.
+    """
+    diffs: list[str] = []
+
+    def walk(want, have, where: str) -> None:
+        if isinstance(want, dict):
+            if not isinstance(have, dict):
+                diffs.append(f"{where}: saved {want}, running {have}")
+                return
+            for key, value in want.items():
+                walk(value, have.get(key), f"{where}.{key}" if where else str(key))
+        elif isinstance(want, list):
+            if not isinstance(have, list) or len(want) != len(have):
+                diffs.append(f"{where}: saved {want}, running {have}")
+                return
+            for i, (w, h) in enumerate(zip(want, have)):
+                walk(w, h, f"{where}[{i}]")
+        elif isinstance(want, (int, float)) and not isinstance(want, bool):
+            if not isinstance(have, (int, float)) or abs(float(want) - float(have)) > 1e-4:
+                diffs.append(f"{where}: saved {want}, running {have}")
+        elif want != have:
+            diffs.append(f"{where}: saved {want}, running {have}")
+
+    for section in ("filters", "mixers", "pipeline"):
+        walk(saved.get(section), running.get(section), section)
+    for extra in sorted(set(running.get("filters") or {}) - set(saved.get("filters") or {})):
+        diffs.append(f"filters.{extra}: not in the saved settings, still running")
+    return diffs
+
+
 def render_rear_dba_camilladsp_yaml(
     dba_cfg: DBAConfig,
     audio_cfg: AudioOutputConfig,

@@ -197,7 +197,7 @@ export function mount(el) {
       el: h(
         "div",
         {},
-        h("p", {}, "The rear node must be paired and locked before any measurement: the master and the rear node keep time with PTP and the rear sub gets its audio over AES67."),
+        h("p", {}, "Start music playing on this box first and leave it playing: the rear node can only show it is receiving audio while something plays. Then every line below must have a tick before you can press Next."),
         list,
         h("div", { class: "buttons" }, h("a", { class: "btn", href: "#/configure/network" }, "Network & DBA (role, PTP, pairing)"), h("button", { class: "btn", type: "button", onclick: refresh }, "Check again"))
       ),

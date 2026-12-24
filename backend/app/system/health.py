@@ -14,6 +14,7 @@ logger = logging.getLogger("app.health")
 LEVELS = {"green": 0, "yellow": 1, "red": 2}
 
 # Thresholds
+XRUN_REPEAT_LOG_S = 30  # ongoing dropouts are summed into one health line per interval
 XRUN_RED_WINDOW_S = 60  # an XRUN in the last minute is an active problem
 XRUN_YELLOW_WINDOW_S = 600  # within 10 minutes: degraded, then back to green
 DSP_LOAD_YELLOW = 50.0
@@ -306,6 +307,8 @@ class HealthMonitor:
         self._last_xrun_total = 0
         self._last_snapshot_at = 0.0
         self._event_seq = 0
+        self._last_event_at = float("-inf")
+        self._held_xruns = 0
 
     def process(self, report: dict[str, object], context: dict[str, object]) -> int | None:
         """Compare with the previous tick; return the event number if one was logged.
@@ -335,10 +338,16 @@ class HealthMonitor:
             logger.info("[health] Recovered: all readouts healthy (was %s).", prev_level.upper())
             return None
 
-        if not new_or_worse and new_xruns <= 0:
-            return None
         if level == "green":
+            self._held_xruns = 0
             return None
+        now = time.monotonic()
+        # Ongoing dropouts: one summary line per interval instead of one every tick.
+        self._held_xruns += max(0, new_xruns)
+        if not new_or_worse and (not self._held_xruns or now - self._last_event_at < XRUN_REPEAT_LOG_S):
+            return None
+        new_xruns, self._held_xruns = self._held_xruns, 0
+        self._last_event_at = now
 
         self._event_seq += 1
         seq = self._event_seq
@@ -347,7 +356,6 @@ class HealthMonitor:
         extra = f" (+{new_xruns} new XRUNs)" if new_xruns > 0 else ""
         log("[health#%d] Status %s%s — %s", seq, level.upper(), extra, summary)
 
-        now = time.monotonic()
         if now - self._last_snapshot_at < SNAPSHOT_MIN_INTERVAL_S and LEVELS[level] <= LEVELS[prev_level]:
             log("[health#%d] (snapshot skipped; last one under %ds ago)", seq, int(SNAPSHOT_MIN_INTERVAL_S))
             return seq

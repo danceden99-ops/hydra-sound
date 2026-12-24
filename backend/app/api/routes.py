@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -114,6 +115,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api")
+_background_tasks: set = set()  # keeps fire-and-forget tasks alive until they finish
 logger = logging.getLogger(__name__)
 
 _camilla_log_watcher = CamillaLogWatcher(CAMILLA_LOG_PATH)
@@ -542,6 +544,11 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         raise HTTPException(status_code=500, detail=f"{pkg} (alsa-utils) is not installed")
     state.test_tone_file = tone_name
     logger.info("test tone: started %s on %s", tone_name or "440 Hz sine", target)
+    run_name = tone_name or "440 Hz sine"
+    await _mark_log(state, cfg, f"TEST RUN start: {run_name}{_test_run_context(cfg)}")
+    watcher = asyncio.create_task(_watch_test_run(state, cfg, state.test_tone_proc, run_name))
+    _background_tasks.add(watcher)
+    watcher.add_done_callback(_background_tasks.discard)
 
     if tone_path is not None:
         await asyncio.sleep(_TONE_START_CHECK_S)
@@ -1026,6 +1033,59 @@ async def get_system_logs(request: Request) -> dict:
         "path": str(handler.log_path),
         "enabled": handler.is_enabled(),
     }
+
+
+class LogMarkRequest(BaseModel):
+    note: str = Field(default="", max_length=200)
+    forward: bool = True  # also mark the paired rear node's log
+
+
+async def _mark_log(state, cfg: HydraConfig, text: str, forward: bool = True) -> None:
+    """Write a marker line, on a DBA Master also into the rear node's log so both line up."""
+    text = " ".join(text.split())
+    logging.getLogger(__name__).info("===== %s =====", text)
+    if not (forward and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.paired_slave_ip):
+        return
+    from app.network.dba_discovery import push_slave_command
+
+    async def send() -> None:
+        try:
+            await push_slave_command(
+                cfg.dba.paired_slave_ip, 8000, "POST", "/api/system/logs/mark",
+                {"note": f"(from Master) {text}"[:200], "forward": False},
+                timeout_s=2.0,
+            )  # fmt: skip
+        except Exception as exc:
+            logging.getLogger(__name__).debug("log marker not sent to the rear node: %s", exc)
+
+    task = asyncio.create_task(send())  # never delays the test signal
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+def _test_run_context(cfg: HydraConfig) -> str:
+    if cfg.system.node_role != "master":
+        return ""
+    if not cfg.dba.enabled:
+        return ", DBA OFF"
+    return f", DBA ON (rear delay {cfg.dba.rear_delay_ms:.2f} ms, trim {cfg.dba.absorption_trim_db:+.1f} dB)"
+
+
+async def _watch_test_run(state, cfg: HydraConfig, proc, name: str) -> None:
+    """Mark the end of a test signal, whether it finished by itself or was stopped."""
+    started = time.monotonic()
+    while proc.poll() is None:
+        await asyncio.sleep(0.25)
+    await _mark_log(state, cfg, f"TEST RUN end: {name} after {time.monotonic() - started:.1f} s")
+
+
+@router.post("/system/logs/mark")
+async def mark_system_log(payload: LogMarkRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    note = payload.note.strip() or "marked by the user"
+    await _mark_log(state, cfg, f"MARK: {note}", forward=payload.forward)
+    return {"ok": True}
 
 
 @router.post("/system/logs/clear")
@@ -2497,6 +2557,35 @@ async def download_dba_package(request: Request) -> Response:
     )
 
 
+async def _apply_rear_dsp(state, cfg: HydraConfig, changed: bool) -> str | None:
+    """On the DBA Slave, make the saved rear settings take effect in the running audio."""
+    if cfg.system.node_role != "slave_dba":
+        return None
+    log = logging.getLogger(__name__)
+    async with state.volume_controller._lock:
+        if has_alsa_cdsp():
+            try:
+                result = await state.pipeline.camilla.apply_rear_dba_live(cfg.audio, cfg.volume)
+            except Exception as exc:
+                log.warning("DBA rear: live update failed (%s); restarting the receiver instead.", exc)
+                state.orchestrator.start_enabled_renderers(cfg)
+                result = "restarted"
+        elif changed:
+            state.orchestrator.start_enabled_renderers(cfg)
+            result = "restarted"
+        else:
+            result = "unchanged"
+        if result in ("applied", "restarted") and cfg.volume.mode != "hardware":
+            await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
+    if result != "unchanged":
+        log.info("DBA rear: saved settings %s", {
+            "applied": "applied to the running audio",
+            "idle": "stored; they are used when the next stream starts",
+            "restarted": "applied by restarting the receiver",
+        }.get(result, result))
+    return result
+
+
 @router.put("/dba/profile")
 async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
     """Apply Rear DBA DSP profile locally (used by Master push or Slave GUI)."""
@@ -2545,6 +2634,9 @@ async def apply_dba_slave_profile(payload: DBAConfig, request: Request) -> dict:
         cfg.dba.polarity_inverted,
     )
     out: dict = {"ok": True, "dba": cfg.dba.model_dump(), "camilladsp_yaml": yaml_text}
+    applied = await _apply_rear_dsp(state, cfg, changed)
+    if applied:
+        out["live"] = applied
     if clamped:
         out.update(
             {
@@ -2579,10 +2671,7 @@ async def set_slave_max_trim(payload: SlaveMaxTrimRequest, request: Request) -> 
         cfg.dba.absorption_trim_db = cap
         clamped_now = True
     state.config_store.save(cfg)
-    if clamped_now:
-        render_rear_dba_camilladsp_yaml(
-            cfg.dba, cfg.audio, cfg.volume, sample_rate=cfg.dba.aes67_sample_rate
-        )
+    await _apply_rear_dsp(state, cfg, clamped_now)
     return {
         "ok": True,
         "max_trim_db": cap,

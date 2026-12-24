@@ -154,6 +154,11 @@ export function mount(el) {
     h("div", { class: "buttons" }, filter,
       h("label", { class: "inline" }, auto, " Follow"),
       h("a", { class: "btn", id: "log-download", href: "/api/system/logs/download", download: "hydrasound.log" }, "Download (with diagnostics)"),
+      actionButton("Mark log", async () => {
+        const note = window.prompt("Note to write into the log (for example: left sweep, DBA on):", "");
+        if (note === null) return;
+        await post("/api/system/logs/mark", { note: note.slice(0, 200) });
+      }, { id: "log-mark" }),
       actionButton("Clear", async () => {
         if (!window.confirm("Clear the program log?")) return;
         await post("/api/system/logs/clear");

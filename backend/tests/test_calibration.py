@@ -349,3 +349,14 @@ def test_marking_the_fir_measurement_is_refused_while_room_eq_is_on(client) -> N
     assert res.status_code == 409 and "double EQ" in res.json()["detail"]
     client.post("/api/v2/calibration/temp", json={"key": "eq.bypass", "value": True, "step": "eq/measure"})
     assert client.post("/api/v2/calibration/mark", json={"event": "fir_measured"}).status_code == 200
+
+
+def test_rear_node_checks_say_what_to_do() -> None:
+    from app.calibration import _rear_node_checks
+
+    waiting = _rear_node_checks({"online": True, "ptp_lock_state": "ACQUIRING", "aes67_status": "advertising"})
+    assert [c["ok"] for c in waiting] == [True, False, False]
+    assert "ACQUIRING" in waiting[1]["detail"] and "Play music" in waiting[2]["detail"]
+    assert [c["ok"] for c in _rear_node_checks({})] == [False, None, None]
+    ready = _rear_node_checks({"online": True, "ptp_lock_state": "SLAVE_LOCKED", "aes67_status": "connected"})
+    assert all(c["ok"] and not c["detail"] for c in ready)

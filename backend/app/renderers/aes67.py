@@ -39,6 +39,7 @@ from app.audio.aes67 import (
 from app.config import AES67Config, HydraConfig
 from app.renderers.base import RendererMetadata
 from app.renderers.netaudio import MAX_LOSS_FILL_PACKETS, NetworkAudioRenderer
+from app.renderers.rear_monitor import RearTimingMonitor, check_running_rear_dsp
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,17 @@ class AES67Renderer(NetworkAudioRenderer):
             return True, 1e-4, True  # +/- 100 ppm, fast linear
         return False, 1e-3, False
 
+    def _timing_monitor(self, cfg: HydraConfig, fmt: tuple[int, int, str]):
+        if cfg.system.node_role != "slave_dba" or not cfg.renderers.aes67.ptp_synced:
+            return None
+        return RearTimingMonitor(
+            self.SOURCE,
+            fmt[0],
+            cfg.audio.device_id,
+            float(cfg.dba.rear_delay_ms),
+            check_dsp=lambda: check_running_rear_dsp(cfg),
+        )
+
     def _reset_protocol_state(self) -> None:
         self._ssrc: int | None = None
         self._expected_ts: int | None = None
@@ -215,6 +227,7 @@ class AES67Renderer(NetworkAudioRenderer):
                 return  # duplicate / late packet: its slot was already played
             if 0 < diff <= MAX_LOSS_FILL_PACKETS * frames:
                 self.packets_lost += -(-diff // frames)
+                session.events.add("lost packets replaced by silence", diff * 1000.0 / stream.sample_rate)
                 session.feed_silence(diff)  # keep timing across the loss
             # diff == 0: in order. Larger jumps (sender restarted): resync, no fill.
         else:
@@ -225,9 +238,11 @@ class AES67Renderer(NetworkAudioRenderer):
                 if pad_frames > 0:
                     session.feed_silence(pad_frames)
         self._expected_ts = (rtp.timestamp + frames) & 0xFFFFFFFF
+        if self._monitor is not None:
+            self._monitor.on_packet(rtp.timestamp)
         pcm = convert_payload(stream, rtp.payload, self._channel_offset)
         if pcm:
-            session.feed(pcm)
+            session.feed(pcm, end_ts=self._expected_ts)
 
     def _format_fields(self, pkt: _RxPacket, event: str, sender: str = "") -> dict:
         fields = {

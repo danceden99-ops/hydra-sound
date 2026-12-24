@@ -269,12 +269,12 @@ export function mount(el) {
         const uses = d.plan.uses_dba;
         const dba = stage(d, "dba");
         const eqOff = !bus().eq_enabled;
-        const linkOk = (dba.checks || []).find((c) => c.id === "slave");
+        const rear = (dba.checks || []).filter((c) => c.id.startsWith("slave_"));
         clear(
           list,
           uses ? check(dba.status === "done", "DBA calibrated", dba.status === "out_of_date" ? "out of date" : "") : null,
           uses ? check(Boolean(state.config?.dba?.enabled), "DBA on") : null,
-          uses && linkOk ? check(linkOk.ok, linkOk.label, linkOk.detail) : null,
+          uses ? rear.map((c) => check(c.ok, c.label, c.detail)) : null,
           check(eqOff, "Room EQ bypassed (no double EQ)"),
           check(d.ledger.some((e) => e.key === "volume.current_volume") ? true : null, "Volume kept for the measurements", (d.ledger.find((e) => e.key === "volume.current_volume") || {}).temp_text || "optional")
         );

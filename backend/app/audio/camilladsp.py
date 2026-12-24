@@ -962,6 +962,68 @@ class CamillaDSPManager:
         )
         return True
 
+    async def apply_rear_dba_live(
+        self,
+        audio_cfg: AudioOutputConfig,
+        volume_cfg: VolumeConfig,
+        *,
+        fade_s: float = 0.2,
+        settle_timeout_s: float = 3.0,
+    ) -> str:
+        """DBA Slave: put the saved rear settings into effect, also while a stream is playing.
+
+        Rewrites the template used by future streams and, if CamillaDSP is running with other
+        values, swaps its filters, mixer and pipeline. Returns ``"idle"`` (nothing playing),
+        ``"unchanged"`` or ``"applied"``; after ``"applied"`` the caller restores the volume.
+        Raises HotSwapError when the running audio could not be updated.
+        """
+        from app.audio.dba_pipeline import rear_dsp_differences
+
+        self.configure_alsa_cdsp(audio_cfg, volume_cfg)
+        new = build_camilladsp_config(audio_cfg, volume_cfg, use_alsa_cdsp=True)
+        try:
+            ws = await websockets.connect(f"ws://127.0.0.1:{CAMILLA_WS_PORT}", open_timeout=0.5)
+        except Exception:
+            return "idle"
+        try:
+            async with ws:
+                if await _ws_call(ws, "GetState") not in ("Running", "Paused", "Starting"):
+                    return "idle"
+                active = json.loads(await _ws_call(ws, "GetConfigJson"))
+                diffs = rear_dsp_differences(new, active)
+                if not diffs:
+                    return "unchanged"
+                if (active.get("devices") or {}).get("samplerate") != new["devices"]["samplerate"]:
+                    raise HotSwapError("the sample rate changed, which needs a restart")
+                logger.info("DBA rear: updating the running DSP (%s)", "; ".join(diffs[:8]))
+                fade = volume_cfg.mode == "software"
+                if fade:
+                    await _ws_call(ws, {"SetFaderMute": [1, True]})
+                    await _ws_call(ws, {"SetFaderVolume": [1, -80.0]})
+                    await asyncio.sleep(fade_s)
+                for key in ("filters", "mixers", "pipeline"):
+                    active[key] = new[key]
+                await _ws_call(ws, {"SetConfigJson": json.dumps(active)})
+                if fade:
+                    await _ws_call(ws, {"SetFaderMute": [1, True]})
+                    await _ws_call(ws, {"SetFaderVolume": [1, -80.0]})
+                deadline = time.monotonic() + settle_timeout_s
+                while (state := await _ws_call(ws, "GetState")) not in ("Running", "Paused"):
+                    if time.monotonic() > deadline:
+                        raise HotSwapError(f"CamillaDSP did not resume (state {state})")
+                    await asyncio.sleep(0.05)
+                after = json.loads(await _ws_call(ws, "GetConfigJson"))
+                left = rear_dsp_differences(new, after)
+                if left:
+                    raise HotSwapError(f"the running DSP still differs: {'; '.join(left[:4])}")
+        except HotSwapError:
+            raise
+        except Exception as exc:
+            raise HotSwapError(f"{type(exc).__name__}: {exc}") from exc
+        # Keep camilladsp.yml (shown in diagnostics) equal to what is running.
+        _atomic_write_text(self.config_path, yaml.safe_dump(after, sort_keys=False))
+        return "applied"
+
     def write_config(
         self,
         audio_cfg: AudioOutputConfig,

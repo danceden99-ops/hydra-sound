@@ -13,8 +13,10 @@ import threading
 import time
 
 import numpy as np
+from app.audio.camilladsp import dba_tee_config
 from app.audio.signal_monitor import SignalMonitor
 from app.config import DBAConfig, PTPConfig
+from app.system.dac_status import read_dac_status
 
 logger = logging.getLogger(__name__)
 
@@ -502,6 +504,34 @@ class AES67Transmitter:
         warned_formats: set[tuple] = set()
         st: dict = {}
         next_stats = 0.0
+        fresh_tee = False  # the next audio is frame 0 of a newly opened DAC
+        lag = None  # {"t0", "next", "last"} while the tee lag can be measured
+
+        def log_lag(now: float) -> None:
+            cfg = dba_tee_config()
+            dac = read_dac_status(cfg.audio.device_id) if cfg is not None else None
+            if dac is None or not dac.running or dac.rate != rate:
+                return
+            lag["samples"].append((lag["t0"] - clock()) * 1000.0 + dac.hw_ptr * 1000.0 / rate)
+            if len(lag["samples"]) < 25:
+                return
+            ms = sorted(lag["samples"])[len(lag["samples"]) // 2]  # median: single readings jitter
+            lag["samples"].clear()
+            if not -500.0 < ms < 2000.0:
+                return
+            changed = lag["last"] is not None and abs(ms - lag["last"]) > 5.0 and now >= lag["said"] + 5.0
+            if lag["last"] is None or changed or now >= lag["next"]:
+                lag["said"] = now
+                lag["next"] = now + TEE_STATS_EVERY_S
+                lag["last"] = ms
+                logger.info(
+                    "AES67 TX tee timing: the timestamps sent to the rear are %.1f ms behind the front DAC "
+                    "(tee block %d frames; DAC period %d, buffer %d frames)",
+                    ms,
+                    st.get("block", 0),
+                    dac.period_size,
+                    dac.buffer_size,
+                )
 
         def end_stream(why: str) -> None:
             nonlocal streaming
@@ -545,7 +575,10 @@ class AES67Transmitter:
                 continue
             kind = data[:1]
             if kind == b"L":
-                logger.info("AES67 TX tee: %s", data[1:].decode("utf-8", "replace"))
+                text = data[1:].decode("utf-8", "replace")
+                logger.info("AES67 TX tee: %s", text)
+                if "tee open" in text:
+                    fresh_tee, lag = True, None
                 continue
             if kind != b"A" or len(data) < 1 + _TEE_HDR.size:
                 continue
@@ -582,6 +615,8 @@ class AES67Transmitter:
                 streaming = True
                 ts = ptp_rtp_timestamp(rate)
                 buf.clear()
+                lag = {"t0": now, "next": now + 1.0, "last": None, "said": now, "samples": []} if fresh_tee else None
+                fresh_tee = False
                 st = {
                     "t0": now,
                     "packets": 0,
@@ -607,6 +642,7 @@ class AES67Transmitter:
                 st["max_gap_s"] = max(st["max_gap_s"], now - last_rx)
             last_rx = now
             st["datagrams"] += 1
+            st["block"] = len(s32) // 8
             buf += s32
             while len(buf) >= pkt_bytes:
                 raw = bytes(buf[:pkt_bytes])
@@ -630,6 +666,8 @@ class AES67Transmitter:
                 self._seq = (self._seq + 1) & 0xFFFF
                 ts = (ts + frames_per_pkt) & 0xFFFFFFFF
                 st["frames"] += frames_per_pkt
+            if lag is not None and now >= lag["t0"] + 1.0:
+                log_lag(now)
             if now >= st.get("next_peak_check", 0.0):
                 st["next_peak_check"] = now + 1.0
                 p = self.signal.status().get("peak_dbfs")
