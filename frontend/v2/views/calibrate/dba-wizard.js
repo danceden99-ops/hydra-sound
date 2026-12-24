@@ -288,6 +288,7 @@ export function mount(el) {
         {},
         h("p", {}, "Calibrate the DBA with Room EQ bypassed, at one fixed volume, with the microphone at the listening position."),
         eqLine,
+        state.config?.multichannel?.enabled ? h("p", { class: "note", id: "prep-multichannel" }, "Multichannel is on. This bypasses the Room EQ of Bus 1 only. Finish the crossover first (filters, trims, delays and Room EQ of the other buses), and leave it unchanged from the first sweep on: the rear sub is tuned to it.") : null,
         h("div", { class: "buttons" }, h("button", { class: "btn", type: "button", id: "prep-bypass", onclick: () => act(() => temp("eq.bypass", true, "dba/prepare")) }, "Bypass Room EQ")),
         h("div", { class: "buttons" }, h("label", { class: "inline" }, "Measurement volume ", vol, " %"), h("button", { class: "btn", type: "button", id: "prep-lock-vol", onclick: () => act(() => temp("volume.current_volume", Number(vol.value), "dba/prepare")) }, "Set and keep this volume")),
         h("p", { class: "muted small" }, "65\u201375 % is typical. Start lower and raise it until the sweeps are well above the room noise. Both changes are put back when you finish."),

@@ -365,7 +365,7 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, MagicMock, patch
 
-        from app.api.routes import _sync_dba_fir_latency
+        from app.api.routes import _drop_front_fir_from_rear_delay
         from app.audio.eq import (
             get_active_eq_fir_latency_ms,
             measure_fir_impulse_latency,
@@ -415,19 +415,22 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
                 )
             )
             req_state = SimpleNamespace(config_store=SimpleNamespace(save=MagicMock()))
+            self.assertAlmostEqual(get_active_eq_fir_latency_ms(cfg.eq)[0], 50.0, places=2)
             with patch("app.network.dba_discovery.push_slave_command", AsyncMock(return_value={"ok": True})) as push_mock:
-                fir_ms = asyncio.run(_sync_dba_fir_latency(req_state, cfg, push_to_slave=True))
-                self.assertAlmostEqual(fir_ms, 50.0, places=2)
-                self.assertAlmostEqual(cfg.dba.front_extra_latency_ms, 50.0, places=2)
-                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 70.0, places=2)
-                push_mock.assert_awaited_once()
+                # The rear node's copy already contains the FIR: turning it on moves nothing.
+                asyncio.run(_drop_front_fir_from_rear_delay(req_state, cfg))
+                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 20.0, places=2)
+                push_mock.assert_not_awaited()
 
-                # Bypassing Room EQ removes the 50.0 ms FIR latency compensation
+                # Saved by v6.8.25 or older with the FIR counted twice: taken out once.
+                cfg.dba.rear_delay_ms, cfg.dba.front_extra_latency_ms = 70.0, 50.0
+                asyncio.run(_drop_front_fir_from_rear_delay(req_state, cfg))
+                asyncio.run(_drop_front_fir_from_rear_delay(req_state, cfg))
+                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 20.0, places=2)
+                self.assertEqual(cfg.dba.front_extra_latency_ms, 0.0)
+                push_mock.assert_awaited_once()
                 cfg.eq.enabled = False
                 self.assertEqual(get_active_eq_fir_latency_ms(cfg.eq), (0.0, "none"))
-                fir_off = asyncio.run(_sync_dba_fir_latency(req_state, cfg, push_to_slave=True))
-                self.assertEqual(fir_off, 0.0)
-                self.assertAlmostEqual(cfg.dba.rear_delay_ms, 20.0, places=2)
 
     def test_slave_health_monitor_auto_resyncs_on_drift(self) -> None:
         from types import SimpleNamespace

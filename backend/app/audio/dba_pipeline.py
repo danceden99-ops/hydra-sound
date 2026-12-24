@@ -27,6 +27,21 @@ def compute_rear_dba_delay_ms(
     return round(max(0.0, delay), 2)
 
 
+def drop_front_fir_compensation(dba) -> bool:
+    """Take the front FIR's latency out of ``rear_delay_ms``. True when something changed.
+
+    The rear node gets a copy of the audio after the front FIR (and with Multichannel on, a pair
+    delayed like the outputs without a FIR), and plays it a set time after the front DAC. The FIR's
+    latency is already in it. Up to v6.8.25 it was added a second time.
+    """
+    extra = float(dba.front_extra_latency_ms or 0.0)
+    if extra <= 0.0:
+        return False
+    dba.rear_delay_ms = round(max(0.0, float(dba.rear_delay_ms) - extra), 2)
+    dba.front_extra_latency_ms = 0.0
+    return True
+
+
 def compute_room_acoustics(
     room_length_m: float,
     room_width_m: float,

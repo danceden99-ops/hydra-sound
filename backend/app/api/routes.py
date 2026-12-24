@@ -29,6 +29,7 @@ from app.audio.dba_analyzer import analyze_rew_dba, build_dba_filter_package_zip
 from app.audio.dba_pipeline import (
     compute_rear_dba_delay_ms,
     compute_room_acoustics,
+    drop_front_fir_compensation,
     render_rear_dba_camilladsp_yaml,
 )
 from app.audio.eq import (
@@ -1636,31 +1637,15 @@ def _slugify_preset_id(name: str) -> str:
     return f"{slug or 'preset'}-{uuid.uuid4().hex[:6]}"
 
 
-async def _sync_dba_fir_latency(state, cfg: HydraConfig, push_to_slave: bool = True) -> float:
-    """Keep cfg.dba.front_extra_latency_ms (and rear_delay_ms) synced with active Front FIR."""
-    from app.audio.eq import get_active_eq_fir_latency_ms
+async def _drop_front_fir_from_rear_delay(state, cfg: HydraConfig, push_to_slave: bool = True) -> None:
+    """Take the front FIR's latency out of a rear delay saved by v6.8.25 or older (see dba_pipeline)."""
     from app.network.dba_discovery import push_slave_command
 
-    fir_ms, fir_type = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
-    old_fir = float(cfg.dba.front_extra_latency_ms or 0.0)
-    if abs(fir_ms - old_fir) < 0.01:
-        logger.debug("DBA delay [front FIR sync]: no change (FIR %.2fms, %s)", fir_ms, delay_summary(cfg.dba))
-        return fir_ms
-
-    old_rear = float(cfg.dba.rear_delay_ms)
-    cfg.dba.front_extra_latency_ms = fir_ms
-    cfg.dba.rear_delay_ms = round(max(0.0, cfg.dba.rear_delay_ms + (fir_ms - old_fir)), 2)
+    before = delay_summary(cfg.dba)
+    if not drop_front_fir_compensation(cfg.dba):
+        return
     state.config_store.save(cfg)
-    logger.info(
-        "DBA delay [front FIR sync, role=%s]: FIR type=%s %.2fms -> %.2fms, rear_delay %.2fms -> %.2fms; %s",
-        cfg.system.node_role,
-        fir_type,
-        old_fir,
-        fir_ms,
-        old_rear,
-        cfg.dba.rear_delay_ms,
-        delay_summary(cfg.dba),
-    )
+    logger.info("DBA delay: the rear copy already contains the front FIR, so its latency is no longer added. Before: %s; now: %s", before, delay_summary(cfg.dba))
     if push_to_slave and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.paired_slave_ip:
         try:
             await push_slave_command(
@@ -1671,8 +1656,7 @@ async def _sync_dba_fir_latency(state, cfg: HydraConfig, push_to_slave: bool = T
                 cfg.dba.model_dump(),
             )
         except Exception as exc:
-            logger.warning("DBA FIR latency push to Slave %s failed: %s", cfg.dba.paired_slave_ip, exc)
-    return fir_ms
+            logger.warning("DBA rear delay push to Slave %s failed: %s", cfg.dba.paired_slave_ip, exc)
 
 
 async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> None:
@@ -1702,7 +1686,7 @@ async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> Non
         )
     if cfg.volume.mode != "hardware":
         await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
-    await _sync_dba_fir_latency(state, cfg, push_to_slave=True)
+    await _drop_front_fir_from_rear_delay(state, cfg)
 
 
 @router.get("/eq")
@@ -2151,22 +2135,16 @@ async def update_dba_config(payload: DBAConfigUpdateRequest, request: Request) -
                     setattr(new_dba, field_name, getattr(prev_dba, field_name))
             cfg.dba = new_dba
         if payload.recompute_delay:
-            from app.audio.eq import get_active_eq_fir_latency_ms
-
-            fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
-            cfg.dba.front_extra_latency_ms = fir_ms
+            cfg.dba.front_extra_latency_ms = 0.0
             cfg.dba.rear_delay_ms = compute_rear_dba_delay_ms(
                 room_length_m=cfg.dba.room_length_m,
                 front_extra_latency_ms=cfg.dba.front_extra_latency_ms,
                 aes67_link_offset_ms=cfg.dba.aes67_link_offset_ms,
                 rear_dac_latency_ms=cfg.dba.rear_dac_latency_ms,
             )
-            logger.info("DBA delay [recompute from room size, fir=%.2fms]: %s", fir_ms, delay_summary(cfg.dba))
+            logger.info("DBA delay [recompute from room size]: %s", delay_summary(cfg.dba))
         elif payload.dba is not None:
-            from app.audio.eq import get_active_eq_fir_latency_ms
-
-            fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
-            cfg.dba.front_extra_latency_ms = fir_ms
+            drop_front_fir_compensation(cfg.dba)
         state.config_store.save(cfg)
         logger.info(
             "DBA config updated: node_role=%s (was=%s), ptp_enabled=%s, interface=%s; %s",
@@ -2500,10 +2478,7 @@ async def analyze_dba_rew(payload: DBAAnalyzeRequest, request: Request) -> dict:
             "measurements separately" + (" (the stored sweeps are identical too: clear them first)." if sweep_source == "stored" else "."),
         )
 
-    from app.audio.eq import get_active_eq_fir_latency_ms
-
-    fir_ms, _ = await asyncio.to_thread(get_active_eq_fir_latency_ms, cfg.eq)
-    cfg.dba.front_extra_latency_ms = fir_ms
+    drop_front_fir_compensation(cfg.dba)
     try:
         analysis = await asyncio.to_thread(
             analyze_rew_dba,

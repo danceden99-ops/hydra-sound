@@ -455,8 +455,10 @@ class Engine:
 
     @property
     def queue(self) -> int:
-        want = QUEUE_CHUNKS * self.cfg.chunk
-        return min(want, self.dac_buffer - self.cfg.chunk) if self.dac_buffer else want
+        """Frames kept ahead of the DAC: always whole chunks (see _run_dsp)."""
+        chunk = self.cfg.chunk
+        want = QUEUE_CHUNKS * chunk
+        return max(chunk, min(want, self.dac_buffer - chunk) // chunk * chunk) if self.dac_buffer else want
 
     def _use_chunk(self, chunk: int) -> None:
         """Write another chunk size into CamillaDSP's config file (used at its next start)."""
@@ -626,20 +628,24 @@ class Engine:
                     continue
                 if state == "run" and dac is not None and t2 - t1 < 0.002:
                     self.dac.add(dac.played, (t1 + t2) / 2)
-                    # Cross-check the bookkeeping: between blocks CamillaDSP holds less than one chunk,
-                    # everything else must have reached the DAC (its buffer is never full, because
-                    # ``queue`` is a chunk smaller). Frames left over from before an underrun show here.
+                    # Cross-check the bookkeeping: between blocks CamillaDSP holds nothing, everything
+                    # must have reached the DAC (its buffer is never full, because ``queue`` is a chunk
+                    # smaller). Frames left over from before an underrun, or silence CamillaDSP added,
+                    # show here.
                     if t1 - wrote_at > min(0.0012, 0.2 * cfg.chunk / cfg.rate) and self.queue < dac.buffer_size:
-                        slip.append((written - zero - dac.appl_ptr) // cfg.chunk)
+                        slip.append(written - zero - dac.appl_ptr)
                         if len(slip) >= 12:
                             by = max(set(slip), key=slip.count)
                             if by and slip.count(by) >= 9:
-                                zero += by * cfg.chunk
+                                zero += by
+                                self.emit(ev="note", text=f"lined up again: the DAC got {-by:+d} frames more than were sent to CamillaDSP")
                             slip.clear()
             wait = 0.005
             if state == "run":
                 played = self.dac.frames_at(self.now())
-                block = cfg.chunk // 2
+                # Whole chunks only: when the next bytes take over about 16 ms, CamillaDSP fills a part
+                # of a chunk up with silence, and everything after it would play that much later.
+                block = cfg.chunk
                 ahead = written - zero - played
                 if ahead <= self.queue - block:
                     if ahead < -cfg.rate:

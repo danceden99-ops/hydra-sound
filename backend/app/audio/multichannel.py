@@ -22,6 +22,11 @@ device's channels and hands each bus's pair to that bus's AES67 sender at once. 
 cannot be used, ``hydra_out`` is an ALSA ``multi`` PCM instead: the device plus one loopback
 substream per AES67 bus (``hw:Loopback,0,N``), recorded by the sender (``hw:Loopback,1,N``). That
 way adds an unknown delay, so a remote subwoofer cannot be lined up with this box's speakers.
+
+DBA Master: no output carries the whole signal once a crossover is on, so the rear DBA node gets a
+pair of its own after the AES67 pairs (``dba_tap_active``): the playing input before the crossover,
+with the Room EQ of the bass output and the master volume. It only exists with the tee plugin and
+when the outputs run at the DBA link's rate.
 """
 
 from __future__ import annotations
@@ -32,8 +37,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.audio.camilladsp import (
+    DBA_TEE_SOCKET,
     RESAMPLER_PROFILES,
     build_camilladsp_config,
+    multichannel_tee_error,
+    multichannel_tee_plugin,
     usb_safety_mute_needed,
 )
 from app.audio.latency import chunk_frames
@@ -89,8 +97,38 @@ def fir_latency_ms(preset: EQPreset | None) -> float:
     return round(preset.impulse_taps / (2.0 * preset.impulse_sample_rate) * 1000.0, 4)
 
 
+def dba_tap_wanted(cfg: HydraConfig) -> bool:
+    """This box is a DBA Master whose rear node must be fed while Multichannel is on."""
+    return enabled(cfg) and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.rear_output_enabled
+
+
+def dba_tap_problem(cfg: HydraConfig) -> str:
+    """Why the settings do not allow the rear DBA feed, or ""."""
+    link, rate = int(cfg.dba.aes67_sample_rate), fixed_rate(cfg)
+    if rate == link:
+        return ""
+    now = "the outputs follow the music's own rate" if rate is None else f"the outputs run at {_khz([rate])}"
+    return f"the DBA link runs at {_khz([link])}, but {now}. Set the clock source to Input A at {_khz([link])}"
+
+
+def dba_tap_active(cfg: HydraConfig) -> bool:
+    """The rear DBA node has its own pair in the output (see the module text)."""
+    return dba_tap_wanted(cfg) and not dba_tap_problem(cfg) and multichannel_tee_plugin(cfg) is not None
+
+
+def dba_reference_bus(cfg: HydraConfig, routed: list[str]) -> OutputBusConfig | None:
+    """The output whose Room EQ the rear DBA node shares: the one that plays the front bass."""
+    buses = [b for b in cfg.outputs if b.id in routed]
+    for role in ("subwoofer", "woofer"):
+        for b in buses:
+            if b.crossover_role == role:
+                return b
+    return next((b for b in buses if b.crossover_role == "none"), buses[0] if buses else None)
+
+
 def layout(cfg: HydraConfig) -> tuple[list[BusSlot], int]:
-    """Every bus's output channels, and the total channel count CamillaDSP plays."""
+    """Every bus's output channels, and the total channel count CamillaDSP plays (the rear DBA
+    node's pair, if there is one, is the last)."""
     mc = cfg.multichannel
     slots: list[BusSlot] = []
     extra = 0
@@ -101,7 +139,7 @@ def layout(cfg: HydraConfig) -> tuple[list[BusSlot], int]:
             extra += 1
         else:
             slots.append(BusSlot(bus, (bus.channel_offset, bus.channel_offset + 1)))
-    return slots, mc.device_channels + 2 * extra
+    return slots, mc.device_channels + 2 * (extra + dba_tap_active(cfg))
 
 
 def routed_bus_ids(cfg: HydraConfig, input_id: str) -> list[str]:
@@ -264,7 +302,8 @@ def build_multichannel_camilladsp_config(
     blocked = {s["bus_id"] for s in crossover_safety(cfg)}
     routed = [b for b in routed_bus_ids(cfg, input_id) if b not in blocked]
     target = _target_rate(cfg, input_id, None if use_alsa_cdsp else capture_rate)
-    playback_device = OUTPUT_PCM if any(s.loopback_subdevice is not None for s in slots) else mc.device_id
+    tap = (total - 2, total - 1) if dba_tap_active(cfg) else None
+    playback_device = OUTPUT_PCM if tap or any(s.loopback_subdevice is not None for s in slots) else mc.device_id
 
     # ---------------------------------------------------------------- devices
     if use_alsa_cdsp:
@@ -303,6 +342,9 @@ def build_multichannel_camilladsp_config(
             continue  # channels left out of the mapping are silent
         for src, dest in enumerate(slot.channels):
             mapping.append({"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]})
+    reference = dba_reference_bus(cfg, routed) if tap else None
+    if reference is not None:
+        mapping += [{"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]} for src, dest in enumerate(tap)]
     mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2, "out": total}, "mapping": mapping}}
 
     filters: dict = {}
@@ -345,6 +387,21 @@ def build_multichannel_camilladsp_config(
             filters[f"{prefix}delay"] = {"type": "Delay", "parameters": {"delay": round(delay, 4), "unit": "ms", "subsample": True}}
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}delay"]})
 
+    # ---------------------------------------------------------------- rear DBA feed
+    if reference is not None:
+        # Full range (the rear node has its own low-pass), as loud as the front bass, and as late as
+        # the other outputs when one of them runs a FIR.
+        p = bus_preset(cfg, reference)
+        no_fir = p.model_copy(update={"left_impulse_path": "", "right_impulse_path": ""}) if p else None
+        eq = RoomEQConfig.model_construct(enabled=p is not None, active_preset_id=reference.eq_preset_id, presets=[no_fir] if no_fir else [])
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
+        f, steps = _remap(stereo, "dba_", tap)
+        filters.update(f)
+        pipeline.extend(steps)
+        if align_ms > 0.0:
+            filters["dba_delay"] = {"type": "Delay", "parameters": {"delay": round(align_ms, 4), "unit": "ms", "subsample": True}}
+            pipeline.append({"type": "Filter", "channels": list(tap), "names": ["dba_delay"]})
+
     # ---------------------------------------------------------------- master volume, dither
     if master_vol.mode == "software":
         stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate)
@@ -381,19 +438,18 @@ def tee_socket(bus_id: str) -> str:
 
 
 def render_output_pcm(cfg: HydraConfig, plugin: Path | None = None) -> str:
-    """asound.conf section for ``hydra_out`` (only needed when AES67 buses exist).
+    """asound.conf section for ``hydra_out`` (only needed when AES67 buses or a rear DBA feed exist).
 
     With ``plugin`` (Hydra's tee) the remote pairs go straight to their senders. Without it, a ``multi`` PCM: the multichannel device plus one loopback substream per AES67 bus. The
     loopback must be clocked by the same card (snd-aloop ``timer_source``; see
     ``loopback_timer_conf``), or the two drift apart and the output glitches.
     """
-    slots, total = layout(cfg)
+    slots, _ = layout(cfg)
     aes = [s for s in slots if s.loopback_subdevice is not None]
-    if not aes:
-        return ""
     mc = cfg.multichannel
-    if plugin is not None:
-        sockets = "\n".join(f'        {i} "{tee_socket(s.bus.id)}"' for i, s in enumerate(aes))
+    paths = [tee_socket(s.bus.id) for s in aes] + ([str(DBA_TEE_SOCKET)] if dba_tap_active(cfg) else [])
+    if plugin is not None and paths:
+        sockets = "\n".join(f'        {i} "{path}"' for i, path in enumerate(paths))
         return (
             f'pcm_type.hydratee {{ lib "{plugin}" }}\n'
             f"pcm.{OUTPUT_PCM} {{\n"
@@ -407,6 +463,8 @@ def render_output_pcm(cfg: HydraConfig, plugin: Path | None = None) -> str:
             f"    sockets {{\n{sockets}\n    }}\n"
             "}\n"
         )
+    if not aes:
+        return ""
     lines = [
         f"pcm.{OUTPUT_PCM} {{",
         "    type plug",
@@ -425,7 +483,6 @@ def render_output_pcm(cfg: HydraConfig, plugin: Path | None = None) -> str:
         for i, ch in enumerate(s.channels):
             lines += [f"    bindings.{ch}.slave {s.bus.id}", f"    bindings.{ch}.channel {i}"]
     lines.append("}")
-    assert total == mc.device_channels + 2 * len(aes)
     return "\n".join(lines) + "\n"
 
 
@@ -559,17 +616,28 @@ def setup_warnings(cfg: HydraConfig, present: bool = True, modes: list[tuple[int
 
     if not routed_bus_ids(cfg, "input_a"):
         add("error", "Streaming sources are not routed to any output, so streaming music will be silent. Check the routing grid.")
-    if cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.rear_output_enabled:
-        add("warn", "Multichannel is on, so the rear DBA feed is off. Turn Multichannel off to use the rear subwoofers.")
-    if any(b.transport == "aes67" for b in cfg.outputs) and cfg.system.node_role == "master" and not cfg.ptp.enabled:
+    rear = dba_feed(cfg)
+    if rear["reason"]:
+        add("warn", f"The rear DBA subwoofers get no audio: {rear['reason']}.")
+    remote = rear["active"] or any(b.transport == "aes67" for b in cfg.outputs)
+    if remote and cfg.system.node_role == "master" and not cfg.ptp.enabled:
         add("warn", "PTP is off, so remote subwoofers cannot play in time with this box. Turn PTP on under Network & sync.")
-    if any(b.transport == "aes67" for b in cfg.outputs) and cfg.bus1.device.latency_mode == "lowest":
+    if remote and cfg.bus1.device.latency_mode == "lowest":
         add("warn", "The Lowest latency mode leaves too little time to send audio to remote subwoofers, so they may drop out. Use Low.")
     if len(cfg.outputs) == 1 and cfg.outputs[0].crossover_role == "none":
         add("warn", "Multichannel is on with only one stereo output. For music streaming, normal mode (Multichannel off) is simpler.")
     if mc.clock_source != "follow_active" and rate is not None:
         add("warn", f"All streaming music is converted to {_khz([rate])}, whatever the track's own rate.")
     return out
+
+
+def dba_feed(cfg: HydraConfig) -> dict:
+    """The rear DBA feed with Multichannel on: wanted, active, and why not."""
+    wanted, active = dba_tap_wanted(cfg), dba_tap_active(cfg)
+    reason = ""
+    if wanted and not active:
+        reason = dba_tap_problem(cfg) or f"Hydra's audio plugin cannot be used ({multichannel_tee_error()})"
+    return {"wanted": wanted, "active": active, "reason": reason}
 
 
 def summary(cfg: HydraConfig) -> dict:
@@ -579,6 +647,7 @@ def summary(cfg: HydraConfig) -> dict:
         "enabled": cfg.multichannel.enabled,
         "total_channels": total,
         "fixed_rate": fixed_rate(cfg),
+        "dba_feed": dba_feed(cfg),
         "buses": [
             {
                 "id": s.bus.id,

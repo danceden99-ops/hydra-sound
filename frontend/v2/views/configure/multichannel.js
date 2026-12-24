@@ -346,6 +346,7 @@ export function mountMultichannel(host) {
       r.summary
         ? [
             `${r.summary.total_channels} output channels${r.summary.fixed_rate ? ` at ${r.summary.fixed_rate / 1000} kHz` : " (rate follows the playing input)"}. `,
+            r.summary.dba_feed?.active ? "The last 2 feed the rear DBA node over the network. " : null,
             r.summary.buses.map((b) => `${b.name}: ${b.transport === "aes67" ? `AES67 via ${b.loopback}` : `ch ${b.channels.join("\u2013")}`}${b.fir ? `, FIR ${b.fir_latency_ms} ms` : ""}`).join(" \u00b7 "),
           ]
         : null

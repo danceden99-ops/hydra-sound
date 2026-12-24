@@ -13,7 +13,7 @@ import threading
 import time
 
 import numpy as np
-from app.audio.camilladsp import dba_tee_config
+from app.audio.camilladsp import dba_tee_config, multichannel_config
 from app.audio.signal_monitor import SignalMonitor
 from app.config import DBAConfig, PTPConfig
 from app.system.dac_status import read_dac_status
@@ -548,6 +548,9 @@ class AES67Transmitter:
         """The DAC that plays this box's own speakers."""
         if self._dac_device:
             return self._dac_device
+        mc = multichannel_config()
+        if mc is not None:
+            return mc.multichannel.device_id
         cfg = dba_tee_config()
         return cfg.audio.device_id if cfg is not None else ""
 

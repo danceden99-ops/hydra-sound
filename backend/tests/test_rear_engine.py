@@ -445,3 +445,13 @@ def test_clock_line_is_not_moved_by_bursts_of_late_readings() -> None:
             worst = max(worst, abs(line.time_of(true) - t))
     assert moved == 0
     assert worst < 0.0002
+
+
+def test_the_queue_is_whole_chunks() -> None:
+    """Part of a chunk left in CamillaDSP is filled up with silence when the next bytes are late."""
+    eng = Engine(EngineConfig(group="239.69.10.1", port=5004, rate=96000, bits=24, channels=2, device="hw:2,0", camilla=["x"], chunk=1024), emit=lambda **_k: None)
+    for chunk in (128, 256, 512, 1024, 2048):
+        eng.cfg.chunk = chunk
+        for buffer in (0, chunk, 2 * chunk, 4 * chunk, 4608, 5000, 32768):
+            eng.dac_buffer = buffer
+            assert eng.queue >= chunk and eng.queue % chunk == 0

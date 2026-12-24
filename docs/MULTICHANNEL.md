@@ -67,6 +67,16 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
 - **Fallback.** If the plugin cannot be built or opened, `hydra_out` is an ALSA `multi` device with one loopback per remote bus, as in earlier releases. The log then says `the fast AES67 feed cannot be opened`, remote subwoofers play late, and the loopback needs `options snd-aloop timer_source=<card>` (written by Hydra, active after a reboot; see `loopback_clock.reboot_needed` in the API).
 - The AES67 rate is the fixed output rate. The encoding (L24/L16) and packet time are under the multichannel settings.
 
+## Rear DBA together with Multichannel
+A DBA Master can use Multichannel and a crossover, and still feed its rear DBA node. No output carries the whole signal then, so Hydra gives the rear node a hidden pair of its own.
+
+- **What the rear gets:** the playing input before the crossover, at the master volume, with the bass part of the front's Room EQ: the presets' PEQ filters of the first subwoofer bus, else the first woofer bus, else the first bus that isn't in a crossover. The rear node adds its own low-pass, delay, trim and PEQ as usual.
+- **Timing:** the same as without Multichannel. The rear plays the link offset (3 ms) plus the DBA delay after this box's DAC. If one bus runs a FIR, the rear waits for it like the other buses.
+- **The rates must match:** set the clock source to Input A (or Input B) at the DBA link's rate, 96 kHz by default. A Scarlett 16i16 has 14 channels at 96 kHz. At any other rate the rear is silent, and this page says why.
+- **Tune it last:** set up the crossover and the front subwoofers first, then run the DBA wizard. Changing crossover filters, delays or trims in the bass afterwards means tuning the rear again.
+- **For movies,** a DBA rear isn't what you want. In the Home Theater DSP profile, either switch the rear off, or make it a normal subwoofer: the profile keeps its own rear delay, trim, polarity and low-pass. The output rate is shared by all profiles, so leave it at 96 kHz.
+- It needs Hydra's own ALSA plugin; with the loopback fallback the rear gets no audio.
+
 ## Seeing what runs
 - **Configure → Output & DSP → View generated CamillaDSP YAML** shows the multichannel config for Input A. Use `GET /api/v2/multichannel/camilladsp.yml?input=input_b` for Input B.
 - **Maintain → Logs & health → Active DSP → Inspect active filters** shows what CamillaDSP is actually running.
@@ -81,4 +91,4 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
 - One input at a time. Two inputs playing to different buses at once is not implemented.
 - One FIR bus.
 - Crossover slopes are IIR (Butterworth / Linkwitz-Riley). A linear-phase FIR crossover per driver isn't possible, because only one bus can run FIR.
-- A rear DBA slave is not offered multichannel. The DBA link keeps working as before on a master.
+- A rear DBA slave is not offered multichannel.

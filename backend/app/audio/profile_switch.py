@@ -64,17 +64,13 @@ class ProfileSwitcher:
         return final_cfg
 
     async def _sync_dba(self, cfg: HydraConfig) -> None:
-        """Re-sync the rear delay with the front FIR latency, then push the rear settings to the Slave.
-
-        The profile may have changed both (FIR on/off, and the rear sub's own DSP), so the Slave
-        gets the current rear settings even when the FIR latency did not move.
-        """
+        """Push the rear settings to the Slave: the profile may have changed the rear sub's own DSP."""
         if cfg.system.node_role != "master" or not cfg.dba.enabled:
             return
         try:
-            from app.api.routes import _sync_dba_fir_latency
+            from app.api.routes import _drop_front_fir_from_rear_delay
 
-            await _sync_dba_fir_latency(self.state, cfg, push_to_slave=False)
+            await _drop_front_fir_from_rear_delay(self.state, cfg, push_to_slave=False)
         except Exception as exc:
             logger.warning("DSP profile: DBA rear delay re-sync failed: %s", exc)
         cur: HydraConfig = self.state.config_store.get()

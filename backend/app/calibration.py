@@ -93,9 +93,8 @@ def read_value(cfg: HydraConfig, key: str) -> Any:
 def normal_for(cfg: HydraConfig, key: str) -> Any:
     """The value to record as *normal* before a temporary change.
 
-    The rear delay is stored without the front FIR compensation, because toggling Room EQ
-    moves ``rear_delay_ms`` by the FIR latency (``_sync_dba_fir_latency``). Restoring
-    alignment + the FIR compensation in force at restore time is then right in any order.
+    The rear delay is stored without the front FIR compensation that v6.8.25 and older added to it
+    (``drop_front_fir_compensation``), so an entry made then is still restored to the right value.
     """
     if key == "dba.rear_delay_ms":
         return {
@@ -313,7 +312,7 @@ def rear_delay_budget(cfg: HydraConfig) -> dict:
     )
     terms = [
         {"id": "transit", "label": f"Sound travel over {d.room_length_m:g} m", "ms": round(transit, 2), "source": "configured"},
-        {"id": "front_fir", "label": "Front FIR compensation", "ms": round(d.front_extra_latency_ms, 2), "source": "automatic"},
+        {"id": "front_fir", "label": "Front FIR (already in the rear's audio)", "ms": round(d.front_extra_latency_ms, 2), "source": "automatic"},
         {"id": "link_offset", "label": "AES67 link offset", "ms": -round(d.aes67_link_offset_ms, 2), "source": "configured"},
         {"id": "rear_dac", "label": "Rear DAC latency", "ms": -round(d.rear_dac_latency_ms, 2), "source": "configured"},
     ]
@@ -323,10 +322,6 @@ def rear_delay_budget(cfg: HydraConfig) -> dict:
         warnings.append(f"The rear delay is at its {REAR_DELAY_LIMIT_MS:g} ms limit; a longer FIR cannot be compensated.")
     elif baseline > REAR_DELAY_LIMIT_MS * 0.9:
         warnings.append(f"The computed delay is close to the {REAR_DELAY_LIMIT_MS:g} ms limit.")
-    if cfg.eq.enabled and cfg.eq.get_active_preset() is not None and d.front_extra_latency_ms == 0:
-        preset = cfg.eq.get_active_preset()
-        if preset.left_impulse_path or preset.right_impulse_path:
-            warnings.append("A FIR preset is on but no front FIR latency is recorded; re-apply the DBA settings.")
     return {
         "terms": terms,
         "baseline_ms": baseline,
@@ -347,6 +342,7 @@ def front_delay_budget(
     """Estimated front L/R path delay term by term, plus optional AVR lip-sync summary."""
     from app.audio import latency as cdsp_latency
     from app.audio.avr_reader import FEET_PER_MS
+    from app.audio.eq import get_active_eq_fir_latency_ms
 
     mode = str(getattr(cfg.audio, "latency_mode", "standard") or "standard")
     if mode not in cdsp_latency.LATENCY_MODES:
@@ -378,7 +374,7 @@ def front_delay_budget(
 
     preset = cfg.eq.get_active_preset() if cfg.eq.enabled else None
     has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
-    fir_ms = round(float(cfg.dba.front_extra_latency_ms or 0.0), 2) if has_fir else 0.0
+    fir_ms = get_active_eq_fir_latency_ms(cfg.eq)[0] if has_fir else 0.0
 
     eq_l_ms = round(float(preset.left_delay_ms or 0.0), 2) if preset else 0.0
     eq_r_ms = round(float(preset.right_delay_ms or 0.0), 2) if preset else 0.0
@@ -610,15 +606,6 @@ def build_plan(
         _check("fir_preset", "A FIR preset is selected", fir is not None, fir.name if fir else ""),
         _check("eq_on", "Room EQ on", bool(cfg.eq.enabled)),
     ]
-    if uses_dba:
-        checks_3.append(
-            _check(
-                "fir_comp",
-                "Rear delay includes the FIR latency",
-                (cfg.dba.front_extra_latency_ms > 0) if fir is not None and cfg.eq.enabled else None,
-                f"{cfg.dba.front_extra_latency_ms:.2f} ms",
-            )
-        )
     if not room_eq_available:
         status_3, reason_3 = "skipped", "Room EQ is not available in this install profile."
     elif at["fir_verified"] and _later(at["fir_measured"], at["fir_verified"]):

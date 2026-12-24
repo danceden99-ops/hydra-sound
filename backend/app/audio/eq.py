@@ -8,6 +8,7 @@ import os
 import re
 import struct
 from collections.abc import Iterable
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -881,12 +882,21 @@ def analyze_impulse_import(
 
 def measure_fir_impulse_latency(wav_path: str | Path) -> tuple[float, str]:
     """Return (latency_ms, fir_type) from a stored mono FIR WAV impulse."""
+    p = Path(wav_path)
+    try:
+        st = p.stat()
+    except OSError:
+        return 0.0, "none"
+    return _measure_fir_latency(p, st.st_mtime_ns, st.st_size)
+
+
+@lru_cache(maxsize=16)
+def _measure_fir_latency(p: Path, _mtime_ns: int, _size: int) -> tuple[float, str]:
     try:
         import numpy as np
     except ImportError:
         return 0.0, "unknown"
 
-    p = Path(wav_path)
     if not p.is_file():
         return 0.0, "none"
     try:

@@ -8,7 +8,7 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v6.8.25)
+## Web interface (v6.8.26)
 
 Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
@@ -299,6 +299,7 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
    - Run **Calibrate → DBA wizard**. Step 2 takes the room dimensions (**in feet** by default; **meters** if you change **Maintain → System → Length unit**). Step 4 (Measure) walks through the REW sweeps, or you can tick **I already have my REW measurements: skip measuring** if you measured before. Step 5 (Analyze) takes the three REW `.txt` sweeps, or analyzes the sweeps **already stored on Hydra Sound** (they persist on the box together with their file names, so you can re-run the analysis without measuring or uploading again). Accepting the analysis applies the filters to Master and Slave. The active filters are listed under **Maintain → Logs & health → Active DSP**.
    - **REW Measurement Order (DBA First, Room EQ / FIR Second):** Always take the Left/Right REW sweeps used for the DBA Analyzer with **Room EQ / FIR bypassed (Off)** so the analyzer sees the room's true uncorrected longitudinal modes and avoids double-correcting bass peaks. Once DBA delay, trim, and LPF are finalized and active, take a fresh REW measurement to generate your Front **Room EQ / FIR** preset so it only corrects what remains after DBA.
    - **Delay Optimizer (Analyze step):** Reads three sweeps from REW over the LAN (front left, front right, and the rear sub alone, all with the same acoustic timing reference and volume), tries thousands of rear delay, trim and polarity settings in software, and recommends the one with the most even and shortest bass at the listening position. After applying it, one more sweep checks the prediction. The sweeps stay on the box, so it can be run again without measuring.
+   - **DBA Together With a Crossover (Multichannel):** The rear DBA node also works with Multichannel and an active crossover on. Set the clock source to Input A at 96 kHz. See [docs/MULTICHANNEL.md](docs/MULTICHANNEL.md).
    - **AES67 Subwoofers Without DBA:** On a box that only feeds a subwoofer, turn on **Configure → Sources → AES67 → Subwoofer receiver (low delay)**. See [docs/MULTICHANNEL.md](docs/MULTICHANNEL.md).
    - **REW Remote API Access Over LAN (Windows):** To make REW accessible on your local network for remote API access, launch REW with:
      ```bat

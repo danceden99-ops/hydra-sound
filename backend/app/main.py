@@ -26,6 +26,7 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
     reap_orphan_camilladsp,
 )
+from app.audio.dba_pipeline import drop_front_fir_compensation
 from app.audio.hotplug import (
     USBHotplugMonitor,
     disable_usb_audio_autosuspend,
@@ -89,6 +90,8 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
     cfg = config_store.get()
+    if drop_front_fir_compensation(cfg.dba):  # a rear delay saved by v6.8.25 or older
+        config_store.save(cfg)
     # Multichannel (2 in / 6 out): CamillaDSP and the pipeline read it from here; off by default.
     from app.audio.camilladsp import set_config_provider
 

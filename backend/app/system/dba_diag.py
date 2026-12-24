@@ -179,7 +179,11 @@ def _dba_tee_section(cfg: HydraConfig) -> list[str]:
 
     if cfg.system.node_role != "master" or not cfg.dba.enabled:
         return ["(not a DBA Master: no tee)"]
-    lines = [
+    from app.audio.multichannel import dba_feed, enabled
+
+    feed = dba_feed(cfg)
+    lines = [f"Multichannel is on: rear feed active={feed['active']}; reason if not: {feed['reason'] or 'none'}"] if enabled(cfg) else []
+    lines += [
         (
             f"tee in use: {cdsp.dba_tee_config() is not None}; startup failure: {cdsp.tee_failure or 'none'}; "
             f"runtime failure: {cdsp.tee_runtime_failure or 'none'}"

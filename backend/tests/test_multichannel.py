@@ -603,11 +603,121 @@ def test_setup_warnings_streaming_not_routed_and_missing_device() -> None:
     assert sum(lvl == "error" for lvl in found.values()) == 2
 
 
-def test_setup_warnings_rear_dba_feed_off() -> None:
-    cfg = _cfg()
+def _dba_cfg(monkeypatch, plugin=True, **over) -> HydraConfig:
+    """A DBA Master with an active crossover: tweeter, woofer (FIR-free), subwoofer, no AES67 bus."""
+    if plugin:
+        monkeypatch.setattr(cdsp, "build_tee_plugin", lambda *_a, **_k: ("/x/tee.so", ""))
+    xo = {"enabled": True, "freq": 2000}
+    cfg = _cfg(
+        outputs=[
+            {"id": "bus1", "name": "Tweeters", "volume": {"mode": "software"}, "crossover_role": "tweeter", "xo_highpass": xo},
+            {"id": "bus2", "name": "Woofers", "channel_offset": 2, "crossover_role": "woofer", "xo_lowpass": xo},
+            {"id": "bus3", "name": "Subs", "channel_offset": 4, "crossover_role": "subwoofer", "xo_lowpass": {"enabled": True, "freq": 80}, "eq_enabled": True, "eq_preset_id": "peq"},
+        ]
+    )
+    cfg.multichannel.matrix = {"input_a": ["bus1", "bus2", "bus3"], "input_b": ["bus1", "bus2", "bus3"]}
     cfg.system.node_role = "master"
+    cfg.ptp.enabled = True
     cfg.dba.enabled = True
-    assert any("rear DBA feed is off" in t for t in _warnings(cfg))
+    for k, v in over.items():
+        setattr(cfg.multichannel, k, v)
+    return cfg
+
+
+def _steps_on(c: dict, channel: int) -> list[str]:
+    return [n for s in c["pipeline"] if s["type"] == "Filter" and channel in s["channels"] for n in s["names"]]
+
+
+def test_rear_dba_gets_the_whole_signal_beside_a_crossover(monkeypatch) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+    assert c["devices"]["playback"]["channels"] == 10 and c["devices"]["playback"]["device"] == "hydra_out"
+    fed = {e["dest"]: e["sources"][0]["channel"] for e in c["mixers"][m.MIXER]["mapping"]}
+    assert fed[8] == 0 and fed[9] == 1
+    steps = _steps_on(c, 8)
+    assert not any("xo_" in n for n in steps)  # before the crossover
+    assert any(n.startswith("dba_eq_band") for n in steps)  # the subwoofer output's Room EQ
+    assert steps[-1] == "master_volume" or "master_volume" in steps
+    pcm = m.render_output_pcm(cfg, "/x/tee.so")
+    assert "slave_channels 8" in pcm and f'0 "{cdsp.DBA_TEE_SOCKET}"' in pcm
+    assert m.dba_feed(cfg) == {"wanted": True, "active": True, "reason": ""}
+    assert not any("rear DBA" in t for t in _warnings(cfg))
+
+
+def test_rear_dba_feed_comes_after_the_aes67_outputs(monkeypatch) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    cfg.outputs.append(cfg.outputs[2].model_copy(update={"id": "bus4", "name": "HSU", "transport": "aes67", "aes67_multicast_group": "239.69.30.4"}))
+    slots, total = m.layout(cfg)
+    assert slots[-1].channels == (8, 9) and total == 12
+    pcm = m.render_output_pcm(cfg, "/x/tee.so")
+    assert f'0 "{m.tee_socket("bus4")}"' in pcm and f'1 "{cdsp.DBA_TEE_SOCKET}"' in pcm
+
+
+def test_rear_dba_waits_for_a_fir_like_the_other_outputs(monkeypatch) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    cfg.outputs[1].eq_enabled, cfg.outputs[1].eq_preset_id = True, "fir"
+    c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+    assert c["filters"]["dba_delay"]["parameters"]["delay"] == c["filters"]["bus3_delay"]["parameters"]["delay"] > 300
+    cfg.outputs[2].eq_preset_id, cfg.outputs[1].eq_enabled = "fir", False  # the FIR on the reference output itself
+    c = m.build_multichannel_camilladsp_config(cfg, "input_a", use_alsa_cdsp=True)
+    assert "dba_delay" in c["filters"] and not any(n.startswith("dba_eq_fir") for n in c["filters"])
+
+
+@pytest.mark.parametrize("over", [{"clock_source": "follow_active"}, {"input_a_rate": 48000}])
+def test_no_rear_dba_feed_at_another_rate(monkeypatch, over) -> None:
+    cfg = _dba_cfg(monkeypatch, **over)
+    assert not m.dba_tap_active(cfg) and m.layout(cfg)[1] == 8
+    assert m.build_multichannel_camilladsp_config(cfg, "input_a", capture_rate=48000)["devices"]["playback"]["device"] == DEV
+    assert any("rear DBA subwoofers get no audio" in t and "96 kHz" in t for t in _warnings(cfg))
+
+
+def test_no_rear_dba_feed_without_the_plugin_or_when_switched_off(monkeypatch) -> None:
+    cfg = _dba_cfg(monkeypatch, plugin=False)
+    assert m.layout(cfg)[1] == 8 and m.render_output_pcm(cfg) == ""
+    assert any("rear DBA subwoofers get no audio" in t for t in _warnings(cfg))
+    cfg = _dba_cfg(monkeypatch)
+    cfg.dba.rear_output_enabled = False  # e.g. the Home Theater profile
+    assert m.layout(cfg)[1] == 8 and not any("rear DBA" in t for t in _warnings(cfg))
+
+
+def test_dba_sender_reports_the_multichannel_dac(monkeypatch) -> None:
+    from app.renderers.aes67_tx import AES67Transmitter
+
+    cfg = _dba_cfg(monkeypatch)
+    cdsp.set_config_provider(lambda: cfg)
+    try:
+        assert AES67Transmitter()._front_dac() == DEV
+    finally:
+        cdsp.set_config_provider(None)
+
+
+def test_channel_count_follows_when_the_plugin_cannot_open(monkeypatch, tmp_path) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    cdsp.set_config_provider(lambda: cfg)
+    monkeypatch.setattr(cdsp, "mc_tee_failure", "")
+    monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
+    monkeypatch.setattr(cdsp, "_probe_pcm", lambda dev, *_a, **_k: "no such plugin" if dev == "hydra_out" else "")
+    try:
+        mgr = cdsp.CamillaDSPManager(tmp_path / "camilladsp.yml")
+        mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, tmp_path / "asound.conf", eq_cfg=cfg.eq)
+        text = mgr.template_path.read_text()
+        assert "channels: 8" in text and DEV in text and "hydra_out" not in text
+        assert "hydra_out" not in (tmp_path / "asound.conf").read_text()
+    finally:
+        cdsp.set_config_provider(None)
+
+
+def test_an_unplugged_device_does_not_switch_the_plugin_off(monkeypatch, tmp_path) -> None:
+    cfg = _dba_cfg(monkeypatch)
+    cdsp.set_config_provider(lambda: cfg)
+    monkeypatch.setattr(cdsp, "mc_tee_failure", "")
+    monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
+    monkeypatch.setattr(cdsp, "_probe_pcm", lambda *_a, **_k: "no such device")
+    try:
+        cdsp.write_output_pcm_conf(tmp_path / "asound.conf")
+        assert cdsp.mc_tee_failure == "" and cdsp._mc_tee_tested == "" and m.dba_tap_active(cfg)
+    finally:
+        cdsp.set_config_provider(None)
 
 
 def test_probe_playback_device(tmp_path) -> None:
@@ -657,7 +767,7 @@ def test_fast_feed_falls_back_when_it_cannot_be_opened(monkeypatch, tmp_path) ->
     monkeypatch.setattr(cdsp, "mc_tee_failure", "")
     monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
     monkeypatch.setattr(cdsp, "_config_provider", _cfg)
-    monkeypatch.setattr(cdsp, "_probe_pcm", lambda *_a, **_k: "cannot open")
+    monkeypatch.setattr(cdsp, "_probe_pcm", lambda dev, *_a, **_k: "cannot open" if dev == "hydra_out" else "")
     conf = tmp_path / "asound.conf"
     cdsp.write_output_pcm_conf(conf, "# head\n")
     assert "type multi" in conf.read_text() and "hydratee" not in conf.read_text()

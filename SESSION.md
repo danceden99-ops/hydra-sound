@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-24  
-**Latest Release Tag:** `v6.8.25`  
+**Latest Release Tag:** `v6.8.26`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -27,14 +27,17 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - DBA tuned 2026-12-24 at the main listening position (REW): rear delay 15.08 ms, trim +3.0 dB, polarity inverted, DO100 volume 100%. PEQ unchanged.
 - Rear jumps over 1 ms: PTP is fine; the ODROID reads its own DAC position 3-8 ms late at times. v6.8.25 (`ClockLine` in `rear_engine.py`) refuses such readings. Simulated only: confirm `jumps 0` in a long ODROID run.
 - The older receiver (`netaudio.py`) never gets a PTP lock flag, so it does not time playback by PTP. Regular AES67 subs should use **Subwoofer receiver** (`renderers.aes67.sub_receiver`) instead.
-- Known gap: `front_extra_latency_ms` is added to the rear delay, but the rear copy is taken after the front FIR. Fix before using a front FIR with DBA.
+- Front FIR with DBA (v6.8.26): the rear copy already contains the FIR, so its latency is no longer added. A delay saved by v6.8.25 or older is corrected once at start (`drop_front_fir_compensation`); `front_extra_latency_ms` stays 0.
+- v6.8.26: a receiver stall of about 16 ms made CamillaDSP pad half a block with silence, after which the rear played 5.3 ms late until a restart (since v6.8.23, not logged). The engine now writes whole blocks only and corrects any leftover (`lined up again` in the log).
+- DBA with Multichannel (v6.8.26): `multichannel.dba_tap_active` adds a hidden pair for the rear (input before the crossover, bass bus PEQ, master volume). Needs the outputs at the DBA link rate and the hydratee plugin. Simulated only.
+- Plan: replace the nanoDIGI with the 16i16 (Multichannel, 14 channels, 96 kHz): line outputs 1-4 tweeters and woofers, headphone output SVS subs, one S/PDIF pair (optical) HSU subs in the closet, rear DBA over AES67. Coax and optical S/PDIF are one pair, not two. Tune the DBA again afterwards.
 - v6.8.25, not yet run on hardware: the low-delay receiver for regular AES67 subs, and the same fast feed for the Multichannel AES67 outputs (`hydratee` with `slave_channels` and one socket per bus; falls back to ALSA `multi` + loopback).
 - v6.8.25 delay optimizer (`app/audio/dba_optimizer.py`, `/api/dba/optimize`, DBA wizard step 5): adds the rear sweep to the front sweeps in software and scores 1/6-octave unevenness (22-55 Hz) plus late bass (0.1-0.25 s and 0.25-0.6 s). On the 2026-12-24 sweeps it predicts all four DBA-on sweeps within 0.5 dB and recommends 13.25 ms, +1.5 dB (11.25-15.75 ms about as good); the 15.08 ms, +3 dB in use scores practically the same.
 - Room: 26 ft (7.92 m) long between cinder-block walls; 13 ft wide in front, 14.5 ft at the back, with one thin drywall side wall.
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.25`)
+## Recent Release History (`v6.5.0` – `v6.8.26`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -54,6 +57,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - **`v6.8.23`:** low-delay DBA rear receiver locked to the front DAC, fast Master tee, RTCP play-time reports, automatic fallback; unchanged rear settings no longer rewritten every 30 s. Confirmed on Master and rear node with REW.
 - **`v6.8.24`:** rear timing log shows the measured PTP clock offset (the old "PTP is not locked" text was a bug) and, for jumps, their size, timing noise per side and system clock rate.
 - **`v6.8.25`:** AES67 subwoofer receiver mode, Multichannel AES67 outputs on the fast feed (no loopback, no reboot), rear jumps from late DAC readings refused, DBA delay optimizer. Tests, UI smoke and simulation only.
+- **`v6.8.26`:** DBA together with Multichannel and a crossover; front FIR no longer counted twice in the rear delay; rear 5.3 ms offset after a stall fixed; an unplugged interface no longer switches the fast feed off. Tests, UI smoke and simulation only.
 
 ---
 

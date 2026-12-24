@@ -1,15 +1,16 @@
 # Hydra Sound — Next Session Handoff
 
 Use this file alongside [SESSION.md](SESSION.md) when starting a fresh chat session.  
-**Updated:** 2026-12-24 for **`v6.8.25`**.
+**Updated:** 2026-12-24 for **`v6.8.26`**.
 
 ---
 
 ## Immediate Next Checks / User Testing
 
-0. **Install `v6.8.25` on Master, rear slave and EQ closet, then:**
+0. **Install `v6.8.26` on Master, rear slave and EQ closet, then:**
    - Play a long playlist and check the ODROID `rear timing` lines: `jumps` should stay 0. DBA settings in use: 15.08 ms, +3.0 dB, inverted.
    - Try one regular AES67 sub: **Subwoofer receiver** on the sub box, Multichannel AES67 output on the Master, `Low` latency, low volume first.
+   - Try Multichannel with the DBA on: clock source Input A at 96 kHz, 14 channels. The rear log should say `locked to the front DAC`. Tweeters disconnected until the high-pass is confirmed.
    - Try the delay optimizer (DBA wizard, step 5) with a rear sweep that has the mains muted.
    - Measure the front delay with a 16i16 loopback, then set the Yamaha distances and lip sync.
 

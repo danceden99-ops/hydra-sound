@@ -68,7 +68,8 @@ def dba_tee_config(include_failed: bool = False):
 
     CamillaDSP plays to ``hydra_dba_out``: the DAC, plus a copy of every frame piped to the AES67
     sender (ALSA ``file`` plugin -> dba_tee_sink.py -> Unix socket), or the rear subwoofer gets
-    nothing. Multichannel mode has its own AES67 buses (``hydra_out``), so it is excluded here.
+    nothing. Multichannel plays to ``hydra_out``, which feeds the rear node itself
+    (``multichannel.dba_tap_active``), so it is excluded here.
     """
     if _config_provider is None:
         return None
@@ -114,12 +115,19 @@ _mc_tee_tested: str = ""  # the asound.conf section that was last opened as a te
 
 
 def multichannel_tee_plugin(cfg) -> Path | None:
-    """Hydra's tee plugin when Multichannel's AES67 outputs can use it, else None (loopback)."""
-    from app.audio.multichannel import enabled
+    """Hydra's tee plugin when Multichannel has remote outputs (AES67 buses, the rear DBA node) and
+    can use it, else None (loopback for the buses, no rear DBA feed)."""
+    from app.audio.multichannel import dba_tap_problem, dba_tap_wanted, enabled
 
-    if mc_tee_failure or not enabled(cfg) or not any(b.transport == "aes67" for b in cfg.outputs):
+    if mc_tee_failure or not enabled(cfg):
+        return None
+    if not any(b.transport == "aes67" for b in cfg.outputs) and (not dba_tap_wanted(cfg) or dba_tap_problem(cfg)):
         return None
     return build_tee_plugin(_default_camilla_config_path().parent / "native")[0]
+
+
+def multichannel_tee_error() -> str:
+    return mc_tee_failure or build_tee_plugin(_default_camilla_config_path().parent / "native")[1] or "unknown reason"
 
 
 def _test_multichannel_tee(cfg, section: str) -> str:
@@ -291,9 +299,9 @@ def _mc_build(cfg, input_id: str, **kwargs) -> dict:
 
 def write_output_pcm_conf(asound_conf_path: Path, cdsp_section: str = "") -> None:
     """Write /etc/asound.conf: the alsa_cdsp PCM (if given) plus the multichannel output PCM."""
-    from app.audio.multichannel import render_output_pcm
+    from app.audio.multichannel import fixed_rate, render_output_pcm
 
-    global mc_tee_failure
+    global mc_tee_failure, _mc_tee_tested
     cfg = multichannel_config()
 
     def write(section: str) -> bool:
@@ -313,11 +321,15 @@ def write_output_pcm_conf(asound_conf_path: Path, cdsp_section: str = "") -> Non
     section = render_output_pcm(cfg, plugin) if cfg is not None else ""
     if write(section) and plugin is not None:
         reason = _test_multichannel_tee(cfg, section)
-        if reason:
+        if reason and _probe_pcm(cfg.multichannel.device_id, rate=fixed_rate(cfg) or 48000, channels=cfg.multichannel.device_channels):
+            # The device itself does not open (unplugged, wrong channel count): not the plugin's fault.
+            _mc_tee_tested = ""
+            logger.warning("Multichannel: the output device cannot be opened (%s). Tested again at the next change.", reason)
+        elif reason:
             mc_tee_failure = reason
             logger.warning(
                 "Multichannel: the fast AES67 feed cannot be opened (%s). Using the ALSA loopback until Hydra Sound "
-                "restarts: remote subwoofers will play late.",
+                "restarts: remote subwoofers will play late, and a rear DBA node gets no audio.",
                 reason,
             )
             write(render_output_pcm(cfg))
@@ -978,7 +990,11 @@ class CamillaDSPManager:
                 percent_to_db(safe_pct, volume_cfg.curve), bool(volume_cfg.muted)
             )
 
+        tee_before = mc_tee_failure
         self._write_asound_conf(audio_cfg, asound_conf_path)
+        if mc_tee_failure != tee_before:
+            # The rear DBA node's pair is gone with the plugin, so the channel count changed.
+            _atomic_write_text(self.template_path, self.render_cdsp_template(audio_cfg, volume_cfg, eq_cfg=eq_cfg))
 
     def _write_asound_conf(self, audio_cfg: AudioOutputConfig, asound_conf_path: Path) -> None:
         cfg_cmd = Path(__file__).resolve().parents[3] / "scripts" / "camilla_cdsp_config.sh"
