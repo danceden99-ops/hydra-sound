@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-24  
-**Latest Release Tag:** `v6.8.28`  
+**Latest Release Tag:** `v6.8.29`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -37,7 +37,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 
 ---
 
-## Recent Release History (`v6.5.0` – `v6.8.28`)
+## Recent Release History (`v6.5.0` – `v6.8.29`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -60,6 +60,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - **`v6.8.26`:** DBA together with Multichannel and a crossover; front FIR no longer counted twice in the rear delay; rear 5.3 ms offset after a stall fixed; an unplugged interface no longer switches the fast feed off. Tests, UI smoke and simulation only.
 - **`v6.8.27`:** FIR on several Multichannel outputs; outputs line up to the FIR latency measured in the file (was taps / 2, wrong for mixed-phase FIRs: 341 instead of 85 ms); the rear feed runs the bass reference output's FIR. Checked with the real CamillaDSP, not yet on hardware. Rear receiver after the first hour on the ODROID with v6.8.25 (log 2026-12-24): block size goes back down after dropouts, one sender stall no longer makes the rear play late, clock lines are fitted over minutes so the 3-5 ms false DAC positions the ODROID reports for seconds no longer cause jumps. Max-volume audit: no stream starts above the limit (CamillaDSP ignores it for the first 0.1 s), hardware volume is not used with DBA or Multichannel, 0 dB confirmation is per Multichannel device, equal headroom on all buses.
 - **`v6.8.28`:** the maximum volume can be raised to 100% again: a settings request with only `max_volume` was read as a mode change and capped at 70%. Volume handlers must only compare fields in `model_fields_set`.
+- **`v6.8.29`:** the line input opens many-channel interfaces (16i16: 18/14/10 channels by rate) and takes inputs 1 and 2; `scripts/latency_test.py` measures line-in to line-out delay with a second interface; CPU reading no longer shows a false 100%; health snapshot lines are logged as INFO.
 
 ---
 

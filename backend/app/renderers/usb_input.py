@@ -22,7 +22,9 @@ import subprocess
 import threading
 import time
 
+import numpy as np
 from app.audio.alsa import (
+    capture_channels,
     list_capture_devices,
     probe_capture_hw_params,
     select_capture_format_for_depth,
@@ -97,6 +99,13 @@ def _encode_pcm_for_aes67(raw_le: bytes, in_sample_bytes: int, encoding: str) ->
     return encode_pcm_to_aes67(raw_le, in_sample_bytes=in_sample_bytes, encoding=encoding)
 
 
+
+def first_channels(raw: bytes, sample_bytes: int, recorded: int, keep: int) -> bytes:
+    """Interleaved audio with ``recorded`` channels, reduced to its first ``keep``."""
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, recorded, sample_bytes)
+    return frames[:, :keep].tobytes()
+
+
 class _CaptureRelay:
     """Single-owner `arecord` fan-out to optional `aplay` output and/or AES67 multicast TX."""
 
@@ -150,7 +159,10 @@ class _CaptureRelay:
 
         sample_bytes = _FMT_SAMPLE_BYTES.get(alsa_fmt, 4)
         frames_per_pkt = max(1, round(rate * aes67_ptime_ms / 1000.0)) if forward_aes67 else max(256, rate // 100)
-        read_bytes = frames_per_pkt * channels * sample_bytes
+        # A many-channel interface is recorded whole; only its first inputs are passed on.
+        recorded = max(channels, capture_channels(capture_device, rate))
+        self._frame_shape = (recorded, channels)
+        read_bytes = frames_per_pkt * recorded * sample_bytes
 
         sock: socket.socket | None = None
         sdp = ""
@@ -230,7 +242,7 @@ class _CaptureRelay:
                     "-r",
                     str(rate),
                     "-c",
-                    str(channels),
+                    str(recorded),
                     "--period-time=4000",
                     "--buffer-time=16000",
                     "-t",
@@ -305,12 +317,20 @@ class _CaptureRelay:
     ) -> None:
         assert arecord_proc.stdout is not None
         ts = ptp_rtp_timestamp(rate)
+        pending = b""
+        recorded, channels = self._frame_shape
         while not self._stop_event.is_set():
-            raw = arecord_proc.stdout.read(read_bytes)
-            if not raw or len(raw) < read_bytes:
+            chunk = arecord_proc.stdout.read(read_bytes - len(pending))
+            if not chunk:
                 if arecord_proc.poll() is not None:
                     break
                 continue
+            pending += chunk  # a pipe can hand over part of a block: keep it, or the channels would shift
+            if len(pending) < read_bytes:
+                continue
+            raw, pending = pending, b""
+            if recorded != channels:
+                raw = first_channels(raw, sample_bytes, recorded, channels)
             if aplay_proc is not None and aplay_proc.stdin is not None:
                 try:
                     aplay_proc.stdin.write(raw)

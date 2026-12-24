@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -202,6 +203,9 @@ async def get_status(request: Request) -> dict:
 
 _camilla_runtime_cache: dict = {"at": 0.0, "value": {"state": "not_running"}}
 _proc_stat_prev: tuple[int, int] | None = None
+_cpu_last: float | None = None
+# Shortest span a CPU reading may cover, in /proc/stat ticks (100 per second per core).
+_CPU_MIN_TICKS = 50 * (os.cpu_count() or 1)
 
 
 def _read_private_cpu_percent() -> float | None:
@@ -210,7 +214,7 @@ def _read_private_cpu_percent() -> float | None:
     Avoids psutil.cpu_percent(interval=None), whose module-global state gets
     reset by other callers (e.g. /api/system/metrics), causing bogus 100% spikes.
     """
-    global _proc_stat_prev
+    global _proc_stat_prev, _cpu_last
     try:
         with open("/proc/stat", encoding="ascii") as fh:
             first = fh.readline()
@@ -229,11 +233,14 @@ def _read_private_cpu_percent() -> float | None:
     prev_total, prev_idle = _proc_stat_prev
     dt = total - prev_total
     di = idle - prev_idle
-    if dt <= 0:
-        return None
+    if dt < _CPU_MIN_TICKS:
+        # Several readers (status page tabs, the health watch) can call milliseconds apart, where
+        # one busy tick would read as 100%. Keep the last value until enough time has passed.
+        return _cpu_last
     _proc_stat_prev = (total, idle)
     pct = (1.0 - max(0, di) / dt) * 100.0
-    return round(max(0.0, min(100.0, pct)), 1)
+    _cpu_last = round(max(0.0, min(100.0, pct)), 1)
+    return _cpu_last
 
 
 async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:

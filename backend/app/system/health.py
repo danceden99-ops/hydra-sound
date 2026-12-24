@@ -361,5 +361,5 @@ class HealthMonitor:
             return seq
         self._last_snapshot_at = now
         for line in build_snapshot(context):
-            log("[health#%d] %s", seq, line)
+            logger.info("[health#%d] %s", seq, line)  # context, not a fault of its own
         return seq

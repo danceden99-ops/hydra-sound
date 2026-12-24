@@ -535,6 +535,46 @@ def _extract_stream0_capture_section(stream0_text: str) -> str:
     return "\n".join(lines)
 
 
+def _stream_channels(capture_text: str, rate: int) -> list[int]:
+    """Channel counts a USB capture section offers at ``rate`` (one altset per Channels/Rates pair)."""
+    out: list[int] = []
+    channels = None
+    for line in capture_text.splitlines():
+        s = line.strip()
+        if s.startswith("Channels:"):
+            found = re.search(r"\d+", s)
+            channels = int(found.group()) if found else None
+        elif s.startswith("Rates:") and channels:
+            values = [int(v) for v in re.findall(r"\d+", s)]
+            span = "continuous" in s or " - " in s
+            if (span and len(values) >= 2 and values[0] <= rate <= values[1]) or (not span and rate in values):
+                out.append(channels)
+    return out
+
+
+def capture_channels(device_id: str, rate: int) -> int:
+    """How many channels to record from a capture device to get its first two inputs.
+
+    An interface such as a Scarlett 16i16 only opens with all of its channels (18, 14 or 10 by
+    rate). Anything that offers two, or that says nothing about itself, is opened with two.
+    """
+    m = re.match(r"^(?:plug)?hw:(?:CARD=)?([^,]+)", (device_id or "").strip())
+    if not m:
+        return 2
+    ref = m.group(1)
+    try:
+        cards = [ref] if ref.isdigit() else [
+            p.parent.name.replace("card", "")
+            for p in Path("/proc/asound").glob("card*/id")
+            if p.read_text(encoding="utf-8").strip() == ref
+        ]
+        text = Path(f"/proc/asound/card{cards[0]}/stream0").read_text(encoding="utf-8", errors="replace")
+    except (OSError, IndexError):
+        return 2
+    offered = _stream_channels(_extract_stream0_capture_section(text), rate)
+    return min((c for c in offered if c >= 2), default=2)
+
+
 def _classify_capture_kind(text: str) -> str:
     """Heuristically classify a capture device as 'dante', 'spdif', or 'analog'."""
     low = (text or "").lower()

@@ -295,6 +295,7 @@ def build_multichannel_camilladsp_config(
     capture_device: str = "hw:Loopback,1,0",
     capture_format: str = "S32_LE",
     bridge: bool = False,
+    capture_channel_count: int = 2,
 ) -> dict:
     """CamillaDSP config for the playing input.
 
@@ -334,7 +335,7 @@ def build_multichannel_camilladsp_config(
             "samplerate": rate_i,
             "chunksize": _chunksize(rate_i, master_dev.latency_mode),
             "enable_rate_adjust": True,
-            "capture": {"type": "Alsa", "channels": 2, "device": capture_device, "format": capture_format},
+            "capture": {"type": "Alsa", "channels": capture_channel_count, "device": capture_device, "format": capture_format},
         }
         profile = RESAMPLER_PROFILES.get(master_dev.resample_algorithm, RESAMPLER_PROFILES["SincVeryHigh"])
         if bridge:
@@ -356,7 +357,7 @@ def build_multichannel_camilladsp_config(
     reference = dba_reference_bus(cfg, routed) if tap else None
     if reference is not None:
         mapping += [{"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]} for src, dest in enumerate(tap)]
-    mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2, "out": total}, "mapping": mapping}}
+    mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2 if use_alsa_cdsp else capture_channel_count, "out": total}, "mapping": mapping}}
 
     filters: dict = {}
     pipeline: list[dict] = [{"type": "Mixer", "name": MIXER}]

@@ -16,6 +16,7 @@ import psutil
 import websockets
 import yaml
 from app.audio.alsa import (
+    capture_channels,
     is_usb_audio_device,
     select_best_pcm_format,
     supported_camilla_formats,
@@ -854,6 +855,13 @@ def build_camilladsp_bridge_config(
         feed_dba_tee=True,
     )
     devices = cfg["devices"]
+    recorded = capture_channels(capture_device, capture_rate)
+    if recorded > 2:  # a many-channel interface: record it whole and take inputs 1 and 2
+        cfg.setdefault("mixers", {})["input_pair"] = {
+            "channels": {"in": recorded, "out": 2},
+            "mapping": [{"dest": c, "sources": [{"channel": c, "gain": 0.0, "inverted": False}]} for c in (0, 1)],
+        }
+        cfg["pipeline"] = [{"type": "Mixer", "name": "input_pair"}, *cfg.get("pipeline", [])]
     target_rate = int(devices["samplerate"])
     chunksize = chunk_frames(target_rate, audio_cfg.latency_mode)
     profile = RESAMPLER_PROFILES.get(
@@ -866,7 +874,7 @@ def build_camilladsp_bridge_config(
     devices["target_level"] = chunksize * 2
     devices["capture"] = {
         "type": "Alsa",
-        "channels": 2,
+        "channels": max(2, recorded),
         "device": capture_device,
         "format": capture_format,
     }
@@ -1303,6 +1311,7 @@ class CamillaDSPManager:
                 capture_device=capture_device,
                 capture_format=capture_format,
                 bridge=True,
+                capture_channel_count=capture_channels(capture_device, capture_rate),
             )
             return self._launch_camilla_process(
                 data, audio_cfg, volume_cfg, log_label=f"multichannel bridge {capture_device}"
