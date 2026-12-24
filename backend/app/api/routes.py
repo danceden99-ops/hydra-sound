@@ -46,6 +46,7 @@ from app.audio.eq import (
     parse_rew_measurement,
     target_curve_db,
 )
+from app.audio.interfaces import set_up_if_new
 from app.audio.pipeline import has_alsa_cdsp
 from app.audio.profiles import status as dsp_profile_status
 from app.audio.testtones import (
@@ -610,6 +611,7 @@ async def update_audio_config(payload: AudioOutputConfig, request: Request) -> d
                 pass
         if device_changed:
             invalidate_usb_cache()
+            await asyncio.to_thread(set_up_if_new, payload.device_id, state.config_store.path.parent / "focusrite_snapshots")
             cfg.volume.usb_disabled_confirmed = False
             cfg.volume.current_volume = state.volume_controller.clamp_volume(
                 cfg.volume.power_on_volume, cfg.volume

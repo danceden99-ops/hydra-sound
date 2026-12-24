@@ -214,3 +214,10 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .proftable input[type="text"], .proftable select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px; }
 .proftable .badge { margin-left: 6px; }
 .proftable .btn { margin-right: 6px; }
+
+/* line input, interface box, latency test */
+.line-input { grid-column: 1 / -1; } .line-switch { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.block .summary.ok { color: var(--good); } .block .summary.warn { color: #d29922; }
+.lt-pic { width: 100%; max-width: 640px; display: block; margin: 6px 0; } .lt-box { fill: var(--bg); stroke: var(--border); } .lt-jack { fill: var(--accent); }
+.lt-pic text { fill: var(--text); font-size: 13px; } .lt-title { text-anchor: middle; } .lt-lab.end { text-anchor: end; } .lt-cable { fill: none; stroke: var(--accent); stroke-width: 3; } .lt-cable.two { stroke: #d29922; }
+.lt-results { border-collapse: collapse; margin: 6px 0; } .lt-results th, .lt-results td { text-align: left; padding: 6px 18px 6px 0; border-bottom: 1px solid var(--border); }

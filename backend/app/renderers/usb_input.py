@@ -12,6 +12,7 @@ Supports:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import random
@@ -29,6 +30,15 @@ from app.audio.alsa import (
     probe_capture_hw_params,
     select_capture_format_for_depth,
 )
+from app.audio.camilladsp import _default_camilla_config_path, multichannel_config
+from app.audio.interfaces import (
+    capture_channel,
+    clock_restore,
+    clock_to_input,
+    input_jack,
+    same_card,
+)
+from app.audio.multichannel import fixed_rate
 from app.audio.pipeline import LOOPBACK_PLAYBACK_DEVICE
 from app.config import HydraConfig
 from app.renderers.aes67_tx import (
@@ -100,10 +110,14 @@ def _encode_pcm_for_aes67(raw_le: bytes, in_sample_bytes: int, encoding: str) ->
 
 
 
-def first_channels(raw: bytes, sample_bytes: int, recorded: int, keep: int) -> bytes:
-    """Interleaved audio with ``recorded`` channels, reduced to its first ``keep``."""
+def _config_dir():
+    return _default_camilla_config_path().parent
+
+
+def first_channels(raw: bytes, sample_bytes: int, recorded: int, keep: int, first: int = 0) -> bytes:
+    """Interleaved audio with ``recorded`` channels, reduced to ``keep`` of them from ``first``."""
     frames = np.frombuffer(raw, np.uint8).reshape(-1, recorded, sample_bytes)
-    return frames[:, :keep].tobytes()
+    return frames[:, first : first + keep].tobytes()
 
 
 class _CaptureRelay:
@@ -141,6 +155,7 @@ class _CaptureRelay:
         origin_ip: str = "127.0.0.1",
         ptp_gm_id: str = "",
         ptp_domain: int = 0,
+        capture_first: int = 0,
     ) -> tuple[bool, str]:
         self.stop()
         arecord_bin = shutil.which("arecord")
@@ -161,7 +176,7 @@ class _CaptureRelay:
         frames_per_pkt = max(1, round(rate * aes67_ptime_ms / 1000.0)) if forward_aes67 else max(256, rate // 100)
         # A many-channel interface is recorded whole; only its first inputs are passed on.
         recorded = max(channels, capture_channels(capture_device, rate))
-        self._frame_shape = (recorded, channels)
+        self._frame_shape = (recorded, channels, capture_first)
         read_bytes = frames_per_pkt * recorded * sample_bytes
 
         sock: socket.socket | None = None
@@ -318,7 +333,7 @@ class _CaptureRelay:
         assert arecord_proc.stdout is not None
         ts = ptp_rtp_timestamp(rate)
         pending = b""
-        recorded, channels = self._frame_shape
+        recorded, channels, first = self._frame_shape
         while not self._stop_event.is_set():
             chunk = arecord_proc.stdout.read(read_bytes - len(pending))
             if not chunk:
@@ -330,7 +345,7 @@ class _CaptureRelay:
                 continue
             raw, pending = pending, b""
             if recorded != channels:
-                raw = first_channels(raw, sample_bytes, recorded, channels)
+                raw = first_channels(raw, sample_bytes, recorded, channels, first)
             if aplay_proc is not None and aplay_proc.stdin is not None:
                 try:
                     aplay_proc.stdin.write(raw)
@@ -498,6 +513,8 @@ class USBInputRenderer(RendererAdapter):
         self._stopping = False
         self._last_cfg = cfg
         self._last_alsa_device = alsa_device
+        if not self.active_routing:
+            clock_restore(_config_dir())  # Hydra stopped while an interface followed a digital input
         if not self.is_enabled(cfg):
             self._relay.stop()
             self.active_routing = False
@@ -527,6 +544,9 @@ class USBInputRenderer(RendererAdapter):
 
     @staticmethod
     def _effective_input_type(cfg: HydraConfig, matched: dict | None) -> str:
+        port = cfg.renderers.usb_input.input_port
+        if port:
+            return "spdif" if port.startswith("spdif") else "analog"
         req = cfg.renderers.usb_input.input_type
         if req in ("analog", "spdif"):
             return req
@@ -565,7 +585,7 @@ class USBInputRenderer(RendererAdapter):
             supported_formats: list[str] = list(matched.get("formats") or [])
             supported_rates: list[int] = list(matched.get("sample_rates") or [])
 
-            if eff_type == "spdif":
+            if eff_type == "spdif" and not uc.input_port:
                 # Keep S/PDIF in its native rate and bit depth when detectable.
                 hw = probe_capture_hw_params(dev_id)
                 rate = int(hw.rate or matched.get("preferred_rate") or uc.sample_rate or 48000)
@@ -577,6 +597,9 @@ class USBInputRenderer(RendererAdapter):
 
             # Analog / Line-In: honor user-selected sample rate & bit depth up to hardware limits.
             rate = int(uc.sample_rate or matched.get("preferred_rate") or 48000)
+            mc = multichannel_config()
+            if mc is not None and same_card(dev_id, mc.multichannel.device_id):
+                rate = fixed_rate(mc) or rate  # one interface has one clock: it records at the rate it plays
             if supported_rates and rate not in supported_rates:
                 # Pick nearest supported rate <= requested, else lowest supported
                 lower = [r for r in supported_rates if r <= rate]
@@ -657,6 +680,19 @@ class USBInputRenderer(RendererAdapter):
             cfg = await orchestrator.profile_hook("input", eff_type, cfg)
             uc = cfg.renderers.usb_input
             needs_dsp = orchestrator.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
+            cap_dev, label, rate, cam_fmt = self.resolve_capture_target(cfg)  # the profile can change the rate
+            alsa_fmt = camilla_to_alsa_format(cam_fmt)
+
+        # A known interface: which of its channels to play, and for a digital input, whose clock to follow.
+        jack = input_jack(cap_dev, uc.input_port) if uc.input_port else None
+        first = 0
+        if jack is not None:
+            error = await asyncio.to_thread(clock_to_input, cap_dev, jack, _config_dir())
+            if error:
+                await self._give_up(cfg, orchestrator)
+                return {"ok": False, "error": error}
+            first = await asyncio.to_thread(capture_channel, cap_dev, jack)
+        pick = {"capture_first": first} if first else {}
 
         mode = ""
         if uc.route_to_output and not uc.forward_aes67:
@@ -668,9 +704,10 @@ class USBInputRenderer(RendererAdapter):
                     capture_rate=rate,
                     capture_format=cam_fmt,
                     eq_cfg=cfg.eq,
+                    **pick,
                 )
                 if not ok:
-                    await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
+                    await self._give_up(cfg, orchestrator)
                     return {"ok": False, "error": "Failed to start CamillaDSP capture bridge."}
                 mode = "dsp_bridge"
             else:
@@ -682,9 +719,10 @@ class USBInputRenderer(RendererAdapter):
                     channels=2,
                     output_device=cfg.audio.device_id,
                     forward_aes67=False,
+                    **pick,
                 )
                 if not ok:
-                    await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
+                    await self._give_up(cfg, orchestrator)
                     return {"ok": False, "error": err or "Failed to start bit-perfect input bypass."}
                 mode = "bypass"
         elif uc.forward_aes67 and not uc.route_to_output:
@@ -703,9 +741,10 @@ class USBInputRenderer(RendererAdapter):
                 origin_ip=origin_ip,
                 ptp_gm_id=ptp_gm_id,
                 ptp_domain=cfg.ptp.domain,
+                **pick,
             )
             if not ok:
-                await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
+                await self._give_up(cfg, orchestrator)
                 return {"ok": False, "error": err or "Failed to start AES67 input forwarding."}
             mode = "aes67_only"
         else:
@@ -735,11 +774,12 @@ class USBInputRenderer(RendererAdapter):
                 origin_ip=origin_ip,
                 ptp_gm_id=ptp_gm_id,
                 ptp_domain=cfg.ptp.domain,
+                **pick,
             )
             if not ok:
                 if needs_dsp:
                     orchestrator.pipeline.apply(cfg.audio, cfg.volume, capture_rate=rate, eq_cfg=cfg.eq)
-                await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
+                await self._give_up(cfg, orchestrator)
                 return {"ok": False, "error": err or "Failed to start input output+AES67 relay."}
 
         self.active_routing = True
@@ -779,12 +819,17 @@ class USBInputRenderer(RendererAdapter):
             "priority_locked": orchestrator.input_priority_locked,
         }
 
+    async def _give_up(self, cfg: HydraConfig, orchestrator) -> None:
+        await asyncio.to_thread(clock_restore, _config_dir())
+        await orchestrator.handle_renderer_event(source="usb_input", event="stop", cfg=cfg)
+
     async def deactivate_routing(self, cfg: HydraConfig, orchestrator) -> dict[str, object]:
         """Stop input capture/relay/AES67 TX and release the priority lock back to streaming."""
         was_active = self.active_routing
         if was_active and getattr(orchestrator, "profile_hook", None) is not None:
             cfg = await orchestrator.profile_hook("release", None, cfg)  # back to the default profile
         self._relay.stop()
+        await asyncio.to_thread(clock_restore, _config_dir())
         self.active_routing = False
         self.active_mode = ""
         self.active_aes67_forward = False

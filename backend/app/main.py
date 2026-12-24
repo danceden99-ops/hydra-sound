@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
+from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
 from app.audio.alsa import get_usb_device_identity
 from app.audio.camilladsp import (
@@ -42,6 +43,7 @@ from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
 from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.health import HealthMonitor
+from app.system.latency_run import restore_after_crash
 from app.system.logger import Rolling500FileHandler
 from app.system.monitor import (
     get_app_version_info,
@@ -89,6 +91,7 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
+    restore_after_crash(config_store)
     cfg = config_store.get()
     if drop_front_fir_compensation(cfg.dba):  # a rear delay saved by v6.8.25 or older
         config_store.save(cfg)
@@ -627,6 +630,7 @@ async def _no_cache_frontend(request, call_next):
 
 app.include_router(router)
 app.include_router(v2_router)
+app.include_router(setup_router)
 app.include_router(calibration_router)
 
 

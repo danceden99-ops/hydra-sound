@@ -118,6 +118,7 @@ class AudioPipelineManager:
         capture_rate: int = 48000,
         capture_format: str = "S32_LE",
         eq_cfg: RoomEQConfig | None = None,
+        capture_first: int = 0,
     ) -> bool:
         """Start CamillaDSP in ALSA capture-to-playback bridge mode for USB/Dante AVIO input."""
         enforce_current_software_volume()
@@ -135,6 +136,7 @@ class AudioPipelineManager:
             capture_rate=capture_rate,
             capture_format=capture_format,
             eq_cfg=eq_cfg,
+            capture_first=capture_first,
         )
         self.usb_bridge_active = ok
         return ok

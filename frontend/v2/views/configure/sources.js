@@ -9,6 +9,7 @@ import { block, number, secret, select, text, textarea, toggle } from "../../cor
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { featureAvailable, state, subscribe } from "../../core/store.js";
+import { lineInputControls, pollLineInput } from "./line-input.js";
 
 const R = (id, field) => `@renderers.${id}.${field}`;
 const on = (id) => Boolean(value(`renderers.${id}.enabled`));
@@ -30,94 +31,10 @@ export const SOURCE_ORDER = ["spotify", "qobuz", "airplay", "dlna", "slimproto",
 const CONDITIONAL = {
   spotify: ["renderers.spotify.username", "renderers.spotify.password"],
   qobuz: ["renderers.qobuz.email", "renderers.qobuz.password"],
+  usb_input: ["renderers.usb_input.device_id", "renderers.usb_input.device_name", "renderers.usb_input.input_port", "renderers.usb_input.sample_rate", "renderers.usb_input.input_type"],
 };
 
-let captureDevices = null;
 let sapStreams = [];
-let usbStatus = null; // GET /api/inputs/usb/status, polled while this page is open
-let repaint = () => {};
-
-const INPUT_MODES = {
-  bypass: "Bit-perfect bypass",
-  dsp_bridge: "DSP (Room EQ / FIR)",
-  relay_bypass: "Bypass + AES67 TX",
-  relay_dsp: "DSP + AES67 TX",
-  aes67_only: "AES67 TX only",
-};
-
-async function loadCaptureDevices() {
-  try {
-    captureDevices = (await get("/api/audio/capture-devices"))?.devices || [];
-  } catch {
-    captureDevices = captureDevices || [];
-  }
-  repaint();
-}
-
-// The device the Input type applies to: the chosen one, else what auto-detect would pick (as classic does).
-function selectedCaptureDevice(devs, id) {
-  if (id) return devs.find((d) => d.alsa_device === id) || null;
-  return devs.find((d) => d.is_dante_avio) || devs.find((d) => d.input_kind === "spdif") || devs[0] || null;
-}
-
-// One status line plus the Activate / Release button. Rebuilt on every repaint; poll updates it in place.
-export function usbStatusText(st) {
-  if (!st) return "";
-  if (st.routing) {
-    const rate = st.sample_rate ? ` @ ${(st.sample_rate / 1000).toFixed(1)} kHz / ${st.bit_depth || 24}-bit` : "";
-    const pkts = st.aes67_tx?.running ? ` \u00b7 ${st.aes67_tx.packets_sent} packets sent` : "";
-    return `Routing \u00b7 ${INPUT_MODES[st.mode] || st.mode || "active"}: ${st.capture_device || "input"}${rate}${pkts}`;
-  }
-  if (st.enabled && !st.hardware_present) return "No audio capture hardware detected.";
-  if (st.enabled && st.detected_device) {
-    const kind = st.detected_kind === "spdif" ? " [S/PDIF]" : st.detected_kind === "dante" ? " [Dante]" : "";
-    return `Ready \u00b7 detected: ${st.detected_device}${kind}`;
-  }
-  return st.enabled ? "Ready" : "";
-}
-
-function paintUsbControls(host) {
-  const st = usbStatus;
-  const routing = Boolean(st?.routing);
-  const btn = host.querySelector("#usb-in-toggle");
-  btn.textContent = routing ? "Release to Streaming" : "Activate Input (Override)";
-  btn.className = `btn ${routing ? "btn-danger" : "btn-primary"}`;
-  btn.disabled = !st || !st.enabled || (!routing && !st.hardware_present);
-  host.querySelector("#usb-in-status").textContent = usbStatusText(st);
-}
-
-function usbControls() {
-  const host = h("div", { class: "field usb-controls", id: "usb-in-controls" });
-  const toggleBtn = h("button", { class: "btn", type: "button", id: "usb-in-toggle" }, "Activate Input (Override)");
-  const refreshBtn = h("button", { class: "btn", type: "button", id: "usb-in-refresh" }, "Refresh capture devices");
-  toggleBtn.addEventListener("click", async () => {
-    toggleBtn.disabled = true;
-    try {
-      const res = await post("/api/inputs/usb/toggle", { active: !usbStatus?.routing });
-      toast(res.routing ? "Input active (streaming is paused until you release it)" : "Input released back to streaming");
-    } catch (err) {
-      toast(`Could not change the input: ${err.message}`, "error");
-    }
-    await pollUsb();
-  });
-  refreshBtn.addEventListener("click", async () => {
-    await loadCaptureDevices();
-    toast("Capture devices refreshed");
-  });
-  host.append(h("div", { class: "btnrow" }, toggleBtn, refreshBtn), h("div", { class: "muted small", id: "usb-in-status", role: "status" }));
-  paintUsbControls(host);
-  return host;
-}
-
-async function pollUsb() {
-  try {
-    usbStatus = await get("/api/inputs/usb/status");
-  } catch {
-    return; // keep the last reading; the next poll retries
-  }
-  const host = document.getElementById("usb-in-controls");
-  if (host) paintUsbControls(host);
-}
 
 function enabledField(id, extra = {}) {
   return toggle(R(id, "enabled"), `Enable ${SOURCE_NAMES[id]}`, extra);
@@ -269,7 +186,7 @@ const SOURCES = {
           text(R("aes67", "multicast_group"), "Multicast group", { advanced: true, disabled: sdpMode }),
           number(R("aes67", "port"), "Port", { min: 1024, max: 65535, advanced: true, disabled: sdpMode }),
           select(R("aes67", "encoding"), "Encoding", [{ value: "L16", label: "L16" }, { value: "L24", label: "L24" }], { advanced: true, disabled: sdpMode }),
-          number(R("aes67", "sample_rate"), "Sample rate", { min: 8000, max: 384000, unit: "Hz", advanced: true, disabled: sdpMode }),
+          select(R("aes67", "sample_rate"), "Sample rate", [44100, 48000, 88200, 96000, 176400, 192000].map((r) => ({ value: r, label: `${r / 1000} kHz` })), { advanced: true, disabled: sdpMode }),
           number(R("aes67", "channels"), "Channels", { min: 1, max: 64, advanced: true, disabled: sdpMode }),
           number(R("aes67", "channel_offset"), "First channel of the pair", { min: 0, max: 62, advanced: true }),
           text(R("aes67", "source_ip"), "Only accept from IP", { advanced: true }),
@@ -284,48 +201,31 @@ const SOURCES = {
   usb_input: {
     summary: () => (on("usb_input") ? value("renderers.usb_input.device_name") || "On" : "Off"),
     build() {
-      const cur = value("renderers.usb_input.device_id");
-      const devs = [...(captureDevices || [])];
-      if (cur && !devs.some((d) => d.alsa_device === cur)) devs.unshift({ alsa_device: cur, description: value("renderers.usb_input.device_name") || cur });
-      const label = (d) => `${d.is_dante_avio ? "[Dante AVIO] " : d.input_kind === "spdif" ? "[S/PDIF] " : ""}${d.description || d.alsa_device}`;
-      const auto = devs.some((d) => d.is_dante_avio) ? "Auto-detect Dante AVIO USB (detected)" : devs.some((d) => d.input_kind === "spdif") ? "Auto-detect S/PDIF capture (detected)" : "Auto-detect (Dante / S/PDIF / first capture)";
-      const options = [{ value: "", label: devs.length ? auto : "No capture device found" }, ...devs.map((d) => ({ value: d.alsa_device, label: label(d) }))];
       const fwd = value("renderers.usb_input.forward_aes67");
-      // v5.0.1: analog-only interfaces (e.g. Scarlett Solo USB) cannot carry S/PDIF.
-      const dev = captureDevices ? selectedCaptureDevice(devs, cur) : null;
-      const analogOnly = Boolean(dev && dev.input_kind === "analog");
-      const spdif = value("renderers.usb_input.input_type") === "spdif";
-      if (analogOnly && spdif) queueMicrotask(() => setValue("renderers.usb_input.input_type", "analog"));
+      const known = Boolean(value("renderers.usb_input.input_port"));
       return {
-        basic: [
-          enabledField("usb_input"),
-          select(R("usb_input", "device_id"), "Input device", options, {
-            onChange(id) {
-              const d = devs.find((x) => x.alsa_device === id);
-              setValue("renderers.usb_input.device_name", d?.description || "Line / S/PDIF / USB Input");
-              setValue("renderers.usb_input.usb_serial", d?.usb_serial || "");
-            },
-          }),
-          select(R("usb_input", "input_type"), "Input type", [
-            { value: "auto", label: "Detect automatically" },
-            { value: "analog", label: "Analog line" },
-            { value: "spdif", label: analogOnly ? "S/PDIF digital (not available on this device)" : "S/PDIF digital (keeps the native rate and bits)", disabled: analogOnly },
-          ]),
-          toggle(R("usb_input", "route_to_output"), "Play through this box's output"),
-          usbControls(),
-        ],
+        basic: [lineInputControls()],
         advanced: [
           toggle(R("usb_input", "auto_detect_signal"), "Start when a signal is detected", { advanced: true }),
           number(R("usb_input", "signal_threshold_db"), "Signal threshold", { min: -100, max: -10, unit: "dB", advanced: true }),
-          number(R("usb_input", "sample_rate"), "Sample rate", { min: 8000, max: 384000, unit: "Hz", advanced: true, disabled: spdif, hint: spdif ? "S/PDIF keeps the rate of the incoming signal." : undefined }),
-          select(R("usb_input", "bit_depth"), "Bit depth", [16, 24, 32].map((b) => ({ value: b, label: `${b}-bit` })), { advanced: true, disabled: spdif }),
+          // A known interface says itself which jacks are digital.
+          known
+            ? null
+            : select(R("usb_input", "input_type"), "Input type", [
+                { value: "auto", label: "Detect automatically" },
+                { value: "analog", label: "Analog line" },
+                { value: "spdif", label: "S/PDIF digital (keeps the native rate and bits)" },
+              ], { advanced: true }),
+          select(R("usb_input", "bit_depth"), "Bit depth", [16, 24, 32].map((b) => ({ value: b, label: `${b}-bit` })), { advanced: true }),
+          toggle(R("usb_input", "route_to_output"), "Play through this box's output", { advanced: true }),
           toggle(R("usb_input", "forward_aes67"), "Send to the network as AES67", { advanced: true }),
           text(R("usb_input", "aes67_multicast_group"), "AES67 group", { advanced: true, disabled: !fwd }),
           number(R("usb_input", "aes67_port"), "AES67 port", { min: 1024, max: 65535, advanced: true, disabled: !fwd }),
           select(R("usb_input", "aes67_encoding"), "AES67 encoding", [{ value: "L16", label: "L16" }, { value: "L24", label: "L24" }], { advanced: true, disabled: !fwd }),
           text(R("usb_input", "aes67_stream_name"), "AES67 stream name", { advanced: true, disabled: !fwd }),
+          enabledField("usb_input", { advanced: true }),
         ],
-        notes: [h("p", { class: "note" }, "While this input is routed it holds the output exclusively until it is released (use the button above, or Listen \u2192 Signal flow \u2192 Release lock).")],
+        notes: [],
       };
     },
   },
@@ -400,10 +300,8 @@ export function mount(el) {
   };
   buildBlocks();
   buildAdd();
-  repaint = refresh;
-  loadCaptureDevices();
-  pollUsb();
-  const usbTimer = setInterval(pollUsb, 3000);
+  pollLineInput();
+  const usbTimer = setInterval(pollLineInput, 4000);
   const poll = async () => {
     if (!on("aes67")) return;
     let next = [];
@@ -425,7 +323,6 @@ export function mount(el) {
   return () => {
     clearInterval(timer);
     clearInterval(usbTimer);
-    repaint = () => {};
     off();
   };
 }

@@ -11,6 +11,14 @@ const posts = [];
 let routing = false, fwRefresh = 0;
 const bad = [];
 const expect = (ok, what) => { if (!ok) bad.push(what); };
+let line = { on: false, available: true, text: "Off. Streaming plays as usual.", device_id: "hw:CARD=Gen,DEV=0", port: "front_1_2", sample_rate: 96000, rate_locked: "Same as the output.", devices: [{ id: "hw:CARD=Gen,DEV=0", name: "Scarlett 16i16 (4th Gen)", ports: [{ id: "front_1_2", label: "Front inputs 1-2", kind: "analog", hint: "" }, { id: "spdif_coax", label: "S/PDIF, coax", kind: "spdif", hint: "" }], rates: [44100, 48000, 96000] }] };
+await p.route("**/api/v2/line-input", (r) => { if (r.request().method() !== "POST") return r.fulfill({ json: line }); const j = r.request().postDataJSON(); posts.push(["line", j]); const failed = j.port === "spdif_coax"; line = { ...line, ...j, ...(failed ? { on: false } : {}) }; line.text = line.on ? "Playing Front inputs 1-2 at 96 kHz." : "Off. Streaming plays as usual."; r.fulfill({ json: { ...line, error: failed ? "No signal on the S/PDIF input." : "" } }); });
+let itfReady = false;
+await p.route("**/api/v2/interfaces", (r) => r.fulfill({ json: { interfaces: [{ id: "16i16-4g", name: "Scarlett 16i16 (4th Gen)", device_id: "hw:4,0", card: 4, ready: itfReady, can_set_up: !itfReady, can_undo: itfReady, problems: itfReady ? [] : ["Line outputs 1-2: plays the interface's own mixer."] }] } }));
+await p.route("**/api/v2/interfaces/set-up", (r) => { itfReady = true; r.fulfill({ json: { ok: true } }); });
+const ltDevices = [{ device_id: "hw:4,0", name: "Scarlett 16i16 (4th Gen)", catalog_id: "16i16-4g", inputs: [1, 2, 3] }, { device_id: "hw:5,0", name: "Scarlett Solo (3rd Gen)", catalog_id: "solo-3g", inputs: [1] }];
+let lt = { step: "idle", message: "", error: "", baseline: null, results: [], running: false, devices: ltDevices };
+await p.route("**/api/v2/latency-test", (r) => { const go = r.request().method() === "POST"; if (go) lt = { ...lt, step: r.request().postDataJSON().step, running: true, message: "Measuring" }; else if (lt.running) lt = { ...lt, running: false, step: lt.step === "baseline" ? "ready" : "done", baseline: { ms: 0.56 }, results: lt.step === "baseline" ? [] : [{ mode: "standard", ok: true, ms: 71.2, feet: 80.5, plus_minus_ms: 0.1, note: "" }] }; r.fulfill({ json: lt }); });
 await p.route("**/api/audio/capture-devices", r => r.fulfill({ json: { devices: [{ alsa_device: "hw:2,0", description: "Scarlett Solo USB", input_kind: "analog", usb_serial: "x" }] } }));
 await p.route("**/api/inputs/usb/status", r => r.fulfill({ json: { enabled: true, hardware_present: true, routing, mode: routing ? "relay_bypass" : "", capture_device: "hw:2,0", sample_rate: 96000, bit_depth: 24, aes67_tx: routing ? { running: true, packets_sent: 4242 } : null, detected_device: "Scarlett Solo USB", detected_kind: "analog" } }));
 await p.route("**/api/inputs/usb/toggle", async r => { const j = r.request().postDataJSON(); posts.push(["toggle", j]); routing = j.active; r.fulfill({ json: { status: "ok", routing } }); });
@@ -26,14 +34,20 @@ await p.route("**/api/system/firmware**", r => { if (r.request().url().includes(
 // 1 sources
 await p.goto(`${BASE}/v2/#/configure/sources`); await p.waitForSelector("#add-source-select");
 await p.selectOption("#add-source-select", "usb_input");
-await p.waitForSelector("#usb-in-toggle");
-expect((await p.innerText("#usb-in-toggle")) === "Activate Input (Override)", "usb: activate button label");
-await p.waitForFunction(() => document.querySelector("#usb-in-status")?.textContent);
-expect(/detected: Scarlett/.test(await p.innerText("#usb-in-status")), "usb: idle status text");
-expect(await p.$eval('select option[value="spdif"]', o => o.disabled), "usb: S/PDIF disabled on analog-only device");
-await p.click("#usb-in-toggle"); await p.waitForFunction(() => /Release/.test(document.querySelector("#usb-in-toggle")?.textContent));
-expect(/4242 packets/.test(await p.innerText("#usb-in-status")) && posts.some(x => x[0] === "toggle" && x[1].active === true), "usb: toggle posts active:true and shows the AES67 TX counter");
-await p.click("#usb-in-refresh");
+await p.waitForSelector("#line-port");
+expect(/Streaming plays as usual/.test(await p.innerText("#line-text")), "line input: idle text");
+expect(await p.isDisabled("#line-rate") && (await p.$$eval("#line-rate option", (o) => o.map((x) => x.value))).join() === "44100,48000,96000", "line input: only the device's rates, locked to the output");
+await p.click(".line-switch .switch"); await p.waitForFunction(() => /Playing/.test(document.querySelector("#line-text")?.textContent));
+expect(posts.some((x) => x[0] === "line" && x[1].on === true), "line input: one switch turns it on");
+await p.selectOption("#line-port", "spdif_coax"); await p.waitForSelector("#line-error");
+expect(/No signal/.test(await p.innerText("#line-error")), "line input: says why there is no sound");
+// the interface box replaces the mixer panel
+await p.goto(BASE + "/v2/#/configure/output"); await p.waitForSelector("#block-interface-16i16-4g");
+expect(/Needs attention/.test(await p.innerText("#block-interface-16i16-4g")) && !(await p.$("#focusrite-panel section")), "interface box: a problem in words, no mixer panel");
+await p.click("[data-set-up]"); await p.waitForFunction(() => /Ready/.test(document.querySelector("#block-interface-16i16-4g header")?.textContent));
+// latency test: one picture per step
+await p.goto(BASE + "/v2/#/calibrate/latency"); await p.click("#lt-next"); await p.click("#lt-baseline"); await p.click("#lt-hydra"); await p.waitForSelector("#lt-results");
+expect(/71\.2 ms/.test(await p.innerText("#lt-results")), "latency test: result table");
 // 2 network
 await p.goto(`${BASE}/v2/#/configure/network`); await p.waitForSelector("#dba-confidence", { timeout: 15000 });
 await p.click("#dba-confidence"); await p.waitForSelector("#dba-verdict");

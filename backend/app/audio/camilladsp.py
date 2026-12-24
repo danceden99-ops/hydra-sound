@@ -40,14 +40,26 @@ def set_config_provider(fn) -> None:
 
 
 def multichannel_config():
-    """The current HydraConfig when multichannel is on, else None."""
+    """The current HydraConfig when multichannel is on, else None. Plain stereo on an interface that
+    only opens with all of its channels runs as one bus, without the user turning Multichannel on."""
     if _config_provider is None:
         return None
     try:
         cfg = _config_provider()
     except Exception:
         return None
-    return cfg if cfg is not None and getattr(getattr(cfg, "multichannel", None), "enabled", False) else None
+    if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False):
+        return cfg
+    return _wide_stereo(cfg)
+
+
+def _wide_stereo(cfg, rate: int | None = None):
+    from app.audio.multichannel import as_stereo_output
+
+    try:
+        return as_stereo_output(cfg, rate)
+    except AttributeError:  # a partial config (tests, early start)
+        return None
 
 
 DBA_TEE_PCM = "hydra_dba_out"
@@ -85,7 +97,7 @@ def dba_tee_config(include_failed: bool = False):
         return None
     if not getattr(cfg.dba, "rear_output_enabled", True):
         return None  # a DSP profile switched the rear subwoofer off
-    return cfg
+    return cfg if _wide_stereo(cfg) is None else None  # played through hydra_out, as with Multichannel
 
 
 def dba_slave_config():
@@ -361,6 +373,8 @@ def hardware_volume_problem(cfg) -> str:
         return "with Multichannel it would not control every output"
     if cfg.system.node_role == "master" and cfg.dba.enabled:
         return "the rear DBA subwoofer would play at full level whatever the volume"
+    if _wide_stereo(cfg) is not None:
+        return "this interface's own volume control does not cover every output"
     return ""
 
 
@@ -837,6 +851,7 @@ def build_camilladsp_bridge_config(
     capture_rate: int = 48000,
     capture_format: str = "S32_LE",
     eq_cfg: RoomEQConfig | None = None,
+    capture_first: int = 0,
 ) -> dict:
     """Build a CamillaDSP 4.x capture-to-playback bridge config for USB/Dante AVIO input.
 
@@ -856,10 +871,10 @@ def build_camilladsp_bridge_config(
     )
     devices = cfg["devices"]
     recorded = capture_channels(capture_device, capture_rate)
-    if recorded > 2:  # a many-channel interface: record it whole and take inputs 1 and 2
+    if recorded > 2:  # a many-channel interface: record it whole and take the chosen pair
         cfg.setdefault("mixers", {})["input_pair"] = {
             "channels": {"in": recorded, "out": 2},
-            "mapping": [{"dest": c, "sources": [{"channel": c, "gain": 0.0, "inverted": False}]} for c in (0, 1)],
+            "mapping": [{"dest": c, "sources": [{"channel": capture_first + c, "gain": 0.0, "inverted": False}]} for c in (0, 1)],
         }
         cfg["pipeline"] = [{"type": "Mixer", "name": "input_pair"}, *cfg.get("pipeline", [])]
     target_rate = int(devices["samplerate"])
@@ -909,10 +924,11 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
     state = path.parent / "camilladsp_state.yml"
     if cfg.volume.mode == "software" and not _start_volume_ok(state, percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve)):
         CamillaDSPManager(path).write_statefile(-80.0, True)  # Hydra sets the volume when audio arrives
+    wide = _wide_stereo(cfg, rate) if is_sub_receiver(cfg) else None
     if not is_sub_receiver(cfg):
         data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
-    elif cfg.multichannel.enabled:
-        data = _mc_build(cfg, "input_a", use_alsa_cdsp=True)
+    elif cfg.multichannel.enabled or wide is not None:
+        data = _mc_build(wide or cfg, "input_a", use_alsa_cdsp=True)
     else:
         data = build_camilladsp_config(cfg.audio, cfg.volume, use_alsa_cdsp=True, eq_cfg=cfg.eq)
     # One frame in, one frame out: the receiver itself follows both clocks, so nothing may resample here.
@@ -1299,6 +1315,7 @@ class CamillaDSPManager:
         capture_rate: int = 48000,
         capture_format: str = "S32_LE",
         eq_cfg: RoomEQConfig | None = None,
+        capture_first: int = 0,
     ) -> bool:
         """Start CamillaDSP in direct ALSA capture-to-playback bridge mode."""
         mc = multichannel_config()
@@ -1312,6 +1329,7 @@ class CamillaDSPManager:
                 capture_format=capture_format,
                 bridge=True,
                 capture_channel_count=capture_channels(capture_device, capture_rate),
+                capture_first=capture_first,
             )
             return self._launch_camilla_process(
                 data, audio_cfg, volume_cfg, log_label=f"multichannel bridge {capture_device}"
@@ -1323,6 +1341,7 @@ class CamillaDSPManager:
             capture_rate=capture_rate,
             capture_format=capture_format,
             eq_cfg=eq_cfg,
+            capture_first=capture_first,
         )
         return self._launch_camilla_process(
             data,

@@ -8,7 +8,7 @@ import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
-import { mountFocusrite } from "./focusrite.js";
+import { mountInterfaces } from "./interface-box.js";
 import { mountMultichannel } from "./multichannel.js";
 import { mountProfiles } from "./profiles.js";
 
@@ -22,7 +22,7 @@ const ALGOS = [
 ];
 const capsByDevice = new Map(); // filled by loadCaps().then
 
-export const BLOCK_IDS = ["resample", "eq", "volume", "device"];
+export const BLOCK_IDS = ["device", "volume", "eq", "resample"];
 
 export function blockAvailable(id) {
   if (id === "eq") return featureAvailable("room_eq");
@@ -253,8 +253,8 @@ export function mount(el) {
   const frHost = h("div", { class: "blocks", id: "focusrite-host" });
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
   const profHost = h("div", { class: "blocks", id: "profiles-host" });
-  clear(el, h("h2", {}, "Output & DSP"), summary, body, frHost, profHost, mcHost, yamlBox);
-  const renderFocusrite = mountFocusrite(frHost);
+  clear(el, h("h2", {}, "Output & DSP"), summary, frHost, body, profHost, mcHost, yamlBox);
+  const renderFocusrite = mountInterfaces(frHost);
   // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
   const renderProfiles =
     featureAvailable("output_dsp") && state.config?.system?.node_role !== "slave_dba" ? mountProfiles(profHost) : () => {};

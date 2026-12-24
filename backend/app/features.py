@@ -52,7 +52,7 @@ _STREAMING_RENDERERS = (
     "vban",
 )
 
-_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "room_eq_wizard")
+_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "room_eq_wizard", "latency_test")
 
 PROFILE_RULES: dict[str, ProfileRule] = {
     "full": ProfileRule(label="Full"),
@@ -175,6 +175,7 @@ NAVIGATION: tuple[NavMode, ...] = (
             NavPage("calibrate/dba", "DBA Wizard"),
             NavPage("calibrate/room-eq", "Room EQ Wizard"),
             NavPage("calibrate/test-signals", "Test Signals"),
+            NavPage("calibrate/latency", "Latency Test"),
         ),
     ),
     NavMode(
@@ -219,6 +220,7 @@ FEATURES: tuple[Feature, ...] = (
     ),
     Feature("room_eq_wizard", "Room EQ Wizard", "calibrate/room-eq"),
     Feature("test_signals", "Test Signals", "calibrate/test-signals"),
+    Feature("latency_test", "Latency Test", "calibrate/latency"),
     Feature("updates", "Updates", "maintain/updates"),
     Feature("backup", "Backup", "maintain/backup"),
     Feature("logs", "Logs & Health", "maintain/logs"),

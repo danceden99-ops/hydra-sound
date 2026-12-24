@@ -175,6 +175,8 @@ class USBInputConfig(BaseModel):
     device_name: str = "Line / S/PDIF / USB Input"
     alsa_card_id: str = ""
     usb_serial: str = ""
+    # Which jacks of a known interface to play (a Jack id from app.audio.interfaces); "" = the first pair.
+    input_port: str = Field(default="", max_length=24, pattern=r"^[a-z0-9_]*$")
     sample_rate: int = Field(default=48000, ge=8000, le=384000)
     bit_depth: Literal[16, 24, 32] = 24
     channels: int = Field(default=2, ge=1, le=2)

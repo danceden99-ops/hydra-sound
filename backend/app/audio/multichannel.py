@@ -36,6 +36,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.audio.alsa import probe_playback_device
 from app.audio.camilladsp import (
     DBA_TEE_SOCKET,
     RESAMPLER_PROFILES,
@@ -45,6 +46,7 @@ from app.audio.camilladsp import (
     usb_safety_mute_needed,
 )
 from app.audio.eq import get_active_eq_fir_latency_ms
+from app.audio.interfaces import same_card
 from app.audio.latency import chunk_frames
 from app.config import (
     TWEETER_MIN_HPF_HZ,
@@ -52,6 +54,7 @@ from app.config import (
     CrossoverFilter,
     EQPreset,
     HydraConfig,
+    MultichannelConfig,
     OutputBusConfig,
     RoomEQConfig,
 )
@@ -69,6 +72,69 @@ _GLOBAL_FILTERS = {"master_volume", "dsp_dither", "safety_mute"}
 
 def enabled(cfg: HydraConfig | None) -> bool:
     return bool(cfg is not None and cfg.multichannel.enabled)
+
+
+_wide_modes: dict[str, list[tuple[int, set[int]]]] = {}  # last known, so an unplugged device keeps its kind
+
+
+def as_stereo_output(cfg: HydraConfig | None, rate: int | None = None) -> HydraConfig | None:
+    """The settings for plain stereo on an interface that only opens with all of its channels
+    (a Scarlett 16i16: 18, 14 or 10 by rate), or None where the device plays stereo as it is.
+
+    Hydra runs one bus on the first two channels by itself: nothing to set up, Multichannel stays
+    off in the user's settings. The channel count depends on the rate, so the rate is fixed: the
+    DBA link's, the FIR's, the chosen resampling rate, a digital input's on the same interface, or 96 kHz.
+    """
+    if cfg is None or cfg.multichannel.enabled or cfg.system.node_role == "slave_dba":
+        return None
+    dev = cfg.audio
+    modes = probe_playback_device(dev.device_id)[1]
+    if modes:
+        _wide_modes[dev.device_id] = modes
+    modes = modes or _wide_modes.get(dev.device_id, [])
+    if not modes or min(ch for ch, _rates in modes) <= 2:
+        return None
+    by_rate: dict[int, int] = {}
+    for channels, rates in modes:
+        for r in rates:
+            by_rate[r] = max(channels, by_rate.get(r, 0))
+    line = cfg.renderers.usb_input
+    preset = bus_preset(cfg, cfg.outputs[0])
+    fixed = rate
+    if fixed is None and cfg.system.node_role == "master" and cfg.dba.enabled:
+        fixed = int(cfg.dba.aes67_sample_rate)
+    if fixed is None and preset is not None and bus_has_fir(cfg, cfg.outputs[0]) and preset.impulse_sample_rate:
+        fixed = int(preset.impulse_sample_rate)
+    if fixed is None and line.enabled and line.input_port.startswith("spdif") and same_card(line.device_id, dev.device_id):
+        fixed = int(line.sample_rate)
+    if fixed is None and dev.resample_enabled:
+        fixed = int(dev.resample_rate)
+    if fixed is None and len(set(by_rate.values())) > 1:
+        fixed = 96000
+    if fixed is not None and fixed not in by_rate:
+        fixed = 96000 if 96000 in by_rate else max(by_rate)
+    channels = by_rate[fixed] if fixed is not None else max(by_rate.values())
+    mc = MultichannelConfig(
+        enabled=True,
+        device_id=dev.device_id,
+        device_name=dev.device_name,
+        device_channels=channels,
+        clock_source="input_a" if fixed is not None else "follow_active",
+        input_a_rate=fixed or 96000,
+        output_format="S32_LE",
+    )
+    main = cfg.outputs[0].model_copy(
+        update={
+            "transport": "local",
+            "channel_offset": 0,
+            "trim_db": 0.0,
+            "delay_ms": 0.0,
+            "polarity_inverted": False,
+            "muted": False,
+            "crossover_role": "none",
+        }
+    )
+    return cfg.model_copy(update={"outputs": [main], "multichannel": mc})
 
 
 @dataclass(frozen=True)
@@ -296,6 +362,7 @@ def build_multichannel_camilladsp_config(
     capture_format: str = "S32_LE",
     bridge: bool = False,
     capture_channel_count: int = 2,
+    capture_first: int = 0,
 ) -> dict:
     """CamillaDSP config for the playing input.
 
@@ -353,10 +420,10 @@ def build_multichannel_camilladsp_config(
         if slot.bus.id not in routed:
             continue  # channels left out of the mapping are silent
         for src, dest in enumerate(slot.channels):
-            mapping.append({"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]})
+            mapping.append({"dest": dest, "sources": [{"channel": capture_first + src, "gain": 0.0, "inverted": False}]})
     reference = dba_reference_bus(cfg, routed) if tap else None
     if reference is not None:
-        mapping += [{"dest": dest, "sources": [{"channel": src, "gain": 0.0, "inverted": False}]} for src, dest in enumerate(tap)]
+        mapping += [{"dest": dest, "sources": [{"channel": capture_first + src, "gain": 0.0, "inverted": False}]} for src, dest in enumerate(tap)]
     mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2 if use_alsa_cdsp else capture_channel_count, "out": total}, "mapping": mapping}}
 
     filters: dict = {}
@@ -646,7 +713,7 @@ def setup_warnings(cfg: HydraConfig, present: bool = True, modes: list[tuple[int
     if remote and cfg.bus1.device.latency_mode == "lowest":
         add("warn", "The Lowest latency mode leaves too little time to send audio to remote subwoofers, so they may drop out. Use Low.")
     if len(cfg.outputs) == 1 and cfg.outputs[0].crossover_role == "none":
-        add("warn", "Multichannel is on with only one stereo output. For music streaming, normal mode (Multichannel off) is simpler.")
+        add("warn", "Multichannel is on with only one stereo output. You don't need it for that: choose the interface under Output device and turn Multichannel off.")
     if mc.clock_source != "follow_active" and rate is not None:
         add("warn", f"All streaming music is converted to {_khz([rate])}, whatever the track's own rate.")
     return out

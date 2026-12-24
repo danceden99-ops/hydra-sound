@@ -8,6 +8,7 @@ Run on the box: sudo /opt/hydrasound/venv/bin/python /opt/hydrasound/scripts/lat
 
 import argparse
 import ctypes as C
+import json
 import re
 import sys
 import threading
@@ -153,12 +154,32 @@ def measure(device: str, level: float, label: str) -> tuple[float, float] | None
     return float(np.median(results)), max(results) - min(results)
 
 
+def measure_json(device: str, level: float) -> dict:
+    out, runs, peaks, error = stimulus(level), [], [], ""
+    for _run in range(RUNS):
+        try:
+            ms, peak, _channel = analyse(play_and_record(device, out))
+            runs.append(round(ms, 2))
+            peaks.append(round(peak, 1))
+        except RuntimeError as exc:
+            error = str(exc)
+            if not runs and _run >= 1:
+                break  # wrong cable or no sound: no use trying five times
+    if len(runs) < 3:
+        return {"ok": False, "error": error or "not enough good measurements", "runs": runs}
+    return {"ok": True, "ms": float(np.median(runs)), "spread_ms": round(max(runs) - min(runs), 2), "peak_db": max(peaks), "runs": runs}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--card", default="Solo", help="part of the measuring card's name (default: Solo)")
     p.add_argument("--level", type=float, default=-20.0, help="chirp level in dBFS (default: -20)")
+    p.add_argument("--json", metavar="DEVICE", help="one measurement on this ALSA device, printed as JSON (used by the web page)")
     args = p.parse_args()
     level = min(args.level, -6.0)
+    if args.json:
+        print(json.dumps(measure_json(args.json, level)))
+        return
     device = find_card(args.card)
     print(f"Measuring with {device}, chirps at {level:.0f} dBFS.\n")
     input("STEP 1 (baseline): connect one cable from a Solo OUTPUT to the Solo's 1/4\" INPUT. Press Enter. ")

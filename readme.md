@@ -8,11 +8,14 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v6.8.29)
+## Web interface (v7.0.0)
 
 Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
 Since v6.4.0–v6.8.7 the interface also includes:
+- **Interfaces that set themselves up** (`v7.0.0`) — choose a Scarlett 16i16 or 6i6 as the output device like any DAC. Hydra connects its jacks, silences its internal mixer and shows a small box: Ready, or what is wrong. Its own routing and mixer are behind **Expert**.
+- **One switch for the line input** (`v7.0.0`) — **Configure → Sources → Line / USB input**: pick what is connected (front or back jacks, S/PDIF coax or optical) and switch it on. The interface follows a digital source's clock while it plays.
+- **Latency Test** (`v7.0.0`) — **Calibrate → Latency Test** measures the delay from line input to output in every latency mode, with a second USB interface and two cables, and puts your settings back.
 - **Multichannel & Active Crossovers** (`v6.4.0+`) — up to 2 inputs and 4 output buses (local or AES67) with per-bus crossovers and tweeter protection ([docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)). While Multichannel is on, **Signal Flow** and its settings warn about setups where streaming music cannot play (channel count or rate the device cannot open, device missing, streaming not routed) or is not ideal (some rates will not play, resampling, rear DBA feed off, only one stereo output) (`v6.8.21`).
 - **DSP Profiles & Latency Modes** (`v6.5.0+` / `v6.6.0+`) — per-profile `standard` / `low` / `lowest` CamillaDSP block sizes for Music (FIR) vs. Home Theater (IIR).
 - **Focusrite Scarlett Graphical Console** (`v6.7.0+` / `v6.8.5`) — supports **Solo (3rd Gen)**, **6i6 (2nd Gen)**, and **16i16 (4th Gen via `fcp-server`)** with Overview & Presets, Snapshot Save/Load/Download/Upload JSON, interactive SVG Routing Patchbay, Mixer Matrix with stereo-link, I/O Channel Strips, and live Level Meters.
