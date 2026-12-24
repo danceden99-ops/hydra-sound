@@ -37,6 +37,7 @@ from app.audio.aes67 import (
     signed_diff,
 )
 from app.config import AES67Config, HydraConfig
+from app.network.ptp import read_local_clock
 from app.renderers.base import RendererMetadata
 from app.renderers.netaudio import MAX_LOSS_FILL_PACKETS, NetworkAudioRenderer
 from app.renderers.rear_monitor import RearTimingMonitor, check_running_rear_dsp
@@ -376,7 +377,7 @@ class AES67Renderer(NetworkAudioRenderer):
         self._idle_detail = f"Listening for AES67 stream '{label}' ({stream.describe()})"
         self.connection_status = "advertising"
         self.connection_detail = self._idle_detail
-        self._engine = RearReceiver(cfg, stream, self._on_engine_event, lambda: self._ptp_scheduler.ptp_locked)
+        self._engine = RearReceiver(cfg, stream, self._on_engine_event, read_local_clock)
         self._engine.start()
         logger.info("[aes67] %s, low-delay receiver", self._idle_detail)
         return True

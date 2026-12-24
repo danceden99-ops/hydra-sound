@@ -23,6 +23,7 @@ from app.system.diagnostics import XRUNS
 logger = logging.getLogger(__name__)
 
 BACKEND = Path(__file__).resolve().parents[2]
+PTP_OFFSET_WARN_US = 500.0  # about 14 degrees at 80 Hz
 TIMING_LOG_S = 60.0  # the first timing line of a stream is logged at once, then one per minute
 
 
@@ -43,14 +44,28 @@ def start_chunk(rate: int) -> int:
     return 512 if rate <= 48000 else 1024 if rate <= 96000 else 2048
 
 
+def _jump_note(ev: dict) -> str:
+    """Where a jump may come from: each side's timing noise, and how hard PTP is pushing this box's clock."""
+    if "front_noise_ms" not in ev:
+        return ""
+    sizes = ", ".join(f"{v:+.2f}" for v in ev["jump_ms"])
+    ppm = ev["clock_ppm"]
+    return (
+        (f"; jump sizes {sizes} ms" if sizes else "")
+        + f"; timing noise: Master reports {ev['front_noise_ms']:.2f} ms ({ev['front_refused']} refused), "
+        + f"this DAC {ev['dac_noise_ms']:.2f} ms ({ev['dac_refused']} refused)"
+        + ("" if ppm is None else f"; system clock {ppm:+.0f} ppm from its crystal")
+    )
+
+
 class RearReceiver:
     """One engine process. ``on_event`` gets "start", "end" and "gave_up"."""
 
-    def __init__(self, cfg: HydraConfig, stream, on_event: Callable[[str], None], ptp_locked: Callable[[], bool]) -> None:
+    def __init__(self, cfg: HydraConfig, stream, on_event: Callable[[str], None], read_clock: Callable[[], dict | None]) -> None:
         self.cfg = cfg
         self.stream = stream
         self.on_event = on_event
-        self.ptp_locked = ptp_locked
+        self.read_clock = read_clock
         self.timing: dict = {}
         self.streaming = False
         self.signal = SignalMonitor(
@@ -196,6 +211,25 @@ class RearReceiver:
         elif kind == "note":
             logger.info("[aes67] rear receiver: %s", ev["text"])
 
+    def _clock_note(self) -> tuple[str, bool]:
+        """This box's PTP clock for the timing line, and whether it deserves a warning."""
+        try:
+            data = self.read_clock()
+        except Exception as exc:
+            logger.debug("[aes67] PTP read failed: %s", exc)
+            data = {}
+        if data is None:
+            return "; PTP is not running on this box", True
+        state = data.get("port_state")
+        offset = data.get("offset_ns")
+        if state and state != "SLAVE":
+            return f"; PTP is not locked on this box (state {state})", True
+        if offset is None:
+            return "; PTP clock offset could not be read", False
+        delay = data.get("mean_path_delay_ns")
+        path = "" if delay is None else f", path delay {delay / 1000.0:.0f} us"
+        return f"; PTP clock offset {offset / 1000.0:+.1f} us{path}", abs(offset) / 1000.0 > PTP_OFFSET_WARN_US
+
     def _timing(self, ev: dict) -> None:
         self.timing = ev
         now = time.monotonic()
@@ -204,11 +238,12 @@ class RearReceiver:
             return
         self._last_timing_log = now
         delay = self.cfg.dba.rear_delay_ms
+        clock, clock_bad = self._clock_note()
         logger.log(
-            logging.WARNING if trouble else logging.INFO,
+            logging.WARNING if trouble or clock_bad else logging.INFO,
             "[aes67] rear timing: plays %.2f ms after the front DAC, plus the %.2f ms DBA delay setting (%s; off by at "
             "most %.2f ms); spare time %s ms; queue %.0f ms; clock difference %.0f ppm; lost %.0f ms, late %.0f ms, "
-            "jumps %d%s",
+            "jumps %d%s%s",
             ev["after_front_ms"],
             delay,
             "locked to the front DAC" if ev["locked"] else "NOT locked: the Master sends no DAC timing, so PTP time is used",
@@ -219,5 +254,6 @@ class RearReceiver:
             ev["lost_ms"],
             ev["late_ms"],
             ev["jumps"],
-            "" if self.ptp_locked() else "; PTP is not locked on this box",
+            clock,
+            _jump_note(ev),
         )

@@ -186,6 +186,14 @@ def render_ptp4l_config(
     )
 
 
+_started_manager: PTPManager | None = None
+
+
+def read_local_clock() -> dict | None:
+    """Fresh PTP reading for this box, for code that has no handle on the app's ``PTPManager``."""
+    return _started_manager.read_clock() if _started_manager is not None else None
+
+
 class PTPManager:
     """Manages ``ethtool -T`` capability probing and ``ptp4l`` / ``phc2sys`` daemons."""
 
@@ -291,6 +299,8 @@ class PTPManager:
 
     def start(self, cfg: PTPConfig, role: Literal["standalone", "master", "slave_dba"]) -> bool:
         """Start ``ptp4l`` and ``phc2sys`` if enabled and role is master/slave_dba."""
+        global _started_manager
+        _started_manager = self
         self.stop()
         iface = resolve_ptp_interface(cfg.interface)
         with self._lock:
@@ -403,23 +413,10 @@ class PTPManager:
         with self._lock:
             self._status.running = False
 
-    def poll_status(self) -> PTPStatus:
-        """Query ``pmc`` for live PTP lock state, GM ID, offset, and path delay."""
-        with self._lock:
-            running = self._ptp4l_proc is not None and self._ptp4l_proc.poll() is None
-            role = self._role
-            domain = self._domain
-
-        if not running:
-            with self._lock:
-                self._status.running = False
-                if self._status.lock_state not in ("FALLBACK", "UNLOCKED"):
-                    self._status.lock_state = "UNLOCKED"
-                self._status.last_updated = time.time()
-                return PTPStatus(**asdict(self._status))
-
+    @staticmethod
+    def _query_pmc(domain: int) -> dict:
+        """Ask the local ``ptp4l`` for its current data sets. Empty when it cannot be read."""
         pmc_bin = _find_bin("pmc")
-        parsed: dict = {}
         if pmc_bin:
             try:
                 res = subprocess.run(
@@ -440,9 +437,35 @@ class PTPManager:
                     check=False,
                 )
                 if res.returncode == 0:
-                    parsed = parse_pmc_output(res.stdout)
+                    return parse_pmc_output(res.stdout)
             except Exception as exc:
                 logger.debug("pmc poll failed: %s", exc)
+        return {}
+
+    def read_clock(self) -> dict | None:
+        """A fresh reading with nothing carried over from earlier polls. None when ``ptp4l`` is not running."""
+        with self._lock:
+            if self._ptp4l_proc is None or self._ptp4l_proc.poll() is not None:
+                return None
+            domain = self._domain
+        return self._query_pmc(domain)
+
+    def poll_status(self) -> PTPStatus:
+        """Query ``pmc`` for live PTP lock state, GM ID, offset, and path delay."""
+        with self._lock:
+            running = self._ptp4l_proc is not None and self._ptp4l_proc.poll() is None
+            role = self._role
+            domain = self._domain
+
+        if not running:
+            with self._lock:
+                self._status.running = False
+                if self._status.lock_state not in ("FALLBACK", "UNLOCKED"):
+                    self._status.lock_state = "UNLOCKED"
+                self._status.last_updated = time.time()
+                return PTPStatus(**asdict(self._status))
+
+        parsed = self._query_pmc(domain)
 
         with self._lock:
             self._status.running = True

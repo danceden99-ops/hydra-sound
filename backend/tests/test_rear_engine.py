@@ -238,7 +238,7 @@ def test_renderer_uses_the_engine_and_falls_back(monkeypatch) -> None:
     class FakeReceiver:
         streaming = False
 
-        def __init__(self, cfg, stream, on_event, ptp_locked) -> None:
+        def __init__(self, cfg, stream, on_event, read_clock) -> None:
             self.on_event = on_event
 
         def start(self) -> None:
@@ -307,7 +307,7 @@ def test_unchanged_settings_do_not_rewrite_files(tmp_path, monkeypatch) -> None:
 def test_engine_config_survives_the_trip_through_json(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
     cfg = _slave_cfg()
-    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, lambda: True)
+    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, lambda: {"port_state": "SLAVE", "offset_ns": -4668.0, "mean_path_delay_ns": 150371.0})
     parsed = EngineConfig(**json.loads(rec._args()))
     assert parsed.chunk == rear_receiver.start_chunk(parsed.rate)
     assert parsed.camilla[-1] == str(tmp_path / "camilladsp.yml")
@@ -315,3 +315,44 @@ def test_engine_config_survives_the_trip_through_json(tmp_path, monkeypatch) -> 
     assert f"chunksize: {parsed.chunk}" in text
     assert "$" not in text
 
+
+
+@pytest.mark.parametrize(
+    ("data", "text", "bad"),
+    [
+        ({"port_state": "SLAVE", "offset_ns": -4668.0, "mean_path_delay_ns": 150371.0}, "-4.7 us, path delay 150 us", False),
+        ({"port_state": "SLAVE", "offset_ns": 900000.0}, "+900.0 us", True),
+        ({"port_state": "LISTENING"}, "not locked on this box (state LISTENING)", True),
+        ({}, "could not be read", False),
+        (None, "not running", True),
+    ],
+)
+def test_timing_line_reports_the_ptp_clock(data, text, bad) -> None:
+    cfg = _slave_cfg()
+    rec = rear_receiver.RearReceiver(cfg, cfg.renderers.aes67.stream(), lambda _k: None, lambda: data)
+    note, warn = rec._clock_note()
+    assert text in note
+    assert warn is bad
+
+
+def test_clock_line_reports_how_noisy_its_readings_were() -> None:
+    line = ClockLine(RATE, 20.0)
+    for i in range(10):
+        line.add(i * RATE, float(i))
+    line.take_noise()
+    line.add(10 * RATE, 10.002)  # 2 ms off, still accepted
+    line.add(11 * RATE, 11.010)  # 10 ms off, refused
+    worst, refused = line.take_noise()
+    assert worst == pytest.approx(0.010, abs=0.001)
+    assert refused == 1
+    assert line.take_noise() == (0.0, 0)
+
+
+def test_timing_line_describes_jumps() -> None:
+    ev = {"jump_ms": [1.4, -1.2], "front_noise_ms": 0.8, "dac_noise_ms": 0.3,
+          "front_refused": 1, "dac_refused": 0, "clock_ppm": -12.0}
+    note = rear_receiver._jump_note(ev)
+    assert "jump sizes +1.40, -1.20 ms" in note
+    assert "Master reports 0.80 ms (1 refused)" in note
+    assert "-12 ppm" in note
+    assert rear_receiver._jump_note({}) == ""

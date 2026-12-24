@@ -77,6 +77,7 @@ class ClockLine:
         self.window_s = window_s
         self.limit_s = limit_s
         self.reset()
+        self.take_noise()
 
     def reset(self) -> None:
         self.pts: deque[tuple[float, float]] = deque()  # (frames, time - frames / rate)
@@ -86,12 +87,21 @@ class ClockLine:
         self.off = 0
         self.ready = False
 
+    def take_noise(self) -> tuple[float, int]:
+        """(furthest reading from the line in seconds, readings refused) since the last call."""
+        noise = (getattr(self, "worst", 0.0), getattr(self, "refused", 0))
+        self.worst, self.refused = 0.0, 0
+        return noise
+
     def add(self, frames: float, t: float) -> bool:
         """Add a reading; True when the line had to start over because the clock jumped."""
         jumped = False
         res = t - frames / self.rate
-        if self.ready and abs(res - self._res(frames)) > self.limit_s:
+        miss = abs(res - self._res(frames)) if self.ready else 0.0
+        self.worst = max(self.worst, miss)
+        if miss > self.limit_s:
             self.off += 1
+            self.refused += 1
             if self.off < 3:
                 return False  # a single bad reading
             self.reset()
@@ -252,7 +262,17 @@ class Engine:
         return (self._clock_ns() - self.origin_ns) / 1e9
 
     def _new_stats(self) -> None:
-        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0}
+        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": []}
+        self.clock_mark = self._clock_pair()
+
+    def _clock_pair(self) -> tuple[int, int]:
+        """This box's (PTP-steered clock, untouched crystal clock), to see how much the first is being pushed."""
+        raw = getattr(time, "CLOCK_MONOTONIC_RAW", None)
+        return self._clock_ns(), time.clock_gettime_ns(raw) if raw is not None else time.monotonic_ns()
+
+    def _clock_ppm(self) -> float | None:
+        steered, raw = (a - b for a, b in zip(self._clock_pair(), self.clock_mark, strict=True))
+        return round((steered - raw) / raw * 1e6, 1) if raw > 1_000_000_000 else None
 
     def _open_sockets(self) -> list[socket.socket]:
         socks = []
@@ -373,6 +393,7 @@ class Engine:
         if self.pos is None or abs(err) > SNAP_S:
             if self.pos is not None:
                 self.st["snaps"] += 1
+                self.st["jumped"].append(round(err * 1000, 2))
             self.pos = want  # when this goes back, played (cleared) frames read as silence: a short pause
             err = 0.0
         self.st["err"].append(err)
@@ -432,6 +453,8 @@ class Engine:
         if self.st["slack"] is not None:
             self.least_slack = min(self.least_slack, self.st["slack"])
         err = self.st["err"]
+        front_noise, front_refused = self.front.take_noise()
+        dac_noise, dac_refused = self.dac.take_noise()
         self.emit(
             ev="timing",
             after_front_ms=round(self.cfg.offset_ms + self.extra * 1000, 2),
@@ -444,6 +467,12 @@ class Engine:
             lost_ms=round(self.st["lost"] * 1000 / self.cfg.rate, 1),
             late_ms=round(self.st["late"] * 1000 / self.cfg.rate, 1),
             jumps=self.st["snaps"],
+            jump_ms=sorted(self.st["jumped"], key=abs, reverse=True)[:6],
+            front_noise_ms=round(front_noise * 1000, 2),
+            dac_noise_ms=round(dac_noise * 1000, 2),
+            front_refused=front_refused,
+            dac_refused=dac_refused,
+            clock_ppm=self._clock_ppm(),
         )
         self._new_stats()
 
