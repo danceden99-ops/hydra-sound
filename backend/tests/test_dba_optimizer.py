@@ -121,3 +121,44 @@ def test_api_optimize_save_rerun_and_check(tmp_path, monkeypatch) -> None:
         check = client.post("/api/dba/optimize/verify", json={"uuid": "d", "side": "left"})
         assert check.status_code == 200, check.text
         assert check.json()["result"]["matches"]
+
+
+@pytest.mark.parametrize("label", ["None", "No timing reference", "", None])
+def test_sweeps_without_a_timing_reference_are_refused(label) -> None:
+    good = {"timingReference": "Acoustic reference"}
+    with pytest.raises(ValueError, match="REW made the right and rear sweeps without a timing reference"):
+        opt.check_timing({"left": good, "right": {"timingReference": label}, "rear": {"timingReference": label}})
+    assert opt.check_timing({"left": good, "right": good, "rear": good}) == []
+
+
+def test_mixed_or_unknown_timing_is_a_warning() -> None:
+    a, b = {"timingReference": "Acoustic reference"}, {"timingReference": "Loopback"}
+    assert "different timing references" in opt.check_timing({"left": a, "right": a, "rear": b})[0]
+    assert "different timing offsets" in opt.check_timing({"left": a, "right": a, "rear": {**a, "timingOffset": 0.001}})[0]
+    assert "does not say" in opt.check_timing({"left": a, "right": a, "rear": {}})[0]
+
+
+def test_api_refuses_untimed_sweeps_and_keeps_the_saved_ones(tmp_path, monkeypatch) -> None:
+    sweeps, label = dict(zip("abc", _room())), {"now": "Acoustic reference"}
+
+    async def fake_ir(self, uuid: str) -> dict:
+        return {**_payload(sweeps[uuid]), "timingReference": label["now"], "timingOffset": 0.0}
+
+    async def fake_list(self) -> list:
+        return [{"uuid": "a", "signalToNoisedB": 23.4}, {"uuid": "b", "signalToNoisedB": 26.0}, {"uuid": "c", "signalToNoisedB": 8.2}]
+
+    monkeypatch.setattr(REWClient, "get_impulse_response", fake_ir)
+    monkeypatch.setattr(REWClient, "list_measurements", fake_list)
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    body = {"left_uuid": "a", "right_uuid": "b", "rear_uuid": "c"}
+    with TestClient(app) as client:
+        first = client.post("/api/dba/optimize", json=body).json()
+        assert first["saved"]["timing"] == {"left": "Acoustic reference", "right": "Acoustic reference", "rear": "Acoustic reference"}
+        noisy = [w for w in first["result"]["warnings"] if "noisy" in w]
+        assert len(noisy) == 1 and "rear sweep is noisy (8 dB" in noisy[0]
+        again = client.post("/api/dba/optimize", json={"use_saved": True}).json()
+        assert noisy[0] in again["result"]["warnings"]
+        label["now"] = "None"
+        refused = client.post("/api/dba/optimize", json=body)
+        assert refused.status_code == 400 and "acoustic timing reference" in refused.json()["detail"]
+        assert client.get("/api/dba/optimize/saved").json()["saved"] == first["saved"]

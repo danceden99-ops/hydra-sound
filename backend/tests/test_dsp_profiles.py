@@ -315,3 +315,62 @@ def test_six_output_buses_are_allowed() -> None:
     cfg.outputs.append(OutputBusConfig(id="bus7", name="B7"))
     with pytest.raises(ValueError, match="between 1 and 6"):
         HydraConfig.model_validate(cfg.model_dump())
+
+
+def test_linked_followers_change_with_the_line_input(tmp_path) -> None:
+    from app.audio.profile_switch import followers_left_alone
+
+    sw, store, _ = _switcher(tmp_path, _cfg())
+    told = []
+
+    async def propagate(profile_id: str) -> list:
+        await asyncio.sleep(0.01)  # the network
+        told.append(profile_id)
+        return []
+
+    sw.state.cluster_manager = SimpleNamespace(propagate_profile_change=propagate)
+    sw.state.profile_switcher = sw
+
+    async def run() -> None:
+        await sw.on_input("input", "spdif", store.get())
+        assert told == []  # the sound does not wait for the followers
+        await sw._follow_task
+        assert told == ["home_theater"]
+        await sw.on_input("input", "spdif", store.get())  # already there: nothing to tell
+        await sw._follow_task
+        assert told == ["home_theater"]
+        await sw.on_input("release", None, store.get())
+        await sw._follow_task
+        assert told == ["home_theater", "music"]
+        with followers_left_alone(sw.state):  # a latency or confidence test
+            await sw.on_input("input", "spdif", store.get())
+        await sw._follow_task
+        assert told == ["home_theater", "music"]
+        assert sw.leave_followers is False
+
+        # Input switched on and off quickly: the followers end where the Leader ends.
+        await sw.on_input("release", None, store.get())
+        await asyncio.sleep(0)
+        await sw.on_input("input", "spdif", store.get())
+        await sw.on_input("release", None, store.get())
+        await sw._follow_task
+        assert told[-1] == "music"
+
+    asyncio.run(run())
+
+
+def test_a_follower_that_fails_does_not_stop_the_next_switch(tmp_path, caplog) -> None:
+    sw, store, _ = _switcher(tmp_path, _cfg())
+
+    async def broken(profile_id: str) -> list:
+        raise OSError("no route")
+
+    sw.state.cluster_manager = SimpleNamespace(propagate_profile_change=broken)
+
+    async def run() -> None:
+        new = await sw.on_input("input", "spdif", store.get())
+        await sw._follow_task
+        assert new.profiles.active_id == "home_theater"
+
+    asyncio.run(run())
+    assert "after an input change failed: no route" in caplog.text

@@ -696,7 +696,7 @@ export function mount(el) {
         "div",
         { class: "note", id: "optimizer" },
         h("h3", {}, "Delay optimizer"),
-        h("p", { class: "muted small" }, "Needs three sweeps at the listening position, all with the same acoustic timing reference and the same volume, with Room EQ bypassed: front left and front right with the rear sub muted, and the rear sub alone with the mains muted."),
+        h("p", { class: "muted small" }, "Needs three sweeps at the listening position, all with the same acoustic timing reference (Hydra refuses sweeps without one) and the same volume, with Room EQ bypassed: front left and front right with the rear sub muted, and the rear sub alone with the mains muted."),
         h("div", { class: "fields" }, field("Front left + front subs", selL), field("Front right + front subs", selR), field("Rear sub alone", selRear)),
         h("h4", {}, "Rear settings during the rear sweep"),
         h("p", { class: "muted small" }, "Filled with the settings in use now (0 ms, 0 dB, normal if the wizard set the rear sub for its sweep). Change them if the sweep was taken at other settings, or the result will be wrong."),

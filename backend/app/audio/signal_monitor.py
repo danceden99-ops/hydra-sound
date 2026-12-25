@@ -59,7 +59,8 @@ class SignalMonitor:
 
     ``expect_audio`` returns a short description of why audio is expected (e.g. the
     playing source), or "" when silence is normal; the warning is only logged when it
-    returns something. ``hint`` is appended to the warning to name the likely cause.
+    returns something. Only silence since audio became expected counts, not the idle time before
+    a track starts. ``hint`` is appended to the warning to name the likely cause.
     """
 
     def __init__(
@@ -83,6 +84,7 @@ class SignalMonitor:
         self._lock = threading.Lock()
         self._next_measure = 0.0
         self._silent_since: float | None = None
+        self._missing_since: float | None = None  # silent although audio is expected
         self._warned = False
         self._next_repeat = 0.0
         self._ever_signal = False
@@ -107,33 +109,39 @@ class SignalMonitor:
                         "%s: audio present again (peak %.1f dBFS) after %.0f s of silence.",
                         self.label,
                         level,
-                        now - (self._silent_since or now),
+                        now - (self._missing_since or self._silent_since or now),
                     )
                 elif not self._ever_signal:
                     self._log.info("%s: audio present (peak %.1f dBFS).", self.label, level)
                 self._ever_signal = True
                 self._silent_since = None
+                self._missing_since = None
                 self._warned = False
                 return
             if self._silent_since is None:
                 self._silent_since = now
+            why = self.expect_audio()
+            if not why:
+                self._missing_since = None
+                return
+            if self._missing_since is None:
+                self._missing_since = now
             due = not self._warned or now >= self._next_repeat
-            if due and now - self._silent_since >= self.warn_after_s:
-                why = self.expect_audio()
-                if why:
-                    self._warned = True
-                    self._next_repeat = now + REPEAT_S
-                    self._log.error(
-                        "%s: only digital silence for %.0f s while %s.%s",
-                        self.label,
-                        now - self._silent_since,
-                        why,
-                        f" {self.hint}" if self.hint else "",
-                    )
+            if due and now - self._missing_since >= self.warn_after_s:
+                self._warned = True
+                self._next_repeat = now + REPEAT_S
+                self._log.error(
+                    "%s: only digital silence for %.0f s while %s.%s",
+                    self.label,
+                    now - self._missing_since,
+                    why,
+                    f" {self.hint}" if self.hint else "",
+                )
 
     def reset(self) -> None:
         with self._lock:
             self._silent_since = None
+            self._missing_since = None
             self._warned = False
             self._ever_signal = False
             self.peak_dbfs = -math.inf

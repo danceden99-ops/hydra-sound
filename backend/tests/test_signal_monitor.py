@@ -139,3 +139,30 @@ def test_slave_receiving_status_matches_what_slaves_report() -> None:
 
     assert aes67_receiving("connected") and aes67_receiving("RX active")
     assert not any(aes67_receiving(s) for s in ("advertising", "error", "", None))
+
+
+def test_idle_time_before_a_track_is_not_silence(caplog) -> None:
+    """Log of 2026-12-25: "only digital silence for 3251 s" the moment Qobuz started."""
+    clock = Clock()
+    m, state = _monitor(clock, playing="")
+    caplog.set_level(logging.INFO, logger="app.audio.signal_monitor")
+
+    def silence(seconds: int) -> None:
+        for _ in range(seconds * 10):
+            m.feed(b"\x00" * 768, 4)
+            clock.t += 0.1
+
+    silence(600)
+    state["why"] = "qobuz is playing"
+    silence(5)
+    m.feed(_pcm(0.5, 4), 4)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    # Paused, then playing without any sound: that is still reported, counted from play.
+    state["why"] = ""
+    clock.t += 0.1
+    silence(600)
+    state["why"] = "qobuz is playing"
+    silence(12)
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and "only digital silence for 10 s while qobuz is playing" in errors[0]

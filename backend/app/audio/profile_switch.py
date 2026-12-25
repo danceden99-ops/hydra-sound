@@ -7,17 +7,36 @@ Triggers:
 * a line input is selected (web UI or IR): the profile mapped to its type (analog / S/PDIF);
 * the input is released: the default profile (Music);
 * manual (web UI selector, IR "profile" key): any profile, held until the input changes.
+
+Linked followers change along. For a manual switch the caller tells them (it reports the result);
+for an input switch this module does, in the background, so a slow follower never delays the sound.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 
 from app.audio import profiles as prof
 from app.config import HydraConfig
 
 logger = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def followers_left_alone(state) -> Iterator[None]:
+    """Hydra's own tests release and select the line input too: that must not switch the followers."""
+    switcher = getattr(state, "profile_switcher", None)
+    before = getattr(switcher, "leave_followers", False)
+    if switcher is not None:
+        switcher.leave_followers = True
+    try:
+        yield
+    finally:
+        if switcher is not None:
+            switcher.leave_followers = before
 
 
 class ProfileSwitcher:
@@ -27,6 +46,9 @@ class ProfileSwitcher:
         self._reactivating = False  # a manual switch is restarting the line input itself
         self.last_reason = ""
         self._input_hold = False  # muted while a line input is being selected or released
+        self.leave_followers = False
+        self._follow_target = ""  # newest profile the followers still have to hear about
+        self._follow_task: asyncio.Task | None = None
         volume = getattr(state, "volume_controller", None)
         if volume is not None:
             volume.level_rule = self._volume_rule
@@ -153,6 +175,22 @@ class ProfileSwitcher:
         except Exception as exc:
             logger.warning("DSP profile: push to Slave %s failed (the 30 s resync retries): %s", cur.dba.paired_slave_ip, exc)
 
+    def _tell_followers(self, profile_id: str) -> None:
+        if self.leave_followers or getattr(self.state, "cluster_manager", None) is None:
+            return
+        self._follow_target = profile_id
+        if self._follow_task is None or self._follow_task.done():
+            self._follow_task = asyncio.create_task(self._follow())
+
+    async def _follow(self) -> None:
+        """One switch at a time; when the input changes again meanwhile, only the newest counts."""
+        while self._follow_target:
+            target, self._follow_target = self._follow_target, ""
+            try:
+                await self.state.cluster_manager.propagate_profile_change(target)
+            except Exception as exc:
+                logger.warning("Cluster profile propagation after an input change failed: %s", exc)
+
     # ------------------------------------------------------------------ line input hooks
     async def on_input(self, event: str, input_type: str | None, cfg: HydraConfig) -> HydraConfig:
         """Called by the line input when it is selected ("input") or released ("release").
@@ -188,6 +226,8 @@ class ProfileSwitcher:
             new = await self._save_switch(target, reason, live)
             if new is None:
                 return cfg
+            if switched:
+                self._tell_followers(target)
             if event == "input" and switched:
                 # The streaming path (alsa_cdsp template, asound.conf with/without the DBA tee)
                 # must match the new profile before the input bridge opens hydra_dba_out.

@@ -3447,22 +3447,24 @@ def _dba_optimizer_path(state) -> Path:
     return _dba_sweeps_dir(state) / "optimizer.npz"
 
 
-async def _fetch_impulses(rew_url: str, wanted: dict[str, str]) -> dict:
+async def _fetch_impulses(rew_url: str, wanted: dict[str, str]) -> tuple[dict, dict]:
+    """The sweeps' impulse responses, and what else REW says about each (timing reference)."""
     import httpx
     from app.audio.dba_optimizer import decode_impulse
     from app.audio.rew_client import REWClient, normalize_rew_base_url
 
     client = REWClient(normalize_rew_base_url(rew_url))
-    out = {}
+    out, info = {}, {}
     for name, uuid in wanted.items():
         try:
             payload = await client.get_impulse_response(uuid)
             out[name] = await asyncio.to_thread(decode_impulse, payload)
+            info[name] = {k: v for k, v in payload.items() if k != "data"}
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise HTTPException(
                 status_code=502, detail=f"Could not get the {name} sweep's impulse response from REW: {exc}"
             ) from exc
-    return out
+    return out, info
 
 
 @router.get("/dba/optimize/saved")
@@ -3476,7 +3478,15 @@ async def get_dba_optimizer_saved(request: Request) -> dict:
 @router.post("/dba/optimize")
 async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
     """Search rear delay, trim and polarity using front-left, front-right and rear-only sweeps."""
-    from app.audio.dba_optimizer import load_sweeps, optimize, save_sweeps
+    import httpx
+    from app.audio.dba_optimizer import (
+        check_noise,
+        check_timing,
+        load_sweeps,
+        optimize,
+        save_sweeps,
+    )
+    from app.audio.rew_client import REWClient
 
     state = request.app.state
     path = _dba_optimizer_path(state)
@@ -3489,8 +3499,19 @@ async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
         ids = {"left": payload.left_uuid, "right": payload.right_uuid, "rear": payload.rear_uuid}
         if not all(ids.values()) or len(set(ids.values())) != 3:
             raise HTTPException(status_code=400, detail="Choose three different sweeps: left, right and rear sub alone.")
-        sweeps = await _fetch_impulses(payload.rew_url, ids)
+        sweeps, info = await _fetch_impulses(payload.rew_url, ids)
+        try:
+            sweep_warnings = check_timing(info)
+        except ValueError as exc:
+            logger.warning("DBA optimizer: sweeps refused: %s", exc)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            sweep_warnings += check_noise(await REWClient(payload.rew_url).list_measurements(), ids)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("DBA optimizer: REW gave no noise figures: %s", exc)
         meta = {
+            "timing": {name: str(d.get("timingReference", "")) for name, d in info.items()},
+            "sweep_warnings": sweep_warnings,
             "titles": {"left": payload.left_title, "right": payload.right_title, "rear": payload.rear_title},
             "reference": {
                 "delay_ms": payload.rear_delay_ms,
@@ -3503,12 +3524,14 @@ async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
         result = await asyncio.to_thread(optimize, sweeps["left"], sweeps["right"], sweeps["rear"], meta["reference"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result["warnings"] = [*meta.get("sweep_warnings", []), *result["warnings"]]
     if not payload.use_saved:
         await asyncio.to_thread(save_sweeps, path, sweeps, meta)
     logger.info(
-        "DBA optimizer: sweeps=%s rear measured at delay=%.2fms trim=%+.1fdB inverted=%s -> "
+        "DBA optimizer: sweeps=%s timing=%s rear measured at delay=%.2fms trim=%+.1fdB inverted=%s -> "
         "recommended delay=%.2fms (%.2f-%.2f about as good) trim=%+.1fdB inverted=%s; unevenness off=%.2f now=%.2f predicted=%.2f%s",
         meta["titles"],
+        meta.get("timing", "unknown"),
         meta["reference"]["delay_ms"],
         meta["reference"]["trim_db"],
         meta["reference"]["inverted"],
@@ -3535,7 +3558,7 @@ async def verify_dba_optimizer(payload: DBAOptimizeVerifyRequest, request: Reque
     if not saved:
         raise HTTPException(status_code=400, detail="Run the optimizer first.")
     sweeps, meta = saved
-    measured = (await _fetch_impulses(payload.rew_url, {"check": payload.uuid}))["check"]
+    measured = (await _fetch_impulses(payload.rew_url, {"check": payload.uuid}))[0]["check"]
     applied = {
         "delay_ms": cfg.dba.rear_delay_ms,
         "trim_db": cfg.dba.absorption_trim_db,

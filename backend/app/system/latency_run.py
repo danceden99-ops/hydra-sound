@@ -259,6 +259,12 @@ class LatencyTest:
 
     # ------------------------------------------------------------------ settings
     async def _use(self, cfg: HydraConfig, line_on: bool) -> None:
+        from app.audio.profile_switch import followers_left_alone
+
+        with followers_left_alone(self.state):
+            await self._use_now(cfg, line_on)
+
+    async def _use_now(self, cfg: HydraConfig, line_on: bool) -> None:
         from app.api import routes
         from app.main import sync_multichannel_runtime
 

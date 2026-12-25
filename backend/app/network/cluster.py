@@ -524,6 +524,7 @@ class ClusterManager:
                 res = await client.post(url, json={"id": profile_id})
                 ok = res.status_code == 200
                 if ok:
+                    cfg = self._store.get()  # settings may have changed while the follower answered
                     for i, f in enumerate(cfg.cluster.known_followers):
                         if f.uuid == follower_uuid:
                             cfg.cluster.known_followers[i] = f.model_copy(

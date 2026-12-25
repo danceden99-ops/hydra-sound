@@ -35,6 +35,7 @@ DECAY_WEIGHT = 0.3  # score points per dB of late energy
 BOOST_PENALTY = 0.02  # score points per dB of rear trim above 0 dB (excursion and headroom)
 DELAY_RANGE_MS = (0.0, 45.0)
 TRIM_RANGE_DB = (-6.0, 6.0)
+LOW_SNR_DB = 15.0  # REW's own figure; good sweeps in a quiet room gave 23-26 dB
 NEAR_SCORE = 0.1  # delays within this much of the best are "about as good"
 
 
@@ -58,6 +59,53 @@ def decode_impulse(payload: dict[str, Any]) -> Impulse:
     if not raw or len(raw) % 4:
         raise ValueError("REW returned an empty or damaged impulse response")
     return trim_impulse(Impulse(np.frombuffer(raw, ">f4").astype(np.float64), fs, t0))
+
+
+def _no_timing(label: str) -> bool:
+    """REW's words for a sweep without a timing reference: "None", "No timing reference"."""
+    text = label.strip().lower()
+    return text in ("", "none") or text.startswith("no ")
+
+
+def check_timing(payloads: dict[str, dict[str, Any]]) -> list[str]:
+    """Refuse sweeps whose arrival times mean nothing (ValueError); returns warnings.
+
+    Without a timing reference REW puts time zero at each sweep's own peak, so the rear delay
+    found from such sweeps is wrong and nothing in the result shows it.
+    """
+    labels = {n: str(p["timingReference"] or "") for n, p in payloads.items() if "timingReference" in p}
+    bad = [n for n, label in labels.items() if _no_timing(label)]
+    if bad:
+        which = " and ".join([", ".join(bad[:-1]), bad[-1]] if len(bad) > 1 else bad)
+        raise ValueError(
+            f"REW made the {which} sweep{'s' if len(bad) > 1 else ''} without a timing reference, so the rear delay "
+            "cannot be worked out. In REW's Measure window set the timing to the acoustic timing reference, "
+            "then take all three sweeps again."
+        )
+    if len(labels) < len(payloads):
+        return ["This REW version does not say whether the sweeps have a timing reference. Check that all three do."]
+    warnings = []
+    if len({label.strip().lower() for label in labels.values()}) > 1:
+        listed = ", ".join(f"{n}: {label}" for n, label in labels.items())
+        warnings.append(f"The sweeps use different timing references ({listed}). Take all three with the same one.")
+    offsets = [float(p.get("timingOffset") or 0.0) for p in payloads.values()]
+    if max(offsets) - min(offsets) > 1e-6:
+        warnings.append("The sweeps were taken with different timing offsets in REW. Take all three with the same one.")
+    return warnings
+
+
+def check_noise(measurements: list[dict[str, Any]], wanted: dict[str, str]) -> list[str]:
+    """Warn about sweeps REW itself calls noisy. ``wanted``: sweep name -> measurement uuid."""
+    warnings = []
+    for name, uuid in wanted.items():
+        row = next((m for m in measurements if m.get("uuid") == uuid), {})
+        snr = row.get("signalToNoisedB")
+        if isinstance(snr, (int, float)) and snr < LOW_SNR_DB:
+            warnings.append(
+                f"The {name} sweep is noisy ({snr:.0f} dB signal to noise, good ones are above 20). "
+                "Sweep again in a quieter room, or a little louder."
+            )
+    return warnings
 
 
 def trim_impulse(ir: Impulse) -> Impulse:

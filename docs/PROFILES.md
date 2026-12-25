@@ -34,6 +34,8 @@ Crossover roles and filters, bus destinations (channel pairs, AES67 groups) and 
   - the IR **profile key**, which cycles through the profiles (FLIRC: F9; GPIO: learn "DSP profile" under Configure → Remote).
   - A manual choice holds until an input is selected or released.
 
+**Linked followers** (Configure → Cluster Manager → Profile linkage) change with every one of these switches. Hydra's own Latency and Confidence Tests do not switch them.
+
 A switch while streaming restarts the players, as an EQ change does. A switch while a line input plays restarts the input.
 
 ## Home theater setup (lip-sync)

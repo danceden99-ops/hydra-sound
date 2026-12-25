@@ -221,6 +221,7 @@ class AudioHold:
 
     async def hold(self, follower_url: str = "") -> None:
         from app.api import routes
+        from app.audio.profile_switch import followers_left_alone
 
         cfg = self.state.config_store.get()
         line = self.state.orchestrator.renderers.get("usb_input")
@@ -232,16 +233,19 @@ class AudioHold:
             self.file().write_text(json.dumps({"line_on": line_on, "profile": profile, "follower_url": follower_url}), encoding="utf-8")
         self.held = True
         if line_on:
-            await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=False), self._request())
+            with followers_left_alone(self.state):
+                await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=False), self._request())
         await asyncio.to_thread(self.state.orchestrator.stop_all)
 
     async def put_back(self) -> None:
         """Line input and profile as the file says; the file goes once they are back."""
         from app.api import routes
+        from app.audio.profile_switch import followers_left_alone
 
         saved = json.loads(self.file().read_text(encoding="utf-8"))
         if saved["line_on"]:
-            await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=True), self._request())
+            with followers_left_alone(self.state):
+                await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=True), self._request())
         if saved["profile"] and self.state.config_store.get().profiles.active_id != saved["profile"]:
             await self.state.profile_switcher.activate(saved["profile"], "after a confidence test")
         self.file().unlink()
