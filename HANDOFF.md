@@ -1,28 +1,29 @@
 # Hydra Sound - Next Session Handoff
 
 Read this with [SESSION.md](SESSION.md) when starting a fresh chat.  
-**Updated:** 2026-12-24 for **`v7.1.0`**.
+**Updated:** 2026-12-25 for **`v7.2.0`**.
 
 ---
 
 ## Where things stand
 
 - `v7.0.1` is tagged and installed on the Master (`35ad56f`). Its built-in Latency Test passed on the real 16i16 in all three modes (2026-12-24), so the line input through Hydra works there.
-- **Unreleased, not committed (2026-12-25, user request):** the program log is now always kept in memory (last 2000 lines, about 0.4 MB); **Maintain → Logs & health → Keep the log on disk** (stored as `system.logging_enabled`) also writes it to `hydrasound.log`. Before this, "off" kept no log at all. Health events are now always logged. Tests and UI checks passed in the cloud; wait for the user's approval to commit.
-- **Unreleased, not committed (2026-12-25, user request):** the Cluster page shows each follower's audio output and Ready / Error (`app/network/output_status.py`); the Leader logs `follower status:` lines on change (errors as warnings). Followers must be updated to report it. It sees only whether the card is present and the AES67 receiver's status, not whether a DAC or amplifier is switched on. Not tried on hardware.
-- **Unreleased, not committed (2026-12-25, user request):** Home Assistant push has `sensor.<prefix>_profile` and a `profile` attribute; `docs/HOME_ASSISTANT_API_GUIDE.md` section 6 shows switching Music / Home Theater. Also fixed: the health sensor sent a whole object as its state. Not tried against a real Home Assistant.
-- **Unreleased, not committed (2026-12-25, user request):** `POST /api/remote/<action>` presses any IR action over the network (same handler as IR, `app/main.py`); `profile_cycle` now also updates linked followers. `docs/SOFABATON.md` explains the Sofabaton X2 setup. Not tried with a real X2. Run the full test suite before committing.
-- **Unreleased, not committed (2026-12-25, user request):** the downloaded log has a Latency section (`app/system/latency_report.py`): last Latency Test (kept in `latency_results.json` beside the config, from the next test on), live DAC rate/period/buffer, and output delays. **Reminder, later:** line input mode and each AES67 subwoofer's timing from the follower (needs followers to send more). Run the full test suite before committing.
+- **In `v7.2.0` (2026-12-25):** the program log is now always kept in memory (last 2000 lines, about 0.4 MB); **Maintain → Logs & health → Keep the log on disk** (stored as `system.logging_enabled`) also writes it to `hydrasound.log`. Before this, "off" kept no log at all. Health events are now always logged.
+- **In `v7.2.0` (2026-12-25):** the Cluster page shows each follower's audio output and Ready / Error (`app/network/output_status.py`); the Leader logs `follower status:` lines on change (errors as warnings). Followers must be updated to report it. It sees only whether the card is present and the AES67 receiver's status, not whether a DAC or amplifier is switched on. Not tried on hardware.
+- **In `v7.2.0` (2026-12-25):** Home Assistant push has `sensor.<prefix>_profile` and a `profile` attribute; `docs/HOME_ASSISTANT_API_GUIDE.md` section 6 shows switching Music / Home Theater. Also fixed: the health sensor sent a whole object as its state. Not tried against a real Home Assistant.
+- **In `v7.2.0` (2026-12-25):** `POST /api/remote/<action>` presses any IR action over the network (same handler as IR, `app/main.py`); `profile_cycle` now also updates linked followers. `docs/SOFABATON.md` explains the Sofabaton X2 setup. Not tried with a real X2.
+- **In `v7.2.0` (2026-12-25):** the downloaded log has a Latency section (`app/system/latency_report.py`): last Latency Test (kept in `latency_results.json` beside the config, from the next test on), live DAC rate/period/buffer, and output delays. **Reminder, later:** line input mode and each AES67 subwoofer's timing from the follower (needs followers to send more).
+- **`v7.2.0` is pushed and tagged** (2026-12-25; release build not checked from the cloud; not yet installed). Followers on older versions must be updated for follower status and the confidence tests.
 - Maintain -> Confidence Tests (v7.2.0, 2026-12-25): AES67 network loop and ADAT loop between Leader and a Follower (30 s / 5 min / 1 h). Code: `backend/app/system/confidence.py`. Both units need the release. The ADAT loop has not run on hardware (the follower has no second 16i16).
 - **ADAT loopback PASSED (2026-12-25):** 10 h on the Master's 16i16, 24 bit / 96 kHz S/MUX, 4 channels, spare 35 ft Toslink (same brand and length as in the wall): 0 wrong samples, jumps, signal losses or USB/Pi errors; loop adds 15 samples (0.16 ms). Script: `scripts/adat_loopback_test.py`. In the wall: 1 coax and 2 Toslink (one Toslink idle, not yet proven: move the 6i6 to nanoDIGI link onto it before buying the second 16i16).
 - Master has a Scarlett 16i16 (4th Gen) and a Scarlett Solo (3rd Gen). The Solo is only there for the latency test.
 
-- **v7.1.0 (Audio Setup page) is released** (pushed and tagged 2026-12-24). Install it after the ADAT test; not yet run on the Pi. Data: `backend/app/layouts/`; page: `frontend/v2/views/configure/setup.js`; it saves only to `layouts.json` beside the config. No Switch button; no translator from a layout to Hydra settings yet.
+- **v7.1.0 (Audio Setup page) is released** (pushed and tagged 2026-12-24). Not yet seen on the Pi. Data: `backend/app/layouts/`; page: `frontend/v2/views/configure/setup.js`; it saves only to `layouts.json` beside the config. No Switch button; no translator from a layout to Hydra settings yet.
 
 ## Do next, in order
 
-1. **After `v7.1.0` is tagged and installed:** check **Configure → Audio Setup** against the real wiring.
-2. Then v7.2 (see project doc `claude/todo.md`; plan in `claude/system-plan.md`).
+1. **Install `v7.2.0`** on the Master and both followers; check the Cluster page, a 30 s AES67 confidence test, and Configure -> Audio Setup against the real wiring.
+2. **Build v7.3** (before the nanoDIGI can go): L+R mono per output bus; speaker EQ per output separate from room EQ; mute the HSU outputs if the 15 Hz low cut is missing; fixed calibrated movie level with mute and fade-in at every mode change. Values: project doc `claude/current-setup.md`. The tweeter PEQ (200 Hz +2.5 dB, 400 Hz +1.5 dB) compensates the 68 uF series capacitor, so it is speaker EQ. The crossover itself already exists. v7.4 (later): Pi 4 LFE/AES67 by mode, rear sub role, Switch button.
 3. **After the switch to the 16i16:** enter the Yamaha distances from section 6.1 of the local latency document and confirm them with the calibration helper. Not before.
 
 ## Measured latency (2026-12-24)

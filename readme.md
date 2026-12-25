@@ -8,7 +8,7 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v7.0.1)
+## Web interface (v7.2.0)
 
 Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, Confidence Tests, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
@@ -24,6 +24,7 @@ Since v6.4.0–v6.8.7 the interface also includes:
 - **Cluster Manager** (`v6.8.0+` / `v6.8.6`) — multi-unit LAN Leader/Follower discovery, clickable follower `ip:port` links, remote `Update app`, and automatic profile linkage/propagation. Each follower also shows its audio output device as **Ready** or **Error** (not connected, or the AES67 receiver cannot play), and the Leader writes it to its log when it changes (`[cluster] follower status:`). The follower needs a version with this too; older ones show "not reported".
 - **Consolidated `Network name`** (`v6.8.6`) — one RFC-1123 name set in **Configure → Network & DBA** drives `.local`/SSH, all 7 streaming renderers, and Cluster Manager.
 - **Discrete IR Commands** (`v6.8.6` / `v6.8.7`) — `Volume +/−`, `Mute (toggle)`, discrete `External Input ON/OFF`, and discrete `Profile: Music / Home Theater / Custom`.
+- **Follower output status** (`v7.2.0`) — the Cluster page shows each Follower's audio output and Ready or Error.
 - **Network remote buttons** — every IR action is also `POST /api/remote/<action>` (no body), for Sofabaton X2 and other IP remotes. Setup: [docs/SOFABATON.md](docs/SOFABATON.md).
 - **Read-Only AVR Calibration Helper** (`v6.8.7`) — optional alternate workflow in **Calibrate → Calibration Plan** for **Yamaha (RX-A/RX-V, auto-detects `Pattern_Sel`)** and **Denon/Marantz** AVRs: reads speaker distances and Lip Sync (never writes to the AVR) and shows a Before/After summary table for manual entry.
 - **Lengths** (DBA wizard room dimensions) default to **feet**; switch to meters under **Maintain → System → Length unit**.
