@@ -20,6 +20,12 @@ if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]]; then
   rm -rf "$TMP_DIR"
 fi
 
+# A Lite install (1 GB board) never compiles on the Pi: that runs out of memory.
+if [[ -f /etc/hydrasound/no-compile ]]; then
+  echo "ERROR: the prebuilt download failed, and this box does not build from source. Try again later." >&2
+  exit 1
+fi
+
 export HOME="${HOME:-/root}"
 apt-get update -qq
 apt-get install -y --no-install-recommends libasound2-dev pkg-config curl git build-essential

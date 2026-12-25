@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 import psutil
+from app.features import feature_available, renderer_conflict
 from app.renderers.base import RendererAdapter
 
 logger = logging.getLogger(__name__)
@@ -204,8 +205,19 @@ def get_installed_module_versions(
     return versions
 
 
+_INTERFACE_MODULES = ("scarlett2", "fcp")
+
+
+def module_offered(cfg, module_id: str) -> bool:
+    """False for a module the install profile leaves out (its source or Focusrite tool)."""
+    if module_id in _INTERFACE_MODULES:
+        return feature_available(cfg, "focusrite")
+    return renderer_conflict(cfg.system.install_profile, module_id) is None
+
+
 async def check_all_module_updates(
     renderers: dict[str, RendererAdapter],
+    cfg=None,
 ) -> list[dict[str, object]]:
     """Return installed vs latest upstream versions for all modular renderers + CamillaDSP."""
     results: list[dict[str, object]] = []
@@ -384,6 +396,8 @@ async def check_all_module_updates(
             "quality_note": "Optional FCP server for mixer/routing control on large 4th Gen Scarlett interfaces.",
         }
     )
+    if cfg is not None:
+        results = [m for m in results if module_offered(cfg, str(m["id"]))]
     return results
 
 
@@ -632,6 +646,11 @@ async def list_github_releases(repo: str, limit: int = 15) -> list[dict[str, obj
         return []
 
 
+_PROFILES_SINCE_74 = ("standard", "lite")
+# Release asset per install profile (hydra-sound-<name>.tar.gz); others use the full bundle.
+_RELEASE_BUNDLES = {"dba_slave": "arm64-dba-slave", "aes67_bridge": "arm64-aes67-bridge", "lite": "arm64-lite"}
+
+
 def install_github_release(repo: str, tag: str, install_profile: str = "full") -> dict[str, object]:
     """Checkout a selected GitHub release tag (or `main` branch) and reinstall requirements."""
     if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo.strip()):
@@ -639,6 +658,14 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
     clean_tag = tag.strip()
     if not re.match(r"^[A-Za-z0-9_.-]+$", clean_tag):
         return {"ok": False, "error": "Invalid release tag format."}
+
+    if install_profile in _PROFILES_SINCE_74 and clean_tag != "main":
+        version = version_tuple(clean_tag)
+        if version and tuple(version[:2]) < (7, 4):
+            return {
+                "ok": False,
+                "error": f"Releases before v7.4 do not know the {install_profile} profile; choose v7.4 or newer.",
+            }
 
     repo_root = Path(__file__).resolve().parents[3]
     remote_url = f"https://github.com/{repo.strip()}.git"
@@ -739,24 +766,8 @@ def install_github_release(repo: str, tag: str, install_profile: str = "full") -
                     logger.warning("%s bundle update timed out after %ss; continuing.", label, timeout)
 
             is_slim_profile = install_profile in ("dba_slave", "aes67_bridge")
-            bundle_name = (
-                "hydra-sound-arm64-dba-slave.tar.gz"
-                if install_profile == "dba_slave"
-                else (
-                    "hydra-sound-arm64-aes67-bridge.tar.gz"
-                    if install_profile == "aes67_bridge"
-                    else "hydra-sound-arm64-binaries.tar.gz"
-                )
-            )
-            bundle_label = (
-                "arm64-dba-slave"
-                if install_profile == "dba_slave"
-                else (
-                    "arm64-aes67-bridge"
-                    if install_profile == "aes67_bridge"
-                    else "arm64-binaries"
-                )
-            )
+            bundle_label = _RELEASE_BUNDLES.get(install_profile, "arm64-binaries")
+            bundle_name = f"hydra-sound-{bundle_label}.tar.gz"
             asset_url = (
                 f"https://github.com/{repo.strip()}/releases/download/"
                 f"{clean_tag}/{bundle_name}"

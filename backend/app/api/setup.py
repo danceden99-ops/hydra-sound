@@ -13,6 +13,7 @@ from app.audio.camilladsp import multichannel_config
 from app.audio.focusrite import load_focusrite_snapshot
 from app.audio.multichannel import fixed_rate
 from app.config import HydraConfig
+from app.features import feature_available
 from app.system.latency_run import LatencyTest, devices
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -153,10 +154,16 @@ def _in_use(cfg: HydraConfig) -> list[tuple[str, bool, object]]:
     return used
 
 
+def _interfaces_offered(request: Request) -> bool:
+    return feature_available(request.app.state.config_store.get(), "focusrite")
+
+
 @router.get("/interfaces")
 async def get_interfaces(request: Request) -> dict:
     """The interfaces this box plays or records through: ready, or what is wrong."""
     cfg: HydraConfig = request.app.state.config_store.get()
+    if not _interfaces_offered(request):
+        return {"interfaces": []}
 
     def read() -> list[dict]:
         rows = [interfaces.status(dev, output=plays, jack=jack) for dev, plays, jack in _in_use(cfg)]
@@ -169,6 +176,8 @@ async def get_interfaces(request: Request) -> dict:
 
 @router.post("/interfaces/set-up")
 async def set_up_interface(body: InterfaceRequest, request: Request) -> dict:
+    if not _interfaces_offered(request):
+        raise HTTPException(status_code=404, detail="Interface setup is not available in this install profile.")
     from app.audio.focusrite import save_focusrite_snapshot
 
     card = interfaces.card_number(body.device_id)
@@ -182,6 +191,8 @@ async def set_up_interface(body: InterfaceRequest, request: Request) -> dict:
 
 @router.post("/interfaces/undo")
 async def undo_interface(body: InterfaceRequest, request: Request) -> dict:
+    if not _interfaces_offered(request):
+        raise HTTPException(status_code=404, detail="Interface setup is not available in this install profile.")
     card = interfaces.card_number(body.device_id)
     if card is None:
         raise HTTPException(status_code=409, detail="The interface is not connected.")
@@ -215,6 +226,8 @@ async def get_latency_test(request: Request) -> dict:
 
 @router.post("/latency-test")
 async def start_latency_test(body: LatencyRequest, request: Request) -> dict:
+    if not feature_available(request.app.state.config_store.get(), "latency_test"):
+        raise HTTPException(status_code=404, detail="The Latency Test is not available in this install profile.")
     test = _test(request.app.state)
     found = {d["device_id"]: d for d in await asyncio.to_thread(devices)} if not test.running else {}
     problem = "" if test.running else test.problem(found.get(body.meter), found.get(body.tested))

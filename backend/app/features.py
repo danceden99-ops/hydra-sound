@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from app.config import HydraConfig
 
-InstallProfile = Literal["full", "dba_slave", "aes67_bridge"]
+InstallProfile = Literal["full", "standard", "lite", "dba_slave", "aes67_bridge"]
 UiPreference = Literal["new", "classic"]
 
 
@@ -39,6 +39,8 @@ class ProfileRule:
     disables_room_eq: bool = False
     # Renderer config sections forced to enabled=False by the config validator.
     disabled_renderers: tuple[str, ...] = ()
+    # Multichannel routing is switched off and can not be turned on (mono and speaker EQ stay).
+    disables_multichannel: bool = False
 
 
 _STREAMING_RENDERERS = (
@@ -54,8 +56,25 @@ _STREAMING_RENDERERS = (
 
 _CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "room_eq_wizard", "latency_test")
 
+# A plain two-channel DAC or HDMI output: nothing for a multi-port interface.
+_NO_INTERFACE = ("audio_setup", "focusrite", "multichannel", "latency_test")
+
+# Left out of Lite (1 GB boards) to save memory or because they need other hardware.
+_LITE_OFF_RENDERERS = ("slimproto", "googlecast", "vban", "usb_input")
+
 PROFILE_RULES: dict[str, ProfileRule] = {
     "full": ProfileRule(label="Full"),
+    "standard": ProfileRule(label="Standard", hidden=frozenset(_NO_INTERFACE), disables_multichannel=True),
+    "lite": ProfileRule(
+        label="Lite",
+        hidden=frozenset(
+            {*_NO_INTERFACE, *_LITE_OFF_RENDERERS, *_CALIBRATE_GUIDED, "dba", "cluster", "confidence"}
+        ),
+        forced_node_role="standalone",
+        node_role_locked_message="DBA Master and Slave modes are disabled in the lite profile.",
+        disabled_renderers=_LITE_OFF_RENDERERS,
+        disables_multichannel=True,
+    ),
     "dba_slave": ProfileRule(
         label="DBA slave",
         # Sources, Room EQ, guided calibration (Test signals stays for level checks),
@@ -74,6 +93,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
                 "ir",
                 "home_assistant",
                 "audio_setup",
+                "multichannel",
                 *_CALIBRATE_GUIDED,
             }
         ),
@@ -83,7 +103,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
     ),
     "aes67_bridge": ProfileRule(
         label="AES67 bridge",
-        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", "audio_setup", *_CALIBRATE_GUIDED, "test_signals"}),
+        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", "audio_setup", "multichannel", *_CALIBRATE_GUIDED, "test_signals"}),
         forced_node_role="standalone",
         node_role_locked_message="DBA Master and Slave modes are disabled in the aes67_bridge profile.",
         disables_room_eq=True,
@@ -111,6 +131,20 @@ def room_eq_conflict(profile: str) -> str | None:
     return None
 
 
+def multichannel_conflict(profile: str) -> str | None:
+    """Return the error message if `profile` refuses multichannel routing, else None."""
+    if profile_rule(profile).disables_multichannel:
+        return f"Multichannel is not available in the {profile} profile."
+    return None
+
+
+def renderer_conflict(profile: str, renderer_id: str) -> str | None:
+    """Return the error message if `profile` leaves this source out, else None."""
+    if renderer_id in profile_rule(profile).disabled_renderers:
+        return f"This source is not available in the {profile} profile."
+    return None
+
+
 def apply_profile_to_config(cfg: HydraConfig) -> None:
     """Config-validator hook: force the settings the install profile pins."""
     rule = profile_rule(cfg.system.install_profile)
@@ -119,6 +153,8 @@ def apply_profile_to_config(cfg: HydraConfig) -> None:
     if rule.disables_room_eq:
         cfg.eq.enabled = False
         cfg.eq.active_preset_id = None
+    if rule.disables_multichannel:
+        cfg.multichannel.enabled = False
     for rid in rule.disabled_renderers:
         section = getattr(cfg.renderers, rid, None)
         if section is not None and hasattr(section, "enabled"):
@@ -210,6 +246,8 @@ FEATURES: tuple[Feature, ...] = (
     Feature("usb_input", "USB input", "configure/sources", enabled_path="renderers.usb_input.enabled"),
     Feature("output_dsp", "Output & DSP", "configure/output"),
     Feature("volume", "Volume", "configure/output"),
+    Feature("multichannel", "Multichannel", "configure/output", enabled_path="multichannel.enabled"),
+    Feature("focusrite", "Focusrite interface", "configure/output"),
     Feature("room_eq", "Room EQ / FIR", "configure/output", enabled_path="eq.enabled"),
     Feature("network_sync", "Network & DBA", "configure/network"),
     Feature("cluster", "Cluster Manager", "configure/cluster"),

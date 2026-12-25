@@ -1,10 +1,10 @@
 # Hydra Sound builds
 
-Full, DBA Slave and AES67 Bridge are available now. **Standard and Lite are planned and can't be installed yet**; their columns describe what is intended.
+Standard and Lite are new in v7.4 and have not been tried on hardware yet.
 
 ## Features
 
-| Feature | Full | Standard (planned) | Lite (planned) | DBA Slave | AES67 Bridge |
+| Feature | Full | Standard | Lite | DBA Slave | AES67 Bridge |
 |---|---|---|---|---|---|
 | Spotify, Qobuz, AirPlay, DLNA, Bluetooth | Yes | Yes | Yes | No | No |
 | Squeezelite, Google Cast, VBAN | Yes | Yes | No | No | No |
@@ -20,6 +20,7 @@ Full, DBA Slave and AES67 Bridge are available now. **Standard and Lite are plan
 | Double Bass Array (DBA) | Yes | Yes | No | Rear sub | No |
 | Calibration wizards | Yes | Yes | No | No | No |
 | Latency Test | Yes | No | No | No | No |
+| Confidence tests | Yes | Yes | No | Yes | Yes |
 | Test signals | Yes | Yes | Yes | Yes | No |
 | Cluster Manager | Yes | Yes | No | Yes | Yes |
 | IR remote, Home Assistant | Yes | Yes | Yes | No | Yes |
@@ -35,6 +36,8 @@ Full, DBA Slave and AES67 Bridge are available now. **Standard and Lite are plan
 | DBA Slave | about 400 MB | 1 GB | Rough: an ODROID-C2 used about 20% of 2 GB |
 | AES67 Bridge | about 290 MB | 1 GB | Estimate from the Full measurement |
 
+Lite never compiles software on the Pi: if a prebuilt download fails, try again later. In Standard and Lite, a Scarlett that is chosen as the output is still set up automatically, but there are no Focusrite screens.
+
 These are idle figures. Playback uses more. The Qobuz cache is also held in RAM: up to 256 MB, or 64 MB on Lite.
 
 AES67 needs wired Ethernet.
@@ -47,6 +50,8 @@ Start from a fresh Raspberry Pi OS Lite (64-bit) image and follow [Quick Start](
 git clone https://github.com/danceden99-ops/hydra-sound.git
 cd hydra-sound
 sudo bash scripts/install.sh                          # Full
+sudo bash scripts/install.sh --profile standard       # Standard
+sudo bash scripts/install.sh --profile lite           # Lite (1 GB Raspberry Pi 5)
 sudo bash scripts/install.sh --profile dba-slave      # DBA Slave
 sudo bash scripts/install.sh --profile aes67-bridge   # AES67 Bridge
 ```

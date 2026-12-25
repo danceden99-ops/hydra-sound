@@ -48,6 +48,14 @@ if (manifest.profile !== PROFILE) fail(`manifest profile is ${manifest.profile},
     await page.waitForSelector("#route-note, .note", { timeout: 8000 }).catch(() => fail(`v2: hidden page ${hidden.id} gave no explanation`));
     if (page.url().endsWith(`#/${hidden.id}`)) fail(`v2: hidden page ${hidden.id} was not redirected`);
   }
+  // Standard and Lite: one plain output, so only its speaker settings; no multichannel or interface boxes.
+  if (PROFILE === "standard" || PROFILE === "lite") {
+    await page.goto(`${BASE}/v2/#/configure/output`);
+    await page.waitForSelector("#block-speaker", { timeout: 10000 }).catch(() => fail("v2: speaker settings missing on Output & DSP"));
+    for (const gone of ["#mc-enabled", "#block-multichannel", "#interface-boxes"]) {
+      if (await page.$(gone)) fail(`v2: ${gone} should not be on Output & DSP`);
+    }
+  }
   if (errors.length) fail(`v2: ${errors.join(" | ")}`);
   await ctx.close();
 }

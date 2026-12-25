@@ -69,7 +69,7 @@ EOF
 }
 
 # Fast path: use prebuilt ARM64 bundle on initial install (or unless PREFER_SOURCE=1)
-if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! command -v bluealsa >/dev/null 2>&1; then
+if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && { ! command -v bluealsa >/dev/null 2>&1 || [[ -f /etc/hydrasound/no-compile ]]; }; then
   echo "==> Checking for prebuilt bluez-alsa ARM64 bundle..."
   TMP_DIR=$(mktemp -d)
   if curl -4 --connect-timeout 15 -fsSL "$ASSET_URL" -o "$TMP_DIR/bluealsa-arm64.tar.gz" \
@@ -101,6 +101,12 @@ if [[ "${PREFER_SOURCE:-0}" != "1" ]] && [[ "$(uname -m)" == "aarch64" ]] && ! c
   fi
   rm -rf "$TMP_DIR"
   echo "==> Prebuilt bundle unavailable; building from source..."
+fi
+
+# A Lite install (1 GB board) never compiles on the Pi: that runs out of memory.
+if [[ -f /etc/hydrasound/no-compile ]]; then
+  echo "ERROR: the prebuilt download failed, and this box does not build from source. Try again later." >&2
+  exit 1
 fi
 
 SRC_DIR="/usr/local/src/bluealsa-build"

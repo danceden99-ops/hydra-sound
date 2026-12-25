@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
+from app.features import feature_available
 from app.system.confidence import (
     DURATIONS,
     AdatEcho,
@@ -12,10 +13,16 @@ from app.system.confidence import (
     Echo,
     adat_ready,
 )
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-router = APIRouter(prefix="/api/confidence", tags=["confidence"])
+
+def _offered(request: Request) -> None:
+    if not feature_available(request.app.state.config_store.get(), "confidence"):
+        raise HTTPException(status_code=404, detail="Confidence Tests are not available in this install profile.")
+
+
+router = APIRouter(prefix="/api/confidence", tags=["confidence"], dependencies=[Depends(_offered)])
 
 
 class StartRequest(BaseModel):

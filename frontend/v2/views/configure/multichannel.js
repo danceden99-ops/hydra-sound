@@ -10,7 +10,7 @@ import { cachedDevices, loadDevices } from "../../core/audio-info.js";
 import { clear, h } from "../../core/dom.js";
 import { help } from "../../core/forms.js";
 import { setValue } from "../../core/pending.js";
-import { state } from "../../core/store.js";
+import { featureAvailable, state } from "../../core/store.js";
 
 export const MC_PATH = "multichannel";
 export const INPUTS = [
@@ -464,8 +464,16 @@ export function mountMultichannel(host) {
     if (key) host.querySelector(key)?.focus();
   }
 
+  function drawSpeakerOnly(d) {
+    const main = d.buses[0];
+    if (!main) return clear(host);
+    clear(host, h("section", { class: "block", id: "block-speaker" }, h("header", {}, h("h3", {}, "Speaker on the output")), h("div", { class: "block-body" }, h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit)))));
+  }
+
   function draw() {
     const d = currentDraft();
+    // Standard and Lite have one plain output: only the speaker on it is set here.
+    if (!featureAvailable("multichannel")) return drawSpeakerOnly(d);
     const mc = d.multichannel;
     const on = Boolean(mc.enabled);
     const pending = state.pending.has(MC_PATH);

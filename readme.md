@@ -256,8 +256,8 @@ Most services rely on open-source protocol implementations, so please note these
    | Full | `sudo bash scripts/install.sh` |
    | DBA Slave | `sudo bash scripts/install.sh --profile dba-slave` |
    | AES67 Bridge | `sudo bash scripts/install.sh --profile aes67-bridge` |
-   | Standard | *Planned, not available yet* (`--profile standard`) |
-   | Lite (1 GB Raspberry Pi 5) | *Planned, not available yet* (`--profile lite`) |
+   | Standard (2-channel DAC or HDMI) | `sudo bash scripts/install.sh --profile standard` |
+   | Lite (1 GB Raspberry Pi 5) | `sudo bash scripts/install.sh --profile lite` |
 
    > **Changing the build on a box that is already installed:** the installer keeps an existing `/etc/hydrasound/config.json`, and the build is recorded in that file. Running it again with another `--profile` does not change the build. Start from a fresh OS image.
 

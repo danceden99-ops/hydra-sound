@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 PORT="${PORT:-8791}"
 fail=0
-for profile in full dba_slave aes67_bridge; do
+for profile in full standard lite dba_slave aes67_bridge; do
   tmp="$(mktemp -d)"
   printf '{"system": {"install_profile": "%s"}}' "$profile" > "$tmp/config.json"
   (cd backend && HYDRA_CONFIG_PATH="$tmp/config.json" exec python -m uvicorn app.main:app --port "$PORT" >"$tmp/server.log" 2>&1) &

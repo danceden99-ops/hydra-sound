@@ -72,7 +72,12 @@ from app.config import (
     VolumeConfig,
     is_sub_receiver,
 )
-from app.features import build_manifest, node_role_conflict, room_eq_conflict
+from app.features import (
+    build_manifest,
+    node_role_conflict,
+    renderer_conflict,
+    room_eq_conflict,
+)
 from app.renderers.aes67_tx import TEE_SOURCE
 from app.system.backup import (
     create_backup_bytes,
@@ -106,6 +111,7 @@ from app.system.monitor import (
     get_upstream_review_status,
     install_github_release,
     list_github_releases,
+    module_offered,
     set_ssh_credentials,
     set_ssh_enabled,
     start_module_update,
@@ -1510,7 +1516,8 @@ async def system_power_action(payload: SystemPowerRequest) -> dict:
 
 @router.get("/modules/updates")
 async def get_module_updates(request: Request) -> list[dict]:
-    return await check_all_module_updates(request.app.state.orchestrator.renderers)
+    state = request.app.state
+    return await check_all_module_updates(state.orchestrator.renderers, state.config_store.get())
 
 
 @router.get("/modules/vban-upstream")
@@ -1578,6 +1585,8 @@ async def toggle_usb_input_routing(payload: USBInputToggleRequest, request: Requ
     usb_in = state.orchestrator.renderers.get("usb_input")
     if usb_in is None:
         raise HTTPException(status_code=404, detail="Input adapter unavailable")
+    if payload.active and (conflict := renderer_conflict(cfg.system.install_profile, "usb_input")):
+        raise HTTPException(status_code=409, detail=conflict)
     if payload.active:
         net_st = await asyncio.to_thread(state.network_manager.get_status, cfg.network)
         origin_ip = str(net_st.get("ip_address") or "127.0.0.1")
@@ -1609,6 +1618,8 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
     state = request.app.state
     loop = asyncio.get_running_loop()
 
+    if not module_offered(state.config_store.get(), module_id):
+        raise HTTPException(status_code=404, detail="Not available in this install profile")
     if module_id == "camilladsp":
         state.pipeline.camilla.stop()
 

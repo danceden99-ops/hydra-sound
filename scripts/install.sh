@@ -3,10 +3,10 @@ set -euo pipefail
 
 # Hydra Sound — Raspberry Pi OS Lite (64-bit) / ARM64 Installer
 # Installs core dependencies, ALSA loopback, Avahi (hydrasound.local), CamillaDSP, and systemd service.
-# Usage: sudo bash scripts/install.sh [--profile full|dba-slave|aes67-bridge]
+# Usage: sudo bash scripts/install.sh [--profile full|standard|lite|dba-slave|aes67-bridge]
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Please run as root: sudo bash scripts/install.sh [--profile full|dba-slave|aes67-bridge]"
+  echo "Please run as root: sudo bash scripts/install.sh [--profile full|standard|lite|dba-slave|aes67-bridge]"
   exit 1
 fi
 
@@ -31,10 +31,16 @@ if [[ "$PROFILE" == "dba-slave" ]]; then
 elif [[ "$PROFILE" == "aes67-bridge" ]]; then
   PROFILE="aes67_bridge"
 fi
-if [[ "$PROFILE" != "full" && "$PROFILE" != "dba_slave" && "$PROFILE" != "aes67_bridge" ]]; then
-  echo "Invalid profile '$PROFILE' (expected 'full', 'dba-slave', or 'aes67-bridge')."
-  exit 1
-fi
+case "$PROFILE" in
+  full|standard|lite|dba_slave|aes67_bridge) ;;
+  *)
+    echo "Invalid profile '$PROFILE' (expected 'full', 'standard', 'lite', 'dba-slave', or 'aes67-bridge')."
+    exit 1
+    ;;
+esac
+# Builds with the streaming renderers
+STREAMING=0
+case "$PROFILE" in full|standard|lite) STREAMING=1 ;; esac
 echo "Installing Hydra Sound with profile: $PROFILE"
 
 APP_DIR="/opt/hydrasound"
@@ -47,7 +53,7 @@ APT_PKGS=(
   linuxptp ethtool
   curl git build-essential pkg-config iw
 )
-if [[ "$PROFILE" == "full" ]]; then
+if [[ "$STREAMING" == 1 ]]; then
   APT_PKGS+=(shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad)
 fi
 apt-get install -y "${APT_PKGS[@]}"
@@ -57,8 +63,8 @@ if [[ ! -f /etc/asound.conf ]] || ! grep -q "rate_converter" /etc/asound.conf; t
   echo 'defaults.pcm.rate_converter "speexrate_best"' >> /etc/asound.conf
 fi
 
-# Let Hydra Sound orchestrator manage shairport-sync & gmediarender (full profile)
-if [[ "$PROFILE" == "full" ]]; then
+# Let Hydra Sound orchestrator manage shairport-sync & gmediarender (streaming builds)
+if [[ "$STREAMING" == 1 ]]; then
   systemctl disable --now shairport-sync gmediarender || true
 fi
 
@@ -98,7 +104,14 @@ python3 -m venv "$APP_DIR/venv"
 "$APP_DIR/venv/bin/pip" install --upgrade pip
 "$APP_DIR/venv/bin/pip" install -r "$APP_DIR/backend/requirements.txt"
 
-if [[ "$PROFILE" == "full" ]]; then
+# Lite must never compile on the Pi (the module update scripts check this file)
+if [[ "$PROFILE" == "lite" ]]; then
+  touch /etc/hydrasound/no-compile
+else
+  rm -f /etc/hydrasound/no-compile
+fi
+
+if [[ "$STREAMING" == 1 ]]; then
   # Install FLIRC utility (optional USB IR)
   curl -4 --connect-timeout 15 -sSL https://apt.flirc.tv/install.sh | bash || true
 
@@ -106,7 +119,18 @@ if [[ "$PROFILE" == "full" ]]; then
   bash "$APP_DIR/scripts/modules/update_librespot.sh" || true
   bash "$APP_DIR/scripts/modules/update_pibuz.sh" || true
   # Slimproto (squeezelite) for Lyrion / Music Assistant / swyh-rs; off until enabled in the GUI
-  bash "$APP_DIR/scripts/modules/update_squeezelite.sh" || true
+  if [[ "$PROFILE" != "lite" ]]; then
+    bash "$APP_DIR/scripts/modules/update_squeezelite.sh" || true
+  fi
+fi
+if [[ ( "$PROFILE" == "standard" || "$PROFILE" == "lite" ) && ! -f /etc/hydrasound/config.json ]]; then
+  cat > /etc/hydrasound/config.json <<EOF
+{
+  "system": {
+    "install_profile": "$PROFILE"
+  }
+}
+EOF
 fi
 if [[ "$PROFILE" == "dba_slave" && ! -f /etc/hydrasound/config.json ]]; then
   cat > /etc/hydrasound/config.json <<'EOF'

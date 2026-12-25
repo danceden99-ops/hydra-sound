@@ -26,12 +26,21 @@ from app.config import (
     OutputBusConfig,
     SpeakerEQ,
 )
+from app.features import feature_available, multichannel_conflict
 from app.settings_index import settings_index
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, ValidationError
 
-router = APIRouter(prefix="/api/v2", tags=["v2"])
+
+def _focusrite_offered(request: Request) -> None:
+    if request.url.path.startswith("/api/v2/focusrite/") and not feature_available(
+        request.app.state.config_store.get(), "focusrite"
+    ):
+        raise HTTPException(status_code=404, detail="Focusrite setup is not available in this install profile.")
+
+
+router = APIRouter(prefix="/api/v2", tags=["v2"], dependencies=[Depends(_focusrite_offered)])
 logger = logging.getLogger(__name__)
 
 _MASK = "********"
@@ -443,6 +452,9 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     was_on = cfg.multichannel.enabled
+    wants_on = bool(body.multichannel and body.multichannel.enabled)
+    if wants_on and (conflict := multichannel_conflict(cfg.system.install_profile)):
+        raise HTTPException(status_code=409, detail=conflict)
     new = _merge_multichannel(cfg, body)
     usb_in = state.orchestrator.renderers.get("usb_input")
     input_b_live = bool(usb_in is not None and getattr(usb_in, "active_routing", False))

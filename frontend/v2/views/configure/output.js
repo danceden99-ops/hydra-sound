@@ -254,7 +254,7 @@ export function mount(el) {
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
   const profHost = h("div", { class: "blocks", id: "profiles-host" });
   clear(el, h("h2", {}, "Output & DSP"), summary, frHost, body, profHost, mcHost, yamlBox);
-  const renderFocusrite = mountInterfaces(frHost);
+  const renderFocusrite = featureAvailable("focusrite") ? mountInterfaces(frHost) : () => {};
   // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
   const renderProfiles =
     featureAvailable("output_dsp") && state.config?.system?.node_role !== "slave_dba" ? mountProfiles(profHost) : () => {};

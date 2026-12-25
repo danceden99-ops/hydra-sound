@@ -72,6 +72,8 @@ jobs:
         run: |
           tar -czvf hydra-sound-arm64-binaries.tar.gz -C ./dist/bin librespot go-librespot go-librespot.version pibuz libasound_module_pcm_cdsp.so squeezelite
           sha256sum hydra-sound-arm64-binaries.tar.gz > hydra-sound-arm64-binaries.tar.gz.sha256
+          tar -czvf hydra-sound-arm64-lite.tar.gz -C ./dist/bin librespot go-librespot go-librespot.version pibuz libasound_module_pcm_cdsp.so
+          sha256sum hydra-sound-arm64-lite.tar.gz > hydra-sound-arm64-lite.tar.gz.sha256
           tar -czvf hydra-sound-arm64-dba-slave.tar.gz -C ./dist/bin libasound_module_pcm_cdsp.so
           sha256sum hydra-sound-arm64-dba-slave.tar.gz > hydra-sound-arm64-dba-slave.tar.gz.sha256
           tar -czvf hydra-sound-arm64-aes67-bridge.tar.gz -C ./dist/bin libasound_module_pcm_cdsp.so
@@ -146,6 +148,8 @@ jobs:
           files: |
             hydra-sound-arm64-binaries.tar.gz
             hydra-sound-arm64-binaries.tar.gz.sha256
+            hydra-sound-arm64-lite.tar.gz
+            hydra-sound-arm64-lite.tar.gz.sha256
             hydra-sound-arm64-dba-slave.tar.gz
             hydra-sound-arm64-dba-slave.tar.gz.sha256
             hydra-sound-arm64-aes67-bridge.tar.gz
