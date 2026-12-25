@@ -28,6 +28,7 @@ const VIEWS = {
   "calibrate/room-eq": () => import("./views/calibrate/room-eq-wizard.js"),
   "calibrate/test-signals": () => import("./views/calibrate/test-signals.js"),
   "calibrate/latency": () => import("./views/calibrate/latency.js"),
+  "configure/setup": () => import("./views/configure/setup.js"),
   "configure/sources": () => import("./views/configure/sources.js"),
   "configure/output": () => import("./views/configure/output.js"),
   "configure/network": () => import("./views/configure/network.js"),

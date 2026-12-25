@@ -73,6 +73,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
                 "volume",
                 "ir",
                 "home_assistant",
+                "audio_setup",
                 *_CALIBRATE_GUIDED,
             }
         ),
@@ -82,7 +83,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
     ),
     "aes67_bridge": ProfileRule(
         label="AES67 bridge",
-        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", *_CALIBRATE_GUIDED, "test_signals"}),
+        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", "audio_setup", *_CALIBRATE_GUIDED, "test_signals"}),
         forced_node_role="standalone",
         node_role_locked_message="DBA Master and Slave modes are disabled in the aes67_bridge profile.",
         disables_room_eq=True,
@@ -160,6 +161,7 @@ NAVIGATION: tuple[NavMode, ...] = (
         "configure",
         "Configure",
         (
+            NavPage("configure/setup", "Audio Setup"),
             NavPage("configure/sources", "Sources"),
             NavPage("configure/output", "Output & DSP"),
             NavPage("configure/network", "Network & DBA"),
@@ -193,6 +195,7 @@ NAVIGATION: tuple[NavMode, ...] = (
 FEATURES: tuple[Feature, ...] = (
     Feature("signal_flow", "Signal Flow", "listen/flow"),
     Feature("now_playing", "Now Playing", "listen/now-playing"),
+    Feature("audio_setup", "Audio Setup", "configure/setup"),
     Feature("sources", "Sources", "configure/sources"),
     Feature("spotify", "Spotify Connect", "configure/sources", enabled_path="renderers.spotify.enabled"),
     Feature("qobuz", "Qobuz Connect", "configure/sources", enabled_path="renderers.qobuz.enabled"),

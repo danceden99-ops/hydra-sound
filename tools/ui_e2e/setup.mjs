@@ -1,0 +1,65 @@
+// CI check for Configure -> Audio Setup: layouts, modes, ticks, choices, export and import.
+// It also checks that nothing on the page writes anywhere but /api/v2/layouts. Usage: node setup.mjs <base-url>
+import { chromium } from "playwright-core";
+import { readFileSync } from "node:fs";
+
+const [, , BASE = "http://localhost:8765"] = process.argv;
+const browser = await chromium.launch({ executablePath: process.env.CHROME || "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+const bad = [];
+const expect = (ok, what) => { if (!ok) bad.push(what); };
+const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
+const p = await ctx.newPage();
+const errs = [];
+const writes = [];
+p.on("pageerror", (e) => errs.push(e.message));
+p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
+p.on("request", (r) => { if (r.method() !== "GET") writes.push(new URL(r.url()).pathname); });
+p.on("dialog", (d) => d.accept());
+const config = async () => JSON.stringify(await (await fetch(`${BASE}/api/config`)).json());
+const before = await config();
+const text = async (sel) => (await p.textContent(sel)) || "";
+const saved = () => p.waitForResponse((r) => r.request().method() === "PUT");
+
+await p.goto(`${BASE}/v2/#/configure/setup`);
+await p.waitForSelector("#as-speakers");
+expect(/In use now/.test(await text("#as-status")), "current layout is shown first");
+expect((await p.$$("#as-speakers tbody tr")).length === 6, "six speakers");
+expect(/SMSL PO100/.test(await text("#as-chains")), "music chain");
+await p.click('[data-mode="movies"]');
+expect(/Converter/.test(await text("#as-chains")) && /Silent/.test(await text('tr[data-speaker="dba"]')), "current movies: chain and silent rear sub");
+await p.click('[data-layout="planned-16i16"]');
+expect(/Not in use yet/.test(await text("#as-status")), "planned layout says it is not in use");
+expect(/LFE only/.test(await text('tr[data-speaker="hsur"]')) && /10, 12/.test(await text('tr[data-speaker="hsur"]')), "LFE to the HSU subs");
+let done = saved();
+await p.click('[data-choice="lfe"] [data-option="all"]');
+await done;
+expect(!/LFE only/.test(await text('tr[data-speaker="hsur"]')), "LFE to all four subs");
+await p.click('tr[data-speaker="wo"] button');
+expect(/400 Hz/.test(await text("#as-detail")), "speaker detail follows the choice");
+expect((await p.$$('[data-box="i16"] .as-port.sel')).length === 2, "the selected speaker's ports light up");
+done = saved();
+await p.check('[data-cable="i16:3"]');
+await done;
+await p.reload();
+await p.waitForSelector("#as-speakers");
+await p.click('[data-layout="planned-16i16"]');
+await p.click('[data-mode="movies"]');
+expect(await p.isChecked('[data-cable="i16:3"]'), "a tick survives a reload");
+expect((await p.getAttribute('[data-choice="lfe"] [data-option="all"]', "aria-pressed")) === "true", "a choice survives a reload");
+const [download] = await Promise.all([p.waitForEvent("download"), p.click("#as-export")]);
+const file = JSON.parse(readFileSync(await download.path(), "utf8"));
+expect(file.format === "hydra-layout" && file.checked.includes("i16:3"), "export carries the layout and its ticks");
+await p.setInputFiles("#as-file", { name: "x.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
+await p.waitForSelector("#as-remove");
+expect(/Not in the layout file/.test(await text("#as-detail")), "an imported layout has no room tuning");
+await p.click("#as-remove");
+await p.waitForSelector("#as-remove", { state: "detached" });
+await p.setViewportSize({ width: 390, height: 800 });
+await p.waitForTimeout(200);
+expect(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scrolling of the page on a phone");
+expect(writes.every((x) => x.startsWith("/api/v2/layouts")), `only layout requests write: ${writes.join(", ")}`);
+expect((await config()) === before, "the config is unchanged");
+expect(!errs.length, `page errors: ${errs.join(" | ")}`);
+await browser.close();
+if (bad.length) { console.error(`AUDIO SETUP FAILED:\n- ${bad.join("\n- ")}`); process.exit(1); }
+console.log("audio setup ok");

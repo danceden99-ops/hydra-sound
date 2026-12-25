@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
+from app.api.layouts import router as layouts_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
@@ -632,6 +633,7 @@ app.include_router(router)
 app.include_router(v2_router)
 app.include_router(setup_router)
 app.include_router(calibration_router)
+app.include_router(layouts_router)
 
 
 @app.websocket("/ws/status")

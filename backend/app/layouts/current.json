@@ -1,0 +1,318 @@
+{
+ "format": "hydra-layout",
+ "version": 1,
+ "id": "current",
+ "name": "Current",
+ "status": {
+  "tone": "good",
+  "title": "In use now.",
+  "text": "The nanoDIGI does the crossover and EQ. Its remote switches between music and home theater."
+ },
+ "modes": [
+  {
+   "id": "music",
+   "name": "Music",
+   "volume": "Hydra",
+   "yamaha": "bypassed and idle"
+  },
+  {
+   "id": "movies",
+   "name": "Home theater",
+   "volume": "Yamaha",
+   "yamaha": "in use"
+  }
+ ],
+ "choices": [],
+ "boxes": [
+  {
+   "id": "nano",
+   "device": "nanodigi-2x8",
+   "where": "theater room",
+   "warning": ""
+  },
+  {
+   "id": "i6",
+   "device": "scarlett-6i6-2g",
+   "where": "equipment room",
+   "warning": "The MONITOR knob on the front changes line outputs 1 and 2, which feed the HSU subs. Leave it at its calibrated position."
+  }
+ ],
+ "cables": [
+  {
+   "number": 1,
+   "box": "nano",
+   "port": "in1",
+   "port_label": "IN1",
+   "text": "long Toslink from the converter at the 6i6"
+  },
+  {
+   "number": 2,
+   "box": "nano",
+   "port": "in2",
+   "port_label": "IN2",
+   "text": "coax from the SMSL PO100"
+  },
+  {
+   "number": 3,
+   "box": "nano",
+   "port": "o1",
+   "port_label": "OUT1",
+   "text": "to the FiiO Warmer (tweeters)"
+  },
+  {
+   "number": 4,
+   "box": "nano",
+   "port": "o2",
+   "port_label": "OUT2",
+   "text": "to the SMSL DO100 (woofers)"
+  },
+  {
+   "number": 5,
+   "box": "nano",
+   "port": "o3",
+   "port_label": "OUT3",
+   "text": "to the low-cost DAC (SVS subs)"
+  },
+  {
+   "number": 6,
+   "box": "nano",
+   "port": "o4",
+   "port_label": "OUT4",
+   "text": "long coax to the 6i6 S/PDIF In (HSU subs)"
+  },
+  {
+   "number": 7,
+   "box": "i6",
+   "port": "i1",
+   "port_label": "Input 1 (front)",
+   "text": "from the Yamaha front left pre-out"
+  },
+  {
+   "number": 8,
+   "box": "i6",
+   "port": "i2",
+   "port_label": "Input 2 (front)",
+   "text": "from the Yamaha front right pre-out"
+  },
+  {
+   "number": 1,
+   "box": "i6",
+   "port": "so",
+   "port_label": "S/PDIF Out",
+   "text": "coax to the Toslink converter, then to the nanoDIGI IN1"
+  },
+  {
+   "number": 6,
+   "box": "i6",
+   "port": "si",
+   "port_label": "S/PDIF In",
+   "text": "from the nanoDIGI OUT4"
+  },
+  {
+   "number": 9,
+   "box": "i6",
+   "port": "o1",
+   "port_label": "Line output 1",
+   "text": "to the XLS 1500 for the front HSU"
+  },
+  {
+   "number": 10,
+   "box": "i6",
+   "port": "o2",
+   "port_label": "Line output 2",
+   "text": "to the XLS 1500 for the rear HSU"
+  },
+  {
+   "number": 11,
+   "box": "i6",
+   "port": "usb",
+   "port_label": "USB",
+   "text": "to the Windows PC"
+  }
+ ],
+ "idle": [
+  {
+   "when": {
+    "mode": "music"
+   },
+   "cables": [
+    1,
+    7,
+    8
+   ]
+  },
+  {
+   "when": {
+    "mode": "movies"
+   },
+   "cables": [
+    2
+   ]
+  }
+ ],
+ "chains": [
+  {
+   "when": {
+    "mode": "music"
+   },
+   "label": "Music",
+   "nodes": [
+    {
+     "name": "Streaming",
+     "sub": "Qobuz, Spotify, AirPlay",
+     "hydra": false
+    },
+    {
+     "name": "Hydra Master",
+     "sub": "Raspberry Pi 5",
+     "hydra": true
+    },
+    {
+     "name": "SMSL PO100",
+     "sub": "USB to S/PDIF",
+     "hydra": false
+    },
+    {
+     "name": "nanoDIGI",
+     "sub": "IN2, coax",
+     "hydra": false
+    }
+   ]
+  },
+  {
+   "when": {
+    "mode": "movies"
+   },
+   "label": "Front left / right",
+   "nodes": [
+    {
+     "name": "Yamaha RX-A3060",
+     "sub": "front pre-outs",
+     "hydra": false
+    },
+    {
+     "name": "Scarlett 6i6",
+     "sub": "inputs 1-2 to S/PDIF",
+     "hydra": false
+    },
+    {
+     "name": "Converter",
+     "sub": "coax to Toslink",
+     "hydra": false
+    },
+    {
+     "name": "nanoDIGI",
+     "sub": "IN1, optical",
+     "hydra": false
+    }
+   ]
+  }
+ ],
+ "speakers": [
+  {
+   "id": "tw",
+   "name": "Tweeters",
+   "via": "nanoDIGI OUT1 to FiiO Warmer",
+   "cables": [
+    3
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "High-pass 1475 Hz, 6 dB/oct",
+   "speaker_eq": "200 Hz +2.5 dB and 400 Hz +1.5 dB, Q 1",
+   "room_eq": "None",
+   "level": "-2 dB, no delay",
+   "note": "Set in the nanoDIGI. Hydra only shows it here.",
+   "variants": []
+  },
+  {
+   "id": "wo",
+   "name": "Woofers",
+   "via": "nanoDIGI OUT2 to SMSL DO100",
+   "cables": [
+    4
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "High-pass 60 Hz, 24 dB/oct. Low-pass 400 Hz, 12 dB/oct",
+   "speaker_eq": "None",
+   "room_eq": "None",
+   "level": "-4 dB, no delay",
+   "note": "Set in the nanoDIGI. Hydra only shows it here.",
+   "variants": []
+  },
+  {
+   "id": "svs",
+   "name": "SVS subs",
+   "via": "nanoDIGI OUT3 to low-cost DAC",
+   "cables": [
+    5
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "Low-pass 120 Hz, 24 dB/oct",
+   "speaker_eq": "None",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-3 dB. Right sub 9 ms later",
+   "note": "Set in the nanoDIGI. Hydra only shows it here.",
+   "variants": []
+  },
+  {
+   "id": "hsuf",
+   "name": "HSU front",
+   "via": "nanoDIGI OUT4, 6i6, XLS 1500 amp",
+   "cables": [
+    6,
+    9
+   ],
+   "plays": "Yes",
+   "gets": "Left + right mixed to mono",
+   "crossover": "Low-pass 65 Hz, 24 dB/oct",
+   "speaker_eq": "Low cut 15 Hz, 18 dB/oct. Boost 18 Hz +6.5 dB, Q 1.3",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-9 dB, no delay",
+   "note": "Set in the nanoDIGI. Speaker EQ does the job of the HSU Bass Optimizer.",
+   "variants": []
+  },
+  {
+   "id": "hsur",
+   "name": "HSU rear",
+   "via": "nanoDIGI OUT4, 6i6, XLS 1500 amp",
+   "cables": [
+    6,
+    10
+   ],
+   "plays": "Yes",
+   "gets": "Left + right mixed to mono",
+   "crossover": "Low-pass 65 Hz, 24 dB/oct",
+   "speaker_eq": "Low cut 15 Hz, 18 dB/oct. Boost 18 Hz +6.5 dB, Q 1.3",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-9 dB, 1.65 ms, inverted",
+   "note": "Set in the nanoDIGI. Speaker EQ does the job of the HSU Bass Optimizer.",
+   "variants": []
+  },
+  {
+   "id": "dba",
+   "name": "Rear sub (DBA)",
+   "via": "Network, ODROID, SMSL DO100",
+   "cables": [],
+   "plays": "As the DBA",
+   "gets": "Left + right from the Master",
+   "crossover": "Set by the DBA wizard",
+   "speaker_eq": "None",
+   "room_eq": "Set by the DBA wizard",
+   "level": "+3.0 dB, 15.08 ms, inverted",
+   "note": "Keep the DO100 volume knob at 100%.",
+   "variants": [
+    {
+     "when": {
+      "mode": "movies"
+     },
+     "plays": "Silent",
+     "note": "Movies do not pass through Hydra in this layout, so this sub is silent."
+    }
+   ],
+   "live_level": "dba"
+  }
+ ]
+}

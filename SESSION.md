@@ -2,7 +2,11 @@
 
 **Updated:** 2026-12-24  
 **Latest Release Tag:** `v7.0.1`  
-**Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
+**Master has a Scarlett 16i16 (4th Gen)**, plus a Scarlett Solo (3rd Gen) cabled to it for the latency test only. `v7.0.1` is pushed (`35ad56f`), waiting for the user's tag and install. Next steps: [HANDOFF.md](HANDOFF.md).
+
+---
+
+**v7.1.0 (Audio Setup page) is committed and pushed**, waiting for the user's tag. It shows and saves layouts only. Not yet seen on the Pi.
 
 ---
 
@@ -16,7 +20,7 @@
 | **Home Theater AVR** | **Yamaha RX-A3060** | `192.168.121.199` | Wired LAN | `Pattern_2` active, Lip Sync `Auto` / `90 ms` |
 
 - **Switches:** `[pfSense / Proxmox / Wi-Fi APs] ⇄ [Netgear GS305E (boundary, IGMP Snooping)] ⇄ [Pi 4 Front Subs + TP-Link TL-SG108 (HT room)] ⇄ [Pi 5 Master + ODROID-C2 Rear DBA]`. Keep GS305E on the boundary (documented in local `docs/AES67_router_switch_configuration.md`).
-- **Focusrite lineup:** Scarlett Solo (3rd Gen), Scarlett 6i6 (2nd Gen), upcoming Scarlett **16i16 (4th Gen)** (requires `fcp-server`).
+- **Focusrite lineup:** Scarlett Solo (3rd Gen), Scarlett 6i6 (2nd Gen), Scarlett **16i16 (4th Gen)** (requires `fcp-server`).
 - **Measured RAM (Pi 5 Master, all sources except Google Cast, idle):** `537 MiB` total used (`squeezelite` `164.5 MB` with `-d all debug`, `uvicorn` `102.9 MB`, `pibuz` `24.3 MB`, `go-librespot` `23.3 MB`, `shairport-sync` `17.7 MB`, `gmediarender` `13.1 MB`, `bluealsa` + `bluealsa-aplay` `9.5 MB`, `avahi` `5.6 MB`, `ptp4l` + `phc2sys` `4.0 MB`). ODROID-C2 steady at `~20%` RAM across a 2-hour endurance test.
 
 ---

@@ -1,0 +1,466 @@
+{
+ "format": "hydra-layout",
+ "version": 1,
+ "id": "planned-16i16",
+ "name": "Planned 16i16",
+ "status": {
+  "tone": "warn",
+  "title": "Not in use yet.",
+  "text": "Nothing on this page changes what is playing."
+ },
+ "modes": [
+  {
+   "id": "music",
+   "name": "Music",
+   "volume": "Hydra",
+   "yamaha": "bypassed and idle"
+  },
+  {
+   "id": "movies",
+   "name": "Home theater",
+   "volume": "Yamaha only. Planned: Hydra stays at a fixed, calibrated movie level.",
+   "yamaha": "in use"
+  }
+ ],
+ "choices": [
+  {
+   "id": "lfe",
+   "title": "Movie bass (LFE) goes to",
+   "mode": "movies",
+   "default": "hsu",
+   "options": [
+    {
+     "id": "all",
+     "label": "All four subs",
+     "help": "The Yamaha subwoofer setting stays at None. No extra cable."
+    },
+    {
+     "id": "hsu",
+     "label": "HSU subs only",
+     "help": "Needs a cable from the Yamaha subwoofer output to the 6i6, and its subwoofer setting turned on."
+    }
+   ]
+  },
+  {
+   "id": "rear",
+   "title": "Rear sub in home theater mode",
+   "mode": "movies",
+   "default": "sub",
+   "options": [
+    {
+     "id": "off",
+     "label": "Off",
+     "help": "The rear sub plays with music only, as today."
+    },
+    {
+     "id": "sub",
+     "label": "Regular sub",
+     "help": "Plays the front left and right bass, mixed to mono. Goes back to the DBA when music plays."
+    },
+    {
+     "id": "dba",
+     "label": "DBA",
+     "help": "Evens out the front left and right bass, with its own tuning for this mode."
+    }
+   ]
+  }
+ ],
+ "boxes": [
+  {
+   "id": "i16",
+   "device": "scarlett-16i16-4g",
+   "where": "theater room",
+   "warning": "The big Output knob on the front changes Outputs 1 and 2 only, so it would turn down the woofers but not the tweeters or subs."
+  },
+  {
+   "id": "i6",
+   "device": "scarlett-6i6-2g",
+   "where": "equipment room",
+   "warning": "The MONITOR knob on the front changes line outputs 1 and 2, which feed the HSU subs. Leave it at its calibrated position."
+  }
+ ],
+ "cables": [
+  {
+   "number": 1,
+   "box": "i16",
+   "port": "si",
+   "port_label": "SPDIF In",
+   "text": "long coax from the 6i6 S/PDIF Out"
+  },
+  {
+   "number": 2,
+   "box": "i16",
+   "port": "so",
+   "port_label": "SPDIF Out",
+   "text": "to the FiiO Warmer (tweeters)"
+  },
+  {
+   "number": 3,
+   "box": "i16",
+   "port": "o1",
+   "port_label": "Output 1",
+   "text": "to the woofer amp, left"
+  },
+  {
+   "number": 4,
+   "box": "i16",
+   "port": "o2",
+   "port_label": "Output 2",
+   "text": "to the woofer amp, right"
+  },
+  {
+   "number": 5,
+   "box": "i16",
+   "port": "o3",
+   "port_label": "Output 3",
+   "text": "to the left SVS sub"
+  },
+  {
+   "number": 6,
+   "box": "i16",
+   "port": "o4",
+   "port_label": "Output 4",
+   "text": "to the right SVS sub"
+  },
+  {
+   "number": 7,
+   "box": "i16",
+   "port": "usb",
+   "port_label": "USB",
+   "text": "to the Master (Pi 5)"
+  },
+  {
+   "number": 8,
+   "box": "i6",
+   "port": "i1",
+   "port_label": "Input 1 (front)",
+   "text": "from the Yamaha front left pre-out"
+  },
+  {
+   "number": 9,
+   "box": "i6",
+   "port": "i2",
+   "port_label": "Input 2 (front)",
+   "text": "from the Yamaha front right pre-out"
+  },
+  {
+   "number": 1,
+   "box": "i6",
+   "port": "so",
+   "port_label": "S/PDIF Out",
+   "text": "long coax to the 16i16 SPDIF In"
+  },
+  {
+   "number": 10,
+   "box": "i6",
+   "port": "l3",
+   "port_label": "Line input 3",
+   "text": "from the Yamaha subwoofer pre-out"
+  },
+  {
+   "number": 11,
+   "box": "i6",
+   "port": "o1",
+   "port_label": "Line output 1",
+   "text": "to the XLS 1500 for the front HSU"
+  },
+  {
+   "number": 12,
+   "box": "i6",
+   "port": "o2",
+   "port_label": "Line output 2",
+   "text": "to the XLS 1500 for the rear HSU"
+  },
+  {
+   "number": 13,
+   "box": "i6",
+   "port": "usb",
+   "port_label": "USB",
+   "text": "to the Pi 4"
+  }
+ ],
+ "idle": [
+  {
+   "when": {
+    "mode": "music"
+   },
+   "cables": [
+    1,
+    8,
+    9,
+    10
+   ]
+  },
+  {
+   "when": {
+    "mode": "movies",
+    "lfe": "all"
+   },
+   "cables": [
+    10
+   ]
+  }
+ ],
+ "chains": [
+  {
+   "when": {
+    "mode": "music"
+   },
+   "label": "Music",
+   "nodes": [
+    {
+     "name": "Streaming",
+     "sub": "Qobuz, Spotify, AirPlay",
+     "hydra": false
+    },
+    {
+     "name": "Hydra Master",
+     "sub": "crossover and EQ",
+     "hydra": true
+    },
+    {
+     "name": "Scarlett 16i16",
+     "sub": "mains and SVS subs",
+     "hydra": true
+    }
+   ]
+  },
+  {
+   "when": {
+    "mode": "music"
+   },
+   "label": "HSU subs",
+   "nodes": [
+    {
+     "name": "Hydra Master",
+     "sub": "over the network",
+     "hydra": true
+    },
+    {
+     "name": "Pi 4",
+     "sub": "speaker EQ",
+     "hydra": true
+    },
+    {
+     "name": "Scarlett 6i6",
+     "sub": "line outputs 1-2",
+     "hydra": true
+    }
+   ]
+  },
+  {
+   "when": {
+    "mode": "movies"
+   },
+   "label": "Front left / right",
+   "nodes": [
+    {
+     "name": "Yamaha RX-A3060",
+     "sub": "front pre-outs",
+     "hydra": false
+    },
+    {
+     "name": "Scarlett 6i6",
+     "sub": "inputs 1-2 to S/PDIF",
+     "hydra": true
+    },
+    {
+     "name": "Scarlett 16i16",
+     "sub": "S/PDIF input",
+     "hydra": true
+    },
+    {
+     "name": "Hydra Master",
+     "sub": "crossover and EQ",
+     "hydra": true
+    }
+   ]
+  },
+  {
+   "when": {
+    "mode": "movies",
+    "lfe": "hsu"
+   },
+   "label": "Movie bass (LFE)",
+   "nodes": [
+    {
+     "name": "Yamaha RX-A3060",
+     "sub": "subwoofer out",
+     "hydra": false
+    },
+    {
+     "name": "Scarlett 6i6",
+     "sub": "line input 3",
+     "hydra": true
+    },
+    {
+     "name": "Pi 4",
+     "sub": "speaker EQ",
+     "hydra": true
+    },
+    {
+     "name": "HSU subs",
+     "sub": "line outputs 1-2",
+     "hydra": false
+    }
+   ]
+  }
+ ],
+ "speakers": [
+  {
+   "id": "tw",
+   "name": "Tweeters",
+   "via": "16i16 S/PDIF Out to FiiO Warmer",
+   "cables": [
+    2
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "High-pass 1475 Hz, 6 dB/oct",
+   "speaker_eq": "200 Hz +2.5 dB and 400 Hz +1.5 dB, Q 1",
+   "room_eq": "None",
+   "level": "-2 dB, no delay",
+   "note": "Planned: muted until you confirm the wiring. A 68 uF capacitor also protects the tweeters.",
+   "variants": []
+  },
+  {
+   "id": "wo",
+   "name": "Woofers",
+   "via": "16i16 Outputs 1 and 2",
+   "cables": [
+    3,
+    4
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "High-pass 60 Hz, 24 dB/oct. Low-pass 400 Hz, 12 dB/oct",
+   "speaker_eq": "None",
+   "room_eq": "None",
+   "level": "-4 dB, no delay",
+   "note": "Starting value from the nanoDIGI. Measure again after the switch.",
+   "variants": []
+  },
+  {
+   "id": "svs",
+   "name": "SVS subs",
+   "via": "16i16 Outputs 3 and 4",
+   "cables": [
+    5,
+    6
+   ],
+   "plays": "Yes",
+   "gets": "Left and right",
+   "crossover": "Low-pass 120 Hz, 24 dB/oct",
+   "speaker_eq": "None",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-3 dB. Right sub 9 ms later",
+   "note": "Starting value from the nanoDIGI. Measure again after the switch.",
+   "variants": []
+  },
+  {
+   "id": "hsuf",
+   "name": "HSU front",
+   "via": "6i6 Line output 1, XLS 1500 amp",
+   "cables": [
+    11
+   ],
+   "plays": "Yes",
+   "gets": "Left + right mixed to mono",
+   "crossover": "Low-pass 65 Hz, 24 dB/oct",
+   "speaker_eq": "Low cut 15 Hz, 18 dB/oct. Boost 18 Hz +6.5 dB, Q 1.3",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-9 dB, no delay",
+   "note": "Speaker EQ does the job of the HSU Bass Optimizer. Planned: Hydra mutes the sub if the low cut is ever missing.",
+   "variants": [
+    {
+     "when": {
+      "mode": "movies",
+      "lfe": "hsu"
+     },
+     "cables": [
+      10,
+      11
+     ],
+     "plays": "LFE only",
+     "gets": "The Yamaha LFE output",
+     "crossover": "Low-pass 120 Hz, because LFE reaches that high. 65 Hz in music",
+     "level": "Own LFE level and delay, set by measuring"
+    }
+   ]
+  },
+  {
+   "id": "hsur",
+   "name": "HSU rear",
+   "via": "6i6 Line output 2, XLS 1500 amp",
+   "cables": [
+    12
+   ],
+   "plays": "Yes",
+   "gets": "Left + right mixed to mono",
+   "crossover": "Low-pass 65 Hz, 24 dB/oct",
+   "speaker_eq": "Low cut 15 Hz, 18 dB/oct. Boost 18 Hz +6.5 dB, Q 1.3",
+   "room_eq": "41 Hz -5 dB, Q 5.5",
+   "level": "-9 dB, 1.65 ms. Inverted by its swapped wires",
+   "note": "Speaker EQ does the job of the HSU Bass Optimizer. Planned: Hydra mutes the sub if the low cut is ever missing.",
+   "variants": [
+    {
+     "when": {
+      "mode": "movies",
+      "lfe": "hsu"
+     },
+     "cables": [
+      10,
+      12
+     ],
+     "plays": "LFE only",
+     "gets": "The Yamaha LFE output",
+     "crossover": "Low-pass 120 Hz, because LFE reaches that high. 65 Hz in music",
+     "level": "Own LFE level and delay, set by measuring. Inverted by its swapped wires"
+    }
+   ]
+  },
+  {
+   "id": "dba",
+   "name": "Rear sub (DBA)",
+   "via": "Network, ODROID, SMSL DO100",
+   "cables": [],
+   "plays": "As the DBA",
+   "gets": "Left + right from the Master",
+   "crossover": "Set by the DBA wizard",
+   "speaker_eq": "None",
+   "room_eq": "Set by the DBA wizard",
+   "level": "+3.0 dB, 15.08 ms, inverted",
+   "note": "Tune the DBA again after the switch.",
+   "variants": [
+    {
+     "when": {
+      "mode": "movies"
+     },
+     "note": "Movies keep their own level, delay and polarity, separate from the DBA values shown here."
+    },
+    {
+     "when": {
+      "mode": "movies",
+      "rear": "off"
+     },
+     "plays": "Silent"
+    },
+    {
+     "when": {
+      "mode": "movies",
+      "rear": "sub"
+     },
+     "plays": "As a regular sub"
+    },
+    {
+     "when": {
+      "mode": "movies",
+      "rear": "dba"
+     },
+     "plays": "As the DBA"
+    }
+   ],
+   "live_level": "dba"
+  }
+ ]
+}
