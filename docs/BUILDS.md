@@ -1,0 +1,52 @@
+# Hydra Sound builds
+
+Full, DBA Slave and AES67 Bridge are available now. **Standard and Lite are planned and can't be installed yet**; their columns describe what is intended.
+
+## Features
+
+| Feature | Full | Standard (planned) | Lite (planned) | DBA Slave | AES67 Bridge |
+|---|---|---|---|---|---|
+| Spotify, Qobuz, AirPlay, DLNA, Bluetooth | Yes | Yes | Yes | No | No |
+| Squeezelite, Google Cast, VBAN | Yes | Yes | No | No | No |
+| AES67 receiver | Yes | Yes | Yes | Rear feed only | Yes |
+| Line / S/PDIF / USB input | Yes | Yes | No | No | Yes |
+| 2-channel DAC or HDMI output | Yes | Yes | Yes | Yes | Yes |
+| Focusrite setup page (Audio Setup) | Yes | No | No | No | No |
+| Focusrite panel (interface detected) | Yes | No | No | Yes | Yes |
+| Multichannel and active crossovers | Yes | No | No | No | No |
+| Volume control | Yes | Yes | Yes | Set from the Master | Yes |
+| Room EQ / FIR | Yes | Yes | Yes | No | No |
+| Mono and Speaker EQ | Yes | Yes | Yes | No | No |
+| Double Bass Array (DBA) | Yes | Yes | No | Rear sub | No |
+| Calibration wizards | Yes | Yes | No | No | No |
+| Latency Test | Yes | No | No | No | No |
+| Test signals | Yes | Yes | Yes | Yes | No |
+| Cluster Manager | Yes | Yes | No | Yes | Yes |
+| IR remote, Home Assistant | Yes | Yes | Yes | No | Yes |
+| Updates, backup, logs | Yes | Yes | Yes | Yes | Yes |
+
+## Memory
+
+| Build | Memory at idle | Recommended board RAM | Source of the figure |
+|---|---|---|---|
+| Full | about 540 MB | 2 GB or more | Measured on a Raspberry Pi 5 8 GB: all sources except Google Cast, squeezelite debug logging on |
+| Standard | about 540 MB | 2 GB or more | Estimate: same services as Full |
+| Lite | about 370 MB | 1 GB | Estimate from the Full measurement |
+| DBA Slave | about 400 MB | 1 GB | Rough: an ODROID-C2 used about 20% of 2 GB |
+| AES67 Bridge | about 290 MB | 1 GB | Estimate from the Full measurement |
+
+These are idle figures. Playback uses more. The Qobuz cache is also held in RAM: up to 256 MB, or 64 MB on Lite.
+
+AES67 needs wired Ethernet.
+
+## Install
+
+Start from a fresh Raspberry Pi OS Lite (64-bit) image and follow [Quick Start](../readme.md#quick-start-raspberry-pi-4--5--arm64-sbcs), then run one of:
+
+```bash
+git clone https://github.com/danceden99-ops/hydra-sound.git
+cd hydra-sound
+sudo bash scripts/install.sh                          # Full
+sudo bash scripts/install.sh --profile dba-slave      # DBA Slave
+sudo bash scripts/install.sh --profile aes67-bridge   # AES67 Bridge
+```

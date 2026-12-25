@@ -17,8 +17,8 @@ from app.config import HydraConfig
 from app.renderers.base import RendererAdapter, RendererMetadata
 from app.system.os_tuning import (
     PIBUZ_CACHE_HOME,
-    PIBUZ_DISK_CACHE_MB,
     ensure_runtime_dirs,
+    pibuz_disk_cache_mb,
 )
 
 _STREAM_INFO_RE = re.compile(r"(\d+)Hz,\s*\d+\s*(?:ch|channels?),\s*(\d+)-bit")
@@ -360,6 +360,6 @@ class QobuzRenderer(RendererAdapter):
             ("audio.device", target_device),
             # Smaller L2 cache, kept in RAM via XDG_CACHE_HOME (see extra_env); its files
             # don't survive a pibuz restart anyway, so the SD card gains nothing from them.
-            ("audio.disk_cache_mb", str(PIBUZ_DISK_CACHE_MB)),
+            ("audio.disk_cache_mb", str(pibuz_disk_cache_mb(cfg.system.install_profile))),
         ]
         return ["pibuz", "run"]

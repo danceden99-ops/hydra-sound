@@ -15,6 +15,12 @@ CAMILLA_LOG_PATH = RUNTIME_DIR / "camilladsp.log"
 # /dev/shm is a larger tmpfs than /run (50% vs ~20% of RAM on Debian), so caches go here.
 PIBUZ_CACHE_HOME = Path("/dev/shm/hydrasound-cache")
 PIBUZ_DISK_CACHE_MB = 256
+# The cache is held in RAM, so the Lite build (1 GB boards) gets a smaller one.
+PIBUZ_DISK_CACHE_MB_LITE = 64
+
+
+def pibuz_disk_cache_mb(install_profile: str) -> int:
+    return PIBUZ_DISK_CACHE_MB_LITE if install_profile == "lite" else PIBUZ_DISK_CACHE_MB
 
 JOURNALD_DROPIN = Path("/etc/systemd/journald.conf.d/90-hydrasound.conf")
 JOURNALD_CONTENT = (

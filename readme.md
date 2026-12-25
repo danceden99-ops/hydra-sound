@@ -249,7 +249,18 @@ Most services rely on open-source protocol implementations, so please note these
    sudo apt-get install -y git
    sudo apt-get install -y linuxptp ethtool avahi-utils
    ```
-5. Clone the repository and run the installer for your node type:
+5. Clone the repository and run the installer for your node type. [docs/BUILDS.md](docs/BUILDS.md) compares the builds: features and memory needed.
+
+   | Build | Install command |
+   |---|---|
+   | Full | `sudo bash scripts/install.sh` |
+   | DBA Slave | `sudo bash scripts/install.sh --profile dba-slave` |
+   | AES67 Bridge | `sudo bash scripts/install.sh --profile aes67-bridge` |
+   | Standard | *Planned, not available yet* (`--profile standard`) |
+   | Lite (1 GB Raspberry Pi 5) | *Planned, not available yet* (`--profile lite`) |
+
+   > **Changing the build on a box that is already installed:** the installer keeps an existing `/etc/hydrasound/config.json`, and the build is recorded in that file. Running it again with another `--profile` does not change the build. Start from a fresh OS image.
+
    - **Full Package (Standalone or DBA Master — all streaming renderers + DSP):**
      ```bash
      git clone https://github.com/danceden99-ops/hydra-sound.git

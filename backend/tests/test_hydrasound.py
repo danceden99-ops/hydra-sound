@@ -807,6 +807,14 @@ def test_decode_throttled_flags():
     assert now["undervoltage_now"] and now["throttled_now"] and now["active_problem"]
 
 
+def test_pibuz_cache_is_smaller_on_lite():
+    from app.system.os_tuning import pibuz_disk_cache_mb
+
+    assert pibuz_disk_cache_mb("lite") == 64
+    for profile in ("full", "dba_slave", "aes67_bridge"):
+        assert pibuz_disk_cache_mb(profile) == 256
+
+
 def test_status_includes_audio_health():
     with TestClient(app) as client:
         data = client.get("/api/status").json()
