@@ -2,9 +2,9 @@
 // what the signal path is doing, and the live volume / EQ / lock controls.
 
 import { clear, h } from "../../core/dom.js";
-import { formatLine, sourceName } from "../../core/format.js";
+import { canBeBitPerfect, formatLine, sourceName } from "../../core/format.js";
 import { state, subscribe } from "../../core/store.js";
-import { eqQuickSelect, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
+import { eqQuickSelect, movieSwitch, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
 export function mount(el) {
   const art = h("img", { class: "art", id: "np-art", alt: "Album cover", hidden: true });
@@ -19,6 +19,7 @@ export function mount(el) {
   const eqq = eqQuickSelect();
   const prof = profileQuickSelect();
   const release = releaseLockButton();
+  const movies = movieSwitch();
 
   clear(
     el,
@@ -30,7 +31,7 @@ export function mount(el) {
       h("div", { class: "np-meta" }, source, title, artist, album),
       h("dl", { class: "np-formats" }, h("dt", {}, "In"), h("dd", {}, inLine), h("dt", {}, "Out"), h("dd", {}, outLine)),
       path,
-      h("div", { class: "controls" }, vol?.el, prof.el, eqq?.el, release.el)
+      h("div", { class: "controls" }, vol?.el, movies.el, prof.el, eqq?.el, release.el)
     )
   );
 
@@ -49,7 +50,7 @@ export function mount(el) {
     inLine.textContent = formatLine(s, "incoming") || "\u2014";
     outLine.textContent = formatLine(s, "outgoing") || "\u2014";
     const chips = [];
-    if (!st.dsp_active) chips.push(h("span", { class: "chip chip-good" }, "Bit-perfect"));
+    if (!st.dsp_active) chips.push(h("span", { class: "chip chip-good" }, canBeBitPerfect(s.active_source) ? "Bit-perfect" : "No processing"));
     else {
       chips.push(h("span", { class: "chip chip-dsp" }, "DSP"));
       if (st.audio?.resample_enabled) chips.push(h("span", { class: "chip" }, "Resampling"));
@@ -61,6 +62,7 @@ export function mount(el) {
     eqq?.update(st);
     release.update(st);
     prof.update(st);
+    movies.update();
   }
 
   update();

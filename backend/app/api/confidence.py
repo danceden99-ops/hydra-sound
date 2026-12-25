@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Literal
 
+from app.audio import equipment
 from app.features import feature_available
 from app.system.confidence import (
     DURATIONS,
@@ -102,6 +103,17 @@ async def stop_confidence(request: Request) -> dict:
 
 
 # ---------------------------------------------------------------- what the Leader asks a Follower
+@router.get("/follower/ready")
+async def follower_ready(request: Request) -> dict:
+    """Version, ADAT readiness and anything the equipment monitor sees wrong."""
+    cfg = request.app.state.config_store.get()
+    problems = []
+    if equipment.active(cfg) and equipment.MONITOR.result:
+        problems = equipment.MONITOR.result["problems"]
+    version = (getattr(request.app.state, "cluster_version_info", None) or {}).get("app_version") or ""
+    return {"version": str(version), "adat": await asyncio.to_thread(adat_ready), "problems": problems}
+
+
 @router.post("/follower/echo")
 async def follower_echo(body: FollowerRequest, request: Request) -> dict:
     try:
@@ -135,5 +147,5 @@ async def follower_adat(body: FollowerRequest, request: Request) -> dict:
 
 @router.delete("/follower/adat")
 async def follower_adat_stop(request: Request) -> dict:
-    await _adat_echo(request.app.state).stop()
+    await _adat_echo(request.app.state).stop(leader_done=True)
     return {"ok": True}

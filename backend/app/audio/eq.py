@@ -36,6 +36,16 @@ _REW_TYPE_MAP = {
 }
 
 
+# CamillaDSP spells these two differently from Hydra's settings.
+_CDSP_TYPES = {"LowShelf": "Lowshelf", "HighShelf": "Highshelf"}
+_FROM_CDSP = {v: k for k, v in _CDSP_TYPES.items()}
+
+
+def cdsp_biquad(band_type: str) -> str:
+    """The name of a band's type in a CamillaDSP config."""
+    return _CDSP_TYPES.get(band_type, band_type)
+
+
 def default_impulses_dir() -> Path:
     cfg_env = os.environ.get("HYDRA_CONFIG_PATH")
     if cfg_env:
@@ -95,6 +105,7 @@ def parse_rew_camilladsp_yaml(text: str, channel: str = "both") -> list[EQBand]:
         if not isinstance(params, dict):
             continue
         btype = str(params.get("type", ""))
+        btype = _FROM_CDSP.get(btype, btype)
         if btype in ("LowpassFO", "Lowpass"):
             btype = "Lowpass"
         elif btype in ("HighpassFO", "Highpass"):

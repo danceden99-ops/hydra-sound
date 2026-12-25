@@ -1,0 +1,110 @@
+"""The equipment-room 16i16 monitor, against a simulated unit."""
+
+import asyncio
+import json
+
+import pytest
+from app.audio import equipment, interfaces
+from app.audio import focusrite as fr
+from app.config import HydraConfig
+from app.main import app
+from app.network.output_status import output_status
+from fastapi.testclient import TestClient
+
+
+class Unit:
+    """A 16i16 that forgot its settings: everything at factory-like values."""
+
+    def __init__(self, monkeypatch, tmp_path, refuse=()):
+        self.c = {
+            "Clock Source Clock Source": "Internal",
+            "Digital I/O Mode Capture Enum": "ADAT",
+            "Standalone Switch": "on",
+            "Sync Status": "Locked",
+            "Line In 1 Level Capture Enum": "Inst",
+            **{f"ADAT {n} Playback Enum": f"PCM {n}" for n in range(1, 9)},
+            **{f"Analogue {n} Playback Enum": f"PCM {n}" for n in range(1, 9)},
+            **{f"S/PDIF {n} Playback Enum": "Off" for n in (1, 2)},
+            "Main Group Output 3 Source Playback Enum": "Mix A",
+        }
+        self.writes = []
+        self.refuse = set(refuse)
+        cards = tmp_path / "cards"
+        cards.write_text(" 2 [Gen            ]: USB-Audio - Scarlett 16i16 4th Gen\n")
+        monkeypatch.setattr(equipment, "CARDS", cards)
+        monkeypatch.setattr(interfaces, "_simple_controls", lambda card: [{"name": n, "value": v} for n, v in self.c.items()])
+        monkeypatch.setattr(fr, "set_focusrite_control", self.set)
+        self.rates = []
+        monkeypatch.setattr(equipment, "set_rate", lambda card, rate: self.rates.append(rate) or "")
+
+    def set(self, card, name, value, quiet=False):
+        self.writes.append((name, value))
+        if name in self.refuse:
+            return {"ok": False, "error": "refused"}
+        self.c[name] = value
+        return {"ok": True}
+
+
+def _cfg(**monitor):
+    return HydraConfig.model_validate({"equipment_monitor": {"enabled": True, **monitor}, "outputs": [{"id": "bus1", "name": "Main", "device": {"device_id": "hw:0,0"}}]})
+
+
+def test_restores_the_routing_with_the_outputs_off_first(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    res = equipment.check(_cfg(), fix=True)
+    assert res["ok"] and res["restored"]
+    c = unit.c
+    assert c["Clock Source Clock Source"] == "ADAT" and c["Line In 1 Level Capture Enum"] == "Line"
+    assert [c[f"ADAT {n} Playback Enum"] for n in (1, 2, 3, 4)] == ["Analogue 1", "Analogue 2", "Analogue 3", "Off"]
+    assert [c[f"Analogue {n} Playback Enum"] for n in (1, 2, 3, 4, 5)] == ["Off", "Off", "ADAT 1", "ADAT 2", "Off"]
+    assert c["Main Group Output 3 Source Playback Enum"] == "ADAT 1"
+    first_setting = next(i for i, (n, _) in enumerate(unit.writes) if n == "Clock Source Clock Source")
+    assert all(v == "Off" for _, v in unit.writes[:first_setting])
+    assert ("Analogue 3 Playback Enum", "Off") in unit.writes[:first_setting]
+    assert equipment.check(_cfg(), fix=True)["restored"] == []
+
+
+def test_outputs_stay_off_when_a_setting_is_refused(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path, refuse=["ADAT 3 Playback Enum"])
+    res = equipment.check(_cfg(), fix=True)
+    assert not res["ok"] and "outputs are off" in res["problems"][0]
+    assert {unit.c[f"Analogue {n} Playback Enum"] for n in range(1, 9)} == {"Off"}
+
+
+def test_report_only_changes_nothing(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    res = equipment.check(_cfg(), fix=False)
+    assert not res["ok"] and not unit.writes
+
+
+def test_missing_clock_and_missing_unit(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    unit.c["Sync Status"] = "Unlocked"
+    assert any("ADAT clock" in p for p in equipment.check(_cfg(), fix=True)["problems"])
+    monkeypatch.setattr(equipment, "CARDS", tmp_path / "none")
+    assert "No Scarlett" in equipment.check(_cfg(), fix=True)["problems"][0]
+
+
+def test_reported_to_the_leader_and_stands_aside_for_a_test(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    monitor = equipment.Monitor()
+    monkeypatch.setattr(equipment, "MONITOR", monitor)
+    asyncio.run(monitor.run_once(_cfg(), busy=True))
+    assert not unit.writes and "confidence test" in monitor.result["problems"][0]
+    asyncio.run(monitor.run_once(_cfg()))
+    asyncio.run(monitor.run_once(_cfg()))
+    assert unit.rates == [96000]  # set when first seen, not at every check
+    out = output_status(_cfg(), proc=tmp_path)
+    assert out["status"] == "ready" and "restored 1x" in out["name"]
+
+
+@pytest.mark.parametrize("profile,code", [("full", 200), ("standard", 404), ("lite", 404)])
+def test_api(monkeypatch, tmp_path, profile, code):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"system": {"install_profile": profile}}))
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(path))
+    monkeypatch.setattr(equipment, "MONITOR", equipment.Monitor())
+    with TestClient(app) as client:
+        assert client.get("/api/v2/equipment").status_code == code
+        ready = client.get("/api/confidence/follower/ready")
+        assert ready.status_code == (404 if profile == "lite" else 200)

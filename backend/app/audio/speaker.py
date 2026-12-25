@@ -7,7 +7,7 @@ EQ: Room EQ, its presets and the DSP profiles never touch it.
 
 from __future__ import annotations
 
-from app.audio.eq import compute_max_boost_db
+from app.audio.eq import cdsp_biquad, compute_max_boost_db
 from app.config import (
     DEEP_BOOST_BELOW_HZ,
     DEEP_BOOST_DB,
@@ -33,7 +33,7 @@ def _has_deep_boost(bus: OutputBusConfig) -> bool:
 
 
 def needs_low_cut(bus: OutputBusConfig) -> bool:
-    return bus.speaker_eq.require_low_cut or _has_deep_boost(bus)
+    return bus.speaker_eq.require_low_cut or _has_deep_boost(bus) or (bus.lfe and bus.crossover_role == "subwoofer")
 
 
 def _cuts_low(f: CrossoverFilter) -> bool:
@@ -48,7 +48,10 @@ def low_cut_problem(bus: OutputBusConfig) -> str:
         return ""
     if bus.crossover_role != "none" and _cuts_low(bus.xo_highpass):
         return ""
-    why = "it is marked as needing one" if bus.speaker_eq.require_low_cut else "its speaker EQ boosts the deep bass"
+    if bus.speaker_eq.require_low_cut:
+        why = "it is marked as needing one"
+    else:
+        why = "its speaker EQ boosts the deep bass" if _has_deep_boost(bus) else "it plays the LFE"
     return (
         f"no low cut at {LOW_CUT_MIN_HZ:g} Hz or above, {LOW_CUT_MIN_ORDER * 6} dB/oct or steeper, "
         f"and {why}"
@@ -105,7 +108,7 @@ def stages(bus: OutputBusConfig) -> list[tuple[str, dict, list[int]]]:
             gained = band.type not in ("Lowpass", "Highpass")
             if not band.enabled or (gained and abs(band.gain) < 1e-4):
                 continue
-            params = {"type": band.type, "freq": float(band.freq), "q": float(band.q)}
+            params = {"type": cdsp_biquad(band.type), "freq": float(band.freq), "q": float(band.q)}
             if gained:
                 params["gain"] = float(band.gain)
             chans = [0, 1] if band.channel == "both" else ([0] if band.channel == "left" else [1])

@@ -19,7 +19,11 @@ from types import SimpleNamespace
 import websockets
 from app.audio import interfaces
 from app.audio.alsa import list_capture_devices
-from app.audio.camilladsp import CAMILLA_WS_PORT
+from app.audio.camilladsp import (
+    CAMILLA_WS_PORT,
+    get_effective_max_volume,
+    percent_to_db,
+)
 from app.config import AudioOutputConfig, ConfigStore, HydraConfig
 from app.system import latency_report
 
@@ -73,7 +77,10 @@ def test_settings(cfg: HydraConfig, device: dict, mode: str) -> HydraConfig:
     main.device = AudioOutputConfig(device_id=device["device_id"], device_name=device["name"], latency_mode=mode, resample_enabled=True, resample_rate=RATE)
     main.eq_enabled = False
     v = main.volume
-    v.mode, v.curve, v.max_volume, v.current_volume, v.muted = "software", "logarithmic", 70, 70, False
+    # Never louder than the user's own limit, in dB: the curve can differ.
+    limit = percent_to_db(get_effective_max_volume(v), v.curve) if v.mode != "disabled" else 0.0
+    level = next((p for p in range(70, 0, -1) if percent_to_db(p) <= limit), 1)
+    v.mode, v.curve, v.max_volume, v.current_volume, v.muted = "software", "logarithmic", level, level, False
     c.outputs = [main]
     line = c.renderers.usb_input
     line.enabled, line.route_to_output, line.forward_aes67, line.auto_detect_signal = True, True, False, False

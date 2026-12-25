@@ -202,7 +202,7 @@ export function mount(el) {
 
   // ------------------------------------------------------------------ level
   override.addEventListener("change", () => {
-    if (override.checked && !window.confirm("Play test signals above 50 % volume?\n\nThe maximum-volume limit still applies, but test tones are loud and steady. Start low.")) override.checked = false;
+    if (override.checked && !window.confirm("Play test signals above 50 % volume?\n\nThe maximum-volume limit still applies (not if volume control is Disabled), but test tones are loud and steady. Start low.")) override.checked = false;
   });
   const slaveVolHost = h("div", { id: "ts-slave-volume", style: "margin-top:10px;" });
   const slaveMaxHost = h("div", { id: "ts-slave-max-trim", style: "margin-top:10px;" });
@@ -379,7 +379,7 @@ export function mount(el) {
       "Level",
       "",
       h("p", { class: "muted small" }, "Test signals start at your current volume, capped at 50 %. Keep one volume for all measurements in a calibration."),
-      h("label", { class: "inline" }, override, " Allow above 50 % (up to the maximum-volume limit)"),
+      h("label", { class: "inline" }, override, " Allow above 50 % (up to the maximum-volume limit, or full level if volume control is Disabled)"),
       slaveVolHost,
       slaveMaxHost
     )

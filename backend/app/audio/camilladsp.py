@@ -22,7 +22,7 @@ from app.audio.alsa import (
     select_best_pcm_format,
     supported_camilla_formats,
 )
-from app.audio.eq import compute_max_boost_db
+from app.audio.eq import cdsp_biquad, compute_max_boost_db
 from app.audio.latency import chunk_frames, divisor
 from app.audio.native import build_tee_plugin
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig, is_sub_receiver
@@ -798,7 +798,7 @@ def build_camilladsp_config(
             if band.type not in ("Lowpass", "Highpass") and abs(band.gain) < 1e-4:
                 continue
             fname = f"eq_band_{idx}"
-            bparams: dict = {"type": band.type, "freq": float(band.freq), "q": float(band.q)}
+            bparams: dict = {"type": cdsp_biquad(band.type), "freq": float(band.freq), "q": float(band.q)}
             if band.type not in ("Lowpass", "Highpass"):
                 bparams["gain"] = float(band.gain)
             filters[fname] = {"type": "Biquad", "parameters": bparams}
@@ -1257,7 +1257,9 @@ class CamillaDSPManager:
             data = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
             if "devices" not in data:
                 return
-            data.update({key: new[key] for key in ("filters", "mixers", "pipeline") if key in new})
+            data.update({key: new[key] for key in ("filters", "mixers", "processors", "pipeline") if key in new})
+            if "processors" not in new:
+                data.pop("processors", None)
             _atomic_write_text(self.config_path, yaml.safe_dump(data, sort_keys=False))
         except (OSError, yaml.YAMLError):
             pass  # written in full when the receiver starts
@@ -1312,6 +1314,7 @@ class CamillaDSPManager:
                     await asyncio.sleep(fade_s)
                 for key in ("filters", "mixers", "pipeline"):
                     active[key] = new[key]
+                active["processors"] = new.get("processors") or {}
                 await _ws_call(ws, {"SetConfigJson": json.dumps(active)})
                 if fade:
                     await _ws_call(ws, {"SetFaderMute": [1, True]})

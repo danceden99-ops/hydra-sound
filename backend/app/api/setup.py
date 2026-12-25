@@ -7,7 +7,7 @@ import logging
 from typing import Literal
 
 from app.api import routes as classic
-from app.audio import interfaces
+from app.audio import equipment, interfaces
 from app.audio.alsa import list_capture_devices
 from app.audio.camilladsp import multichannel_config
 from app.audio.focusrite import load_focusrite_snapshot
@@ -166,10 +166,13 @@ async def get_interfaces(request: Request) -> dict:
         return {"interfaces": []}
 
     def read() -> list[dict]:
-        rows = [interfaces.status(dev, output=plays, jack=jack) for dev, plays, jack in _in_use(cfg)]
+        used = {b.channel_offset for b in cfg.outputs if b.transport == "local"} if cfg.multichannel.enabled else set()
+        rows = [interfaces.status(dev, output=plays, jack=jack, channels=used) for dev, plays, jack in _in_use(cfg)]
         return [r for r in rows if r]
 
     rows = await asyncio.to_thread(read)
+    if equipment.active(cfg):  # the monitored unit is wired on purpose: no "Set up for Hydra" for it
+        rows = [r for r in rows if r["id"] != "16i16-4g"]
     saved = (_snapshots(request) / f"{SNAPSHOT}.json").is_file()
     return {"interfaces": [{**r, "can_undo": saved and r["id"] != "solo-3g"} for r in rows]}
 
@@ -200,6 +203,53 @@ async def undo_interface(body: InterfaceRequest, request: Request) -> dict:
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=str(res.get("error") or "The old settings could not be loaded."))
     return res
+
+
+# --------------------------------------------------------------------------- equipment-room monitor
+
+
+class MonitorRequest(BaseModel):
+    enabled: bool
+    auto_restore: bool = True
+    interval_s: int = Field(default=60, ge=10, le=3600)
+    sample_rate: Literal[44100, 48000, 88200, 96000] = 96000
+
+
+def _monitor_view(cfg: HydraConfig) -> dict:
+    return {"config": cfg.equipment_monitor.model_dump(), "status": equipment.MONITOR.view() if cfg.equipment_monitor.enabled else None}
+
+
+def _monitor_cfg(request: Request) -> HydraConfig:
+    if not _interfaces_offered(request):
+        raise HTTPException(status_code=404, detail="The monitor is not available in this install profile.")
+    return request.app.state.config_store.get()
+
+
+@router.get("/equipment")
+async def get_equipment(request: Request) -> dict:
+    return _monitor_view(_monitor_cfg(request))
+
+
+@router.put("/equipment")
+async def put_equipment(body: MonitorRequest, request: Request) -> dict:
+    cfg = _monitor_cfg(request)
+    cfg.equipment_monitor.enabled = body.enabled
+    cfg.equipment_monitor.auto_restore = body.auto_restore
+    cfg.equipment_monitor.interval_s = body.interval_s
+    cfg.equipment_monitor.sample_rate = body.sample_rate
+    request.app.state.config_store.save(cfg)
+    equipment.MONITOR.result = None
+    if body.enabled:
+        await equipment.MONITOR.run_once(cfg, busy=equipment.test_running(request.app.state))
+    return _monitor_view(cfg)
+
+
+@router.post("/equipment/check")
+async def check_equipment(request: Request) -> dict:
+    cfg = _monitor_cfg(request)
+    if cfg.equipment_monitor.enabled:
+        await equipment.MONITOR.run_once(cfg, busy=equipment.test_running(request.app.state))
+    return _monitor_view(cfg)
 
 
 # --------------------------------------------------------------------------- latency test

@@ -8,6 +8,7 @@ import { rateLabel } from "../../core/format.js";
 import { setValue, value } from "../../core/pending.js";
 import { rerender } from "../../core/render.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
+import { mountMonitor } from "./equipment-monitor.js";
 import { mountInterfaces } from "./interface-box.js";
 import { mountMultichannel } from "./multichannel.js";
 import { mountProfiles } from "./profiles.js";
@@ -241,9 +242,9 @@ function hardCapNote(mode) {
 function pathSummary() {
   const st = state.status;
   if (!st) return { cls: "", text: "Checking the signal path\u2026" };
-  if (!st.dsp_active) return { cls: "good", text: "Bit-perfect: no processing. Audio goes straight to the DAC." };
+  if (!st.dsp_active) return { cls: "good", text: "No processing: audio goes straight to the DAC (bit-perfect for lossless sources)." };
   const labels = (bus()?.chain || []).map((b) => b.label);
-  return { cls: "dsp", text: `DSP active (32-bit float): ${[...new Set(labels)].join(" \u2192 ") || "processing"}.` };
+  return { cls: "dsp", text: `DSP active (64-bit float): ${[...new Set(labels)].join(" \u2192 ") || "processing"}.` };
 }
 
 export function mount(el) {
@@ -252,8 +253,9 @@ export function mount(el) {
   const yamlBox = h("div", { class: "yaml" });
   const frHost = h("div", { class: "blocks", id: "focusrite-host" });
   const mcHost = h("div", { class: "blocks", id: "mc-host" });
+  const monHost = h("div", { class: "blocks", id: "monitor-host" });
   const profHost = h("div", { class: "blocks", id: "profiles-host" });
-  clear(el, h("h2", {}, "Output & DSP"), summary, frHost, body, profHost, mcHost, yamlBox);
+  clear(el, h("h2", {}, "Output & DSP"), summary, frHost, body, profHost, mcHost, monHost, yamlBox);
   const renderFocusrite = featureAvailable("focusrite") ? mountInterfaces(frHost) : () => {};
   // DSP profiles (Music / Home Theater): any box with an output, not on a rear slave.
   const renderProfiles =
@@ -261,6 +263,7 @@ export function mount(el) {
   // Multichannel needs CamillaDSP and a real output; not offered on a rear slave or AES67 bridge.
   const mcAvailable = () => featureAvailable("output_dsp") && featureAvailable("room_eq") && state.config?.system?.node_role !== "slave_dba";
   const renderMc = mcAvailable() ? mountMultichannel(mcHost) : () => {};
+  const stopMonitor = featureAvailable("focusrite") ? mountMonitor(monHost) : () => {};
   let yamlShown = false;
 
   function renderBlocks() {
@@ -328,6 +331,7 @@ export function mount(el) {
   });
   return () => {
     window.removeEventListener("hydra:audio-rescanned", onRescan);
+    stopMonitor();
     off();
   };
 }

@@ -20,7 +20,7 @@ from app.api.layouts import router as layouts_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
-from app.audio.alsa import get_usb_device_identity
+from app.audio import equipment
 from app.audio.camilladsp import (
     CamillaDSPManager,
     check_dba_tee_runtime,
@@ -32,14 +32,17 @@ from app.audio.camilladsp import (
 from app.audio.dba_pipeline import drop_front_fir_compensation
 from app.audio.hotplug import (
     USBHotplugMonitor,
+    active_output,
     disable_usb_audio_autosuspend,
     reconcile_audio_device_identity,
+    remember_identity,
 )
 from app.audio.pipeline import AudioPipelineManager
 from app.audio.profiles import status as dsp_profile_status
 from app.config import ConfigStore
 from app.ir.controller import IRManager
 from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
+from app.network.lan_guard import LanGuard
 from app.network.manager import NetworkManager
 from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
@@ -164,6 +167,7 @@ async def lifespan(app: FastAPI):
         orchestrator.start_enabled_renderers(cur)
 
     volume_controller.on_mode_fallback = _volume_mode_fell_back
+    volume_controller.fallback_notice = config_store.load_problem or None
     orchestrator.set_volume_reapply_callback(
         lambda cur_cfg: volume_controller.apply(
             cur_cfg.audio, cur_cfg.volume, notify_client=False
@@ -228,6 +232,7 @@ async def lifespan(app: FastAPI):
     cluster_manager.start()
 
     confidence_recovery = asyncio.create_task(recover_confidence(app.state))
+    equipment_task = asyncio.create_task(equipment.run(app.state))
 
     from app.network.home_assistant import HomeAssistantPusher
 
@@ -443,16 +448,15 @@ async def lifespan(app: FastAPI):
 
     async def _handle_usb_reconnect(cur_cfg, new_device_id: str) -> None:
         async with volume_controller._lock:
-            cur_cfg.audio.device_id = new_device_id
-            try:
-                card_idx = new_device_id.split(":", 1)[1].split(",", 1)[0]
-                card_id, serial = get_usb_device_identity(card_idx)
-                if card_id:
-                    cur_cfg.audio.alsa_card_id = card_id
-                if serial:
-                    cur_cfg.audio.usb_serial = serial
-            except Exception:
-                pass
+            out = active_output(cur_cfg)
+            old_device_id = out.device_id
+            for dev in (cur_cfg.audio, cur_cfg.multichannel):
+                if dev is out or dev.device_id == old_device_id:
+                    dev.device_id = new_device_id
+                    try:
+                        remember_identity(dev)
+                    except Exception:
+                        logger.debug("the output's identity could not be read", exc_info=True)
             cur_cfg.volume.usb_disabled_confirmed = False
             cur_cfg.volume.current_volume = volume_controller.clamp_volume(
                 cur_cfg.volume.power_on_volume, cur_cfg.volume
@@ -616,6 +620,7 @@ async def lifespan(app: FastAPI):
     health_task.cancel()
     cluster_manager.stop()
     confidence_recovery.cancel()
+    equipment_task.cancel()
     if getattr(app.state, "confidence_runner", None) is not None:
         await app.state.confidence_runner.shutdown()
     if getattr(app.state, "confidence_adat_echo", None) is not None:
@@ -661,6 +666,13 @@ async def _no_cache_frontend(request, call_next):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
     return response
 
+
+def _current_config():
+    store = getattr(app.state, "config_store", None)
+    return store.get() if store is not None else None
+
+
+app.add_middleware(LanGuard, get_config=_current_config)
 
 app.include_router(router)
 app.include_router(v2_router)

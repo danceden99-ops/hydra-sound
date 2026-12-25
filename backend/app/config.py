@@ -91,6 +91,16 @@ class NetworkConfig(BaseModel):
     wifi_band: Literal["auto", "2.4ghz", "5ghz"] = "auto"
     # Wi-Fi power saving: "unset" leaves the OS default; "on"/"off" are enforced at boot.
     wifi_power_save: Literal["unset", "on", "off"] = "unset"
+    # The web interface answers this box's own subnet only (app.network.lan_guard). Other networks
+    # that may use it, for example a VPN: "10.8.0.0/24, 192.168.5.0/24".
+    extra_networks: str = ""
+
+    @field_validator("extra_networks")
+    @classmethod
+    def _check_networks(cls, v: str) -> str:
+        from app.network.lan_guard import parse_networks
+
+        return ", ".join(str(n) for n in parse_networks(v))
 
 
 class SpotifyConfig(BaseModel):
@@ -427,6 +437,9 @@ class DBAConfig(BaseModel):
     subsonic_hpf_enabled: bool = True
     subsonic_hpf_hz: float = Field(default=22.0, ge=10.0, le=40.0)
     follow_master_volume: bool = True
+    # Holds back rear peaks above this level (dBFS), for an amplifier that clips before the DAC does.
+    rear_limiter_enabled: bool = False
+    rear_limiter_db: float = Field(default=-2.5, ge=-20.0, le=0.0)
     peq_bands: list[EQBand] = Field(default_factory=list)
     rew_left_filename: str = ""
     rew_right_filename: str = ""
@@ -678,6 +691,10 @@ class OutputBusConfig(BaseModel):
     # Play (left + right) / 2 on both channels of the pair.
     mono: bool = False
     speaker_eq: SpeakerEQ = Field(default_factory=SpeakerEQ)
+    # Subwoofer outputs only: while the line input brings an LFE channel, play that instead of the
+    # bass of left and right, with a low-pass of its own instead of the crossover's.
+    lfe: bool = False
+    lfe_lowpass_hz: float = Field(default=120.0, ge=40.0, le=200.0)  # Linkwitz-Riley 24 dB/oct
 
     @field_validator("aes67_multicast_group")
     @classmethod
@@ -709,6 +726,9 @@ class MultichannelConfig(BaseModel):
     # class-compliant mode). Local buses are channel pairs on it.
     device_id: str = ""
     device_name: str = ""
+    # Which box that is: card numbers can change at every start (filled in by Hydra).
+    alsa_card_id: str = ""
+    usb_serial: str = ""
     # Channels the device is opened with. On the RME Digiface this depends on the rate
     # (ADAT carries 8 channels per port at 44.1/48 kHz, 4 at 88.2/96 kHz).
     device_channels: int = Field(default=8, ge=2, le=64)
@@ -907,6 +927,16 @@ class DspProfileRear(BaseModel):
 DBA_REAR_PROFILE_FIELDS = tuple(DspProfileRear.model_fields)
 
 
+class EquipmentMonitorConfig(BaseModel):
+    """Watch a Scarlett 16i16 that works on its own next to this box (app.audio.equipment)."""
+
+    enabled: bool = False
+    auto_restore: bool = True
+    interval_s: int = Field(default=60, ge=10, le=3600)
+    # The Master's output rate: what ADAT carries depends on it, so the unit is kept at the same one.
+    sample_rate: Literal[44100, 48000, 88200, 96000] = 96000
+
+
 class DspProfile(BaseModel):
     """A named set of DSP settings (Music, Home Theater, ...); see app.audio.profiles.
 
@@ -975,6 +1005,7 @@ class HydraConfig(BaseModel):
     # Bus 1 ("Main") always; up to six buses with multichannel (see MultichannelConfig).
     outputs: list[OutputBusConfig] = Field(default_factory=lambda: [OutputBusConfig()])
     multichannel: MultichannelConfig = Field(default_factory=MultichannelConfig)
+    equipment_monitor: EquipmentMonitorConfig = Field(default_factory=EquipmentMonitorConfig)
     # Shared Room EQ / FIR preset library; a bus references one by id.
     eq_presets: list[EQPreset] = Field(default_factory=list)
     ir: IRConfig = Field(default_factory=IRConfig)
@@ -1096,6 +1127,7 @@ class ConfigStore:
         if not default_path.parent.exists() and not os.environ.get("HYDRA_CONFIG_PATH"):
             default_path = Path(__file__).resolve().parents[2] / "data" / "config.json"
         self.path = path or default_path
+        self.load_problem = ""  # shown in the web interface
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._config = self._load()
         self._saved_node_role = self._config.system.node_role
@@ -1108,10 +1140,11 @@ class ConfigStore:
                 cfg = HydraConfig.model_validate(raw)
                 if is_legacy_config_dict(raw):
                     self._migrate_file_to_v2(cfg)
+                self._keep_good_copy(cfg)
                 return cfg
             except Exception as exc:
                 logging.getLogger(__name__).error(
-                    "Failed to parse %s (%s); resetting to default HydraConfig (node_role=standalone).",
+                    "Failed to parse %s (%s).",
                     self.path,
                     exc,
                 )
@@ -1123,7 +1156,37 @@ class ConfigStore:
                     )
                 except Exception:
                     pass
+                return self._load_good_copy()
         cfg = HydraConfig()
+        self._saved_node_role = cfg.system.node_role
+        self.save(cfg)
+        return cfg
+
+    def _good_copy(self) -> Path:
+        return self.path.with_name(f"{self.path.name}.good")
+
+    def _keep_good_copy(self, cfg: HydraConfig) -> None:
+        """The settings this start came up with, for when the file is damaged later."""
+        try:
+            tmp = self.path.with_name(f".{self.path.name}.good.tmp")
+            tmp.write_text(cfg.storage_json(), encoding="utf-8")
+            os.replace(tmp, self._good_copy())
+        except OSError as exc:
+            logging.getLogger(__name__).warning("No copy of the settings could be kept: %s", exc)
+
+    def _load_good_copy(self) -> HydraConfig:
+        """After a damaged settings file: the copy from the last good start, or a quiet fresh start."""
+        log = logging.getLogger(__name__)
+        try:
+            cfg = HydraConfig.model_validate(json.loads(self._good_copy().read_text(encoding="utf-8")))
+            self.load_problem = "The settings file was damaged. The settings from the last start are used; later changes are lost."
+        except Exception:
+            cfg = HydraConfig()
+            # Volume control on, at a moderate level: an output without speaker protection (HDMI)
+            # would otherwise play at full level.
+            cfg.volume.mode = "software"
+            self.load_problem = "The settings file was damaged and could not be recovered. Hydra Sound started with its default settings: set up the outputs again, or restore a backup."
+        log.error("%s The damaged file is kept as %s.invalid.", self.load_problem, self.path.name)
         self._saved_node_role = cfg.system.node_role
         self.save(cfg)
         return cfg

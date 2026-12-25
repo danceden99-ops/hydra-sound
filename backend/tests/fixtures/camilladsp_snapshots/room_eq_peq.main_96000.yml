@@ -28,7 +28,7 @@ filters:
   eq_band_1:
     type: Biquad
     parameters:
-      type: LowShelf
+      type: Lowshelf
       freq: 105.0
       q: 0.7
       gain: 2.0

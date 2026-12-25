@@ -32,10 +32,12 @@ class Jack:
     label: str
     channel: int  # its first USB channel, from 0
     ports: tuple[str, str]  # the names inside the interface
-    kind: str = "analog"  # analog | spdif
+    kind: str = "analog"  # analog | spdif | adat
     hint: str = ""
     # S/PDIF over the optical connector instead of coax is a mode of the whole interface.
     optical: bool = False
+    # A third input that carries the subwoofer (LFE) channel, on the USB channel after the pair.
+    lfe: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +61,7 @@ CATALOG: tuple[Interface, ...] = (
             Jack("back_5_6", "Back inputs 5\u20136", 4, ("Analogue 5", "Analogue 6"), hint="1/4\u2033 jacks, no gain to set. Good for balanced equipment."),
             Jack("spdif_coax", "S/PDIF, coax", 8, ("S/PDIF 1", "S/PDIF 2"), "spdif"),
             Jack("spdif_optical", "S/PDIF, optical (Toslink)", 8, ("S/PDIF 1", "S/PDIF 2"), "spdif", optical=True),
+            Jack("adat_1_3", "ADAT 1\u20132 and LFE on 3, from a second 16i16", 10, ("ADAT 1", "ADAT 2"), "adat", lfe="ADAT 3"),
         ),
         outputs=(
             Jack("line_1_2", "Line outputs 1\u20132", 0, ("Analogue 1", "Analogue 2")),
@@ -66,6 +69,7 @@ CATALOG: tuple[Interface, ...] = (
             Jack("phones_1", "Headphones 1", 4, ("Analogue 5", "Analogue 6")),
             Jack("phones_2", "Headphones 2", 6, ("Analogue 7", "Analogue 8")),
             Jack("spdif", "S/PDIF output", 8, ("S/PDIF 1", "S/PDIF 2"), "spdif"),
+            Jack("adat_out_1_2", "ADAT 1\u20132, to a second 16i16", 10, ("ADAT 1", "ADAT 2"), "adat"),
         ),
     ),
     Interface(
@@ -154,6 +158,8 @@ def _source_of_output(state: dict, port: str) -> dict | None:
     if port.startswith("S/PDIF"):
         names = (f"S/PDIF {n} Playback Enum", f"S/PDIF Output {n} Playback Enum", f"S/PDIF Output {n:02d} Playback Enum")
         return next((sinks[x] for x in names if x in sinks), None)
+    if port.startswith("ADAT"):
+        return sinks.get(f"ADAT {n} Playback Enum")
     for group, idx in fr._grouped_outputs(state):
         if idx == n and group == "Main":
             return sinks.get(f"Main Group Output {n} Source Playback Enum")
@@ -219,7 +225,7 @@ def set_up(device_id: str) -> dict:
     errors = list(res.get("errors") or [])
     sinks = _sinks(state)
     for jack in itf.inputs:
-        for i, port in enumerate(jack.ports):
+        for i, port in enumerate((*jack.ports, jack.lfe) if jack.lfe else jack.ports):
             n = jack.channel + i + 1
             sink = sinks.get(f"PCM {n} Capture Enum") or sinks.get(f"PCM {n:02d} Capture Enum")
             if sink and port in (sink.get("choices") or []):
@@ -292,7 +298,7 @@ def parse_controls(text: str) -> list[dict]:
 # ------------------------------------------------------------------ status for the small box
 
 
-def status(device_id: str, *, output: bool, jack: Jack | None = None) -> dict | None:
+def status(device_id: str, *, output: bool, jack: Jack | None = None, channels: set[int] = frozenset()) -> dict | None:
     """What the web page shows for an interface: ready, or what is wrong in plain words."""
     itf, card = identify(device_id), card_number(device_id)
     if itf is None or card is None:
@@ -306,6 +312,8 @@ def status(device_id: str, *, output: bool, jack: Jack | None = None) -> dict | 
         state = _state(card)
         if output and state is not None:
             for j in itf.outputs:
+                if j.kind == "adat" and j.channel not in channels:
+                    continue  # nothing plays on it
                 sink = _source_of_output(state, j.ports[0])
                 want = f"PCM {j.channel + 1}"
                 now = sink.get("value", "") if sink else want
@@ -350,9 +358,17 @@ def _clock_file(config_dir: Path) -> Path:
 def clock_to_input(device_id: str, jack: Jack, config_dir: Path, wait_s: float = 4.0) -> str:
     """Make the interface follow a digital input's clock. Returns why it cannot, or ""."""
     card = card_number(device_id)
-    if jack.kind != "spdif" or card is None:
+    if jack.kind == "analog" or card is None:
         return ""
     now = {c["name"]: c["value"] for c in _simple_controls(card)}
+    if jack.kind == "adat":  # this unit stays the clock; the second one follows it
+        clock_restore(config_dir)
+        for name, want in (("Digital I/O Mode Capture Enum", "ADAT"), ("Clock Source Clock Source", "Internal")):
+            if now.get(name, want) != want:
+                res = fr.set_focusrite_control(card, name, want)
+                if not res["ok"]:
+                    return f"The interface did not accept {want} for {name} ({res['error']})."
+        return ""
     mode = now.get("Digital I/O Mode Capture Enum")
     if mode is not None:
         want = "Optical S/PDIF" if jack.optical else "ADAT"

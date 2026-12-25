@@ -33,6 +33,7 @@ from app.audio.dba_pipeline import (
     compute_rear_dba_delay_ms,
     compute_room_acoustics,
     drop_front_fir_compensation,
+    rear_full_level_percent,
     render_rear_dba_camilladsp_yaml,
 )
 from app.audio.eq import (
@@ -393,6 +394,7 @@ def _tone_library(request: Request) -> ToneLibrary:
 # Seconds to wait after launching aplay so an immediate failure (bad device, busy,
 # unsupported rate) is reported to the user instead of silently doing nothing.
 _TONE_START_CHECK_S = 0.5
+QUIET_TONE_DB = -20.0  # about what the 50 % test cap does with volume control on
 
 
 class TonePlayRequest(BaseModel):
@@ -530,11 +532,20 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         )
         state.config_store.save(cfg)
 
+    # Volume Disabled: nothing turns the signal down, so the signal itself is made quieter.
+    quiet = cfg.volume.mode == "disabled" and not (payload is not None and payload.override_test_cap)
+    if quiet and tone_path is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Volume control is Disabled, so this file would play at its full level. Turn the amplifier down, tick 'Allow above 50 %' and play it again.",
+        )
+
     target = state.pipeline.get_renderer_alsa_device(cfg.audio, cfg.volume, cfg.eq)
     is_hdmi = "hdmi" in cfg.audio.device_name.lower()
     if target not in ("camilladsp",) and "loopback" not in target.lower():
         target = format_named_alsa_device(target, is_hdmi=is_hdmi)
 
+    scale = ["-S", str(round(80 * 10 ** (QUIET_TONE_DB / 20)))] if quiet else []  # speaker-test's own level is 80 %
     if tone_path is not None:
         cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tone_path)]
         stderr = subprocess.PIPE
@@ -548,6 +559,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             high_hz=payload.high_hz,
             duration_s=15.0,
             sample_rate=pink_rate,
+            amplitude_db=-6.0 + (QUIET_TONE_DB if quiet else 0.0),
         )
         tmp_dir = RUNTIME_DIR if RUNTIME_DIR.is_dir() else _tone_library(request).dir
         tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -562,7 +574,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             fmt = "S24_LE"
         elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
             fmt = "S32_LE"
-        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", f"{payload.freq_hz:g}", "-F", fmt]
+        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", f"{payload.freq_hz:g}", "-F", fmt, *scale]
         stderr = subprocess.DEVNULL
         tone_name = f"Sine {payload.freq_hz:g} Hz"
     else:
@@ -571,7 +583,7 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             fmt = "S24_LE"
         elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
             fmt = "S32_LE"
-        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt]
+        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt, *scale]
         stderr = subprocess.DEVNULL
     # The rear node's low-delay receiver keeps the DAC open: free it for the length of the test.
     receiver = state.orchestrator.renderers.get("aes67")
@@ -674,7 +686,7 @@ async def update_volume_config(payload: VolumeConfig, request: Request) -> dict:
         curve_changed = "curve" in sent and cfg.volume.curve != payload.curve
         if "mode" in payload.model_fields_set and payload.mode != "disabled":
             cfg.volume.usb_disabled_confirmed = False
-        for field_name in payload.model_fields_set:
+        for field_name in payload.model_fields_set - {"usb_disabled_confirmed"}:  # has its own button
             if field_name in type(payload).model_fields:
                 setattr(cfg.volume, field_name, getattr(payload, field_name))
         # Entering hardware or software control from any other mode starts from a safe ceiling. This
@@ -1370,6 +1382,55 @@ class BackupUploadRestoreRequest(BaseModel):
     force: bool = False
 
 
+def _start_restored_volume_safely(current: HydraConfig, restored: HydraConfig) -> None:
+    """A backup never makes this box louder: the lower of both limits, the power-on volume, and full
+    level (volume Disabled) only where it is confirmed for this device now."""
+    now, v = current.volume, restored.volume
+    if v.mode != "disabled":
+        v.max_volume = min(v.max_volume, get_effective_max_volume(now) if now.mode != "disabled" else safe_max_volume(v))
+        if v.curve == "linear" and now.curve != "linear":
+            v.max_volume = min(v.max_volume, safe_max_volume(v))
+    v.power_on_volume = min(v.power_on_volume, get_effective_max_volume(v))
+    v.current_volume = v.power_on_volume
+    restored.profiles.own_volume = None
+
+    def output(c: HydraConfig) -> tuple[bool, str]:
+        return (True, c.multichannel.device_id) if c.multichannel.enabled else (False, c.audio.device_id)
+
+    v.usb_disabled_confirmed = bool(now.mode == "disabled" and now.usb_disabled_confirmed and output(current) == output(restored))
+
+
+async def _restore_backup(state, data: bytes, force: bool) -> dict:
+    """Mute, put the backup in place, fade in at a safe volume."""
+    cfg: HydraConfig = state.config_store.get()
+    before = cfg.model_copy(deep=True)
+    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
+    volume = state.volume_controller
+    await volume.begin_change(cfg.audio, cfg.volume)
+    try:
+        res = restore_backup_bytes(
+            data,
+            state.config_store,
+            current_version=str(ver.get("app_version") or "unknown"),
+            force=force,
+            prepare=lambda c: _start_restored_volume_safely(before, c),
+        )
+        if res.get("ok"):
+            line = state.orchestrator.renderers.get("usb_input")
+            if line is not None and getattr(line, "active_routing", False):
+                await line.deactivate_routing(before, state.orchestrator)
+            restored_cfg = res.pop("config")
+            state.config_store.save(restored_cfg)
+            await _apply_restored_config(state, restored_cfg)
+            v = restored_cfg.volume
+            if v.mode != "disabled":
+                res["volume_note"] = f"Volume starts at {v.current_volume}%, with a maximum of {v.max_volume}%."
+        return res
+    finally:
+        cur: HydraConfig = state.config_store.get()
+        await volume.end_change(cur.audio, cur.volume)
+
+
 async def _apply_restored_config(state, restored_cfg: HydraConfig) -> None:
     handler = getattr(state, "log_handler", None)
     if handler:
@@ -1446,7 +1507,6 @@ async def restore_server_system_backup(
     filename: str, payload: BackupRestoreRequest, request: Request
 ) -> dict:
     state = request.app.state
-    cfg: HydraConfig = state.config_store.get()
     try:
         target = resolve_server_backup(state.config_store, filename)
     except ValueError as exc:
@@ -1454,17 +1514,7 @@ async def restore_server_system_backup(
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
-    res = restore_backup_bytes(
-        target.read_bytes(),
-        state.config_store,
-        current_version=str(ver.get("app_version") or "unknown"),
-        force=payload.force,
-    )
-    if res.get("ok"):
-        restored_cfg = res.pop("config")
-        await _apply_restored_config(state, restored_cfg)
-    return res
+    return await _restore_backup(state, target.read_bytes(), payload.force)
 
 
 @router.post("/system/backups/restore-upload")
@@ -1474,23 +1524,12 @@ async def restore_uploaded_system_backup(
     import base64
 
     state = request.app.state
-    cfg: HydraConfig = state.config_store.get()
     try:
         raw_bytes = base64.b64decode(payload.content_b64)
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid base64 backup payload") from exc
 
-    ver = await get_app_version_info(configured_repo=cfg.system.github_repo)
-    res = restore_backup_bytes(
-        raw_bytes,
-        state.config_store,
-        current_version=str(ver.get("app_version") or "unknown"),
-        force=payload.force,
-    )
-    if res.get("ok"):
-        restored_cfg = res.pop("config")
-        await _apply_restored_config(state, restored_cfg)
-    return res
+    return await _restore_backup(state, raw_bytes, payload.force)
 
 
 @router.post("/system/power")
@@ -2151,6 +2190,8 @@ class DBANudgeRequest(BaseModel):
     rear_delay_ms: float | None = Field(default=None, ge=0.0, le=600.0)
     absorption_trim_db: float | None = Field(default=None, ge=-30.0, le=6.0)
     polarity_inverted: bool | None = None
+    rear_limiter_enabled: bool | None = None
+    rear_limiter_db: float | None = Field(default=None, ge=-20.0, le=0.0)
 
 
 class DBAAcousticsRequest(BaseModel):
@@ -2186,6 +2227,8 @@ async def get_dba_status(request: Request) -> dict:
         "acoustics": acoustics,
         "has_valid_filters": _has_valid_dba_filters(cfg.dba),
         "has_saved_sweeps": _has_saved_dba_sweeps(state),
+        "rear_full_level_percent": rear_full_level_percent(cfg.dba, cfg.volume.curve),
+        "max_volume_percent": get_effective_max_volume(cfg.volume) if cfg.volume.mode != "disabled" else 100,
     }
 
 
@@ -3011,7 +3054,13 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
         cfg.dba.absorption_trim_db = round(payload.absorption_trim_db, 2)
     if payload.polarity_inverted is not None:
         cfg.dba.polarity_inverted = payload.polarity_inverted
+    if payload.rear_limiter_enabled is not None:
+        cfg.dba.rear_limiter_enabled = payload.rear_limiter_enabled
+    if payload.rear_limiter_db is not None:
+        cfg.dba.rear_limiter_db = round(payload.rear_limiter_db, 1)
     state.config_store.save(cfg)
+    if cfg.system.node_role == "slave_dba":
+        await _apply_rear_dsp(state, cfg, True)
 
     slave_result = None
     warning = ""

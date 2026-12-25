@@ -47,7 +47,7 @@ from app.audio.camilladsp import (
     usb_safety_mute_needed,
 )
 from app.audio.eq import get_active_eq_fir_latency_ms
-from app.audio.interfaces import same_card
+from app.audio.interfaces import input_jack, same_card
 from app.audio.latency import chunk_frames
 from app.config import (
     TWEETER_MIN_HPF_HZ,
@@ -368,6 +368,15 @@ def _target_rate(cfg: HydraConfig, input_id: str, capture_rate: int | None) -> i
     return capture_rate
 
 
+def lfe_channel(cfg: HydraConfig, capture_device: str, capture_first: int, count: int) -> int | None:
+    """The captured channel that carries the LFE, or None where the line input has none."""
+    port = cfg.renderers.usb_input.input_port
+    jack = input_jack(capture_device, port) if port else None
+    if jack is None or not jack.lfe or count <= capture_first + 2:
+        return None
+    return capture_first + 2
+
+
 def build_multichannel_camilladsp_config(
     cfg: HydraConfig,
     input_id: str = "input_a",
@@ -431,10 +440,15 @@ def build_multichannel_camilladsp_config(
     devices["playback"] = {"type": "Alsa", "channels": total, "device": playback_device, "format": mc.output_format}
 
     # ---------------------------------------------------------------- mixer (routing grid)
+    lfe = lfe_channel(cfg, capture_device, capture_first, capture_channel_count) if bridge else None
+    lfe_buses = {s.bus.id for s in slots if lfe is not None and s.bus.lfe and s.bus.crossover_role == "subwoofer" and s.bus.id in routed}
     mapping = []
     for slot in slots:
         if slot.bus.id not in routed:
             continue  # channels left out of the mapping are silent
+        if slot.bus.id in lfe_buses:
+            mapping += [{"dest": dest, "sources": [{"channel": lfe, "gain": 0.0, "inverted": False}]} for dest in slot.channels]
+            continue
         if slot.bus.mono:
             mapping += speaker.mono_mapping(slot.channels, capture_first)
             continue
@@ -465,9 +479,12 @@ def build_multichannel_camilladsp_config(
         # Crossover first, straight after the routing mixer.
         if bus.crossover_role != "none":
             for name, f, high in (("xo_hp", bus.xo_highpass, True), ("xo_lp", bus.xo_lowpass, False)):
-                if f.enabled:
+                if f.enabled and not (name == "xo_lp" and bus.id in lfe_buses):
                     filters[f"{prefix}{name}"] = _xo_filter(f, high)
                     pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}{name}"]})
+            if bus.id in lfe_buses:
+                filters[f"{prefix}lfe_lp"] = _xo_filter(CrossoverFilter(enabled=True, order=4, freq=bus.lfe_lowpass_hz), False)
+                pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}lfe_lp"]})
         eq = RoomEQConfig.model_construct(enabled=bus.eq_enabled, active_preset_id=bus.eq_preset_id, presets=list(cfg.eq_presets))
         stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq, apply_speaker=False)
         f, steps = _remap(stereo, prefix, slot.channels)

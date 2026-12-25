@@ -32,3 +32,7 @@ export const SOURCE_NAMES = {
 };
 
 export const sourceName = (id) => SOURCE_NAMES[id] || id || "";
+
+// These change or compress the sound before it reaches Hydra's output, whatever Hydra does.
+const NOT_BIT_PERFECT = new Set(["spotify", "bluetooth", "airplay", "googlecast"]);
+export const canBeBitPerfect = (source) => !NOT_BIT_PERFECT.has(source);

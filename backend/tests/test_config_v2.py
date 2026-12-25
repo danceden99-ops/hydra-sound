@@ -51,7 +51,8 @@ ADDED_KEYS = {
     "renderers.aes67": {"rate_match", "sub_receiver"},
     # v6.6.0 DSP profiles
     "audio": {"latency_mode"},
-    "dba": {"rear_output_enabled"},
+    "dba": {"rear_output_enabled", "rear_limiter_enabled", "rear_limiter_db"},
+    "network": {"extra_networks"},
     "ir": {
         "flirc_key_profile_cycle", "custom_profile_id", "flirc_key_mute_off", "flirc_key_mute_on",
         "flirc_key_profile_custom", "flirc_key_profile_home_theater", "flirc_key_profile_music",

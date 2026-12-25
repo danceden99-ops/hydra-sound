@@ -19,7 +19,7 @@ export const INPUTS = [
 ];
 const MAX_BUSES = 6;
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass", "safety_cap_uf", "driver_impedance_ohms", "mono", "speaker_eq"];
+const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass", "safety_cap_uf", "driver_impedance_ohms", "mono", "speaker_eq", "lfe", "lfe_lowpass_hz"];
 export const ROLES = [
   ["none", "Not part of a crossover"],
   ["tweeter", "Tweeter"],
@@ -34,7 +34,7 @@ const LOW_CUT_MIN_ORDER = 3;
 const MAX_SPEAKER_BANDS = 10;
 const BAND_TYPES = [["Peaking", "Peak"], ["LowShelf", "Low shelf"], ["HighShelf", "High shelf"], ["Lowpass", "Low-pass"], ["Highpass", "High-pass"]];
 const SPEAKER_OFF = () => ({ enabled: false, low_cut: { enabled: false, kind: "Butterworth", order: 3, freq: LOW_CUT_MIN_HZ }, bands: [], left_delay_ms: 0, right_delay_ms: 0, require_low_cut: false });
-const DEFAULTS = { xo_highpass: XO_OFF, xo_lowpass: XO_OFF, crossover_role: () => "none", safety_cap_uf: () => 0, driver_impedance_ohms: () => 4, mono: () => false, speaker_eq: SPEAKER_OFF };
+const DEFAULTS = { xo_highpass: XO_OFF, xo_lowpass: XO_OFF, crossover_role: () => "none", safety_cap_uf: () => 0, driver_impedance_ohms: () => 4, mono: () => false, speaker_eq: SPEAKER_OFF, lfe: () => false, lfe_lowpass_hz: () => 120 };
 
 /** The saved settings in the shape PUT /api/v2/multichannel takes. */
 export function savedDraft(cfg = state.config) {
@@ -116,7 +116,7 @@ export function safetyReason(bus) {
 export function lowCutReason(bus) {
   const eq = bus.speaker_eq || SPEAKER_OFF();
   const boosts = eq.enabled && (eq.bands || []).some((b) => b.enabled !== false && b.gain >= 3 && (b.type === "LowShelf" || (b.type === "Peaking" && b.freq < 40)));
-  if (!eq.require_low_cut && !boosts) return "";
+  if (!eq.require_low_cut && !boosts && !(bus.lfe && bus.crossover_role === "subwoofer")) return "";
   const cuts = (f) => f?.enabled && Number(f.freq) >= LOW_CUT_MIN_HZ && Number(f.order) >= LOW_CUT_MIN_ORDER;
   if (eq.enabled && cuts(eq.low_cut)) return "";
   if ((bus.crossover_role || "none") !== "none" && cuts(bus.xo_highpass)) return "";
@@ -153,6 +153,12 @@ function speakerSection(bus, edit) {
       "div",
       { class: "fields" },
       field("Mix to mono", checkbox(bus.mono, (v) => edit((x) => { x.buses.find((y) => y.id === bus.id).mono = v; }), { dataset: { busMono: bus.id } }), "Both channels of this output play (left + right) / 2, for subwoofers. Check the level again after turning it on."),
+      bus.crossover_role === "subwoofer"
+        ? field("Plays the LFE in movies", checkbox(bus.lfe, (v) => edit((x) => { x.buses.find((y) => y.id === bus.id).lfe = v; }), { dataset: { busLfe: bus.id } }), "While the line input is the ADAT input with LFE, this output plays the LFE channel, with the low-pass below instead of the crossover's. It must have a low cut (speaker EQ or crossover), or it stays silent. Level and delay are the profile's own; measure the delay again for movies.")
+        : null,
+      bus.crossover_role === "subwoofer" && bus.lfe
+        ? field("LFE low-pass", num("LFE low-pass", bus.lfe_lowpass_hz ?? 120, (v) => edit((x) => { x.buses.find((y) => y.id === bus.id).lfe_lowpass_hz = Math.max(40, Math.min(200, v || 120)); }), { min: 40, max: 200, step: 5 }, "Hz"), "24 dB/oct. The LFE channel goes up to 120 Hz.")
+        : null,
       field("Speaker EQ", checkbox(eq.enabled, (v) => set((x) => { x.enabled = v; }), { dataset: { busSpeaker: bus.id } }), "What the speaker itself needs, in any room: low cut, tone correction, delays. Room EQ, its presets and DSP profiles do not change it."),
       field("Needs a low cut", checkbox(eq.require_low_cut, (v) => set((x) => { x.require_low_cut = v; }), { dataset: { busNeedsCut: bus.id } }), `For a passive subwoofer: this output stays silent unless a low cut at ${LOW_CUT_MIN_HZ} Hz or above, ${LOW_CUT_MIN_ORDER * 6} dB/oct or steeper, is on.`)
     ),
@@ -295,8 +301,8 @@ function crossoverSection(bus, edit) {
   const roleSel = choose(ROLES, role, (v) =>
     edit((x) => {
       const b = x.buses.find((y) => y.id === bus.id);
-      // Joining a crossover always starts muted (the server enforces this too).
-      if (v !== "none" && (b.crossover_role || "none") === "none") b.muted = true;
+      // A changed role always starts muted (the server enforces this too).
+      if (v !== (b.crossover_role || "none")) b.muted = true;
       b.crossover_role = v;
     }),
     { dataset: { busRole: bus.id } }
@@ -304,7 +310,7 @@ function crossoverSection(bus, edit) {
   return h(
     "div",
     { class: "xo-section" },
-    field("Crossover", roleSel, "Mark the buses of an active crossover (e.g. tweeters and woofers). A crossover bus starts muted and plays only once you unmute it and its crossover filter is set. A tweeter must have a high-pass at or above 500 Hz."),
+    field("Crossover", roleSel, "Mark the buses of an active crossover (e.g. tweeters and woofers). An output whose role changes, also back to none, is muted until you unmute it. A crossover bus also needs its filter. A tweeter must have a high-pass at or above 500 Hz."),
     role === "none"
       ? null
       : h(
@@ -505,7 +511,7 @@ export function mountMultichannel(host) {
       mc.clock_source === "input_b" ? field("Input B rate", h("span", { class: "muted small" }, `${(state.config?.renderers?.usb_input?.sample_rate || 48000) / 1000} kHz (Configure \u2192 Sources \u2192 Line / S/PDIF / USB input)`)) : null
     );
     const add = d.buses.length < MAX_BUSES
-      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "", crossover_role: "none", xo_highpass: XO_OFF(), xo_lowpass: XO_OFF(), mono: false, speaker_eq: SPEAKER_OFF() }); }) }, "+ Add output bus")
+      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "", crossover_role: "none", xo_highpass: XO_OFF(), xo_lowpass: XO_OFF(), mono: false, speaker_eq: SPEAKER_OFF(), lfe: false, lfe_lowpass_hz: 120 }); }) }, "+ Add output bus")
       : null;
     clear(
       host,

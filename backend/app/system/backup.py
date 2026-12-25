@@ -6,6 +6,7 @@ import io
 import json
 import re
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -142,6 +143,7 @@ def restore_backup_bytes(
     config_store: ConfigStore,
     current_version: str,
     force: bool = False,
+    prepare: Callable[[HydraConfig], None] | None = None,
 ) -> dict[str, object]:
     """Validate and restore HydraConfig + Room EQ impulses from backup zip bytes."""
     try:
@@ -212,6 +214,8 @@ def restore_backup_bytes(
                 if preset.right_impulse_path is None:
                     preset.right_impulse_source = None
 
+        if prepare is not None:
+            prepare(restored_cfg)
         config_store.save(restored_cfg)
 
     return {

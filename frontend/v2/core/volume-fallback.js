@@ -14,7 +14,7 @@ export function mountVolumeFallbackStrip(host) {
     shown = notice;
     host.hidden = !notice;
     if (!notice) return clear(host);
-    clear(host, h("strong", {}, "Volume control changed: "), notice, " ", h("a", { href: "#/configure/output" }, "Check the Volume settings"));
+    clear(host, h("strong", {}, notice.startsWith("The settings file") ? "Settings: " : "Volume control changed: "), notice, " ", h("a", { href: "#/configure/output" }, "Check the Volume settings"));
     if (first) toast(notice, "error");
   };
   subscribe((kind) => {

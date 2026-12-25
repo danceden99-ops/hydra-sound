@@ -7,6 +7,7 @@ Read this with [SESSION.md](SESSION.md) when starting a fresh chat.
 
 ## Where things stand
 
+- **v7.5 audit fixes (pushed 2026-12-25, not on hardware):** prompt in `docs/code-audit-prompt.md`, one test per finding in `backend/tests/test_audit_v75.py`. New: `app/network/lan_guard.py` (own subnet only, no other websites), rear limiter (`dba.rear_limiter_*`, off by default, -2.5 dB for his Fosi V3 Mono on XLR), LFE low-pass per output, `config.json.good`. Leader and rear box both need this version for the limiter.
 - **In `v7.3` (2026-12-25):** per output: **Mix to mono**, **Speaker EQ** (low cut, filters, L/R delay; `app/audio/speaker.py`), **Needs a low cut** mute; DSP profiles have **Fixed volume %** (movie level, only while the line input plays); every input / profile change mutes, then fades in (`volume/controller.py`, `audio/profile_switch.py`). See `docs/MULTICHANNEL.md`. Tested in the cloud with the real CamillaDSP on files; nothing run on hardware.
 - `v7.0.1` is tagged and installed on the Master (`35ad56f`). Its built-in Latency Test passed on the real 16i16 in all three modes (2026-12-24), so the line input through Hydra works there.
 - **In `v7.2.0` (2026-12-25):** the program log is now always kept in memory (last 2000 lines, about 0.4 MB); **Maintain → Logs & health → Keep the log on disk** (stored as `system.logging_enabled`) also writes it to `hydrasound.log`. Before this, "off" kept no log at all. Health events are now always logged.

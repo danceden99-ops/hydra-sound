@@ -3,14 +3,14 @@
 
 import { flowOutputLine, setupWarningList } from "../configure/multichannel.js";
 import { clear, h } from "../../core/dom.js";
-import { formatLine, sourceName } from "../../core/format.js";
+import { canBeBitPerfect, formatLine, sourceName } from "../../core/format.js";
 import { bus, featureAvailable, state, subscribe } from "../../core/store.js";
 import { loadDevices } from "../../core/audio-info.js";
 import { get } from "../../core/api.js";
 import { formatDelayOneLiner } from "../../core/budget.js";
 import { dbaStatusClass, dbaStatusText, slaveLine } from "../../core/dba-status.js";
 import { BLOCKS, blockAvailable } from "../configure/output.js";
-import { eqQuickSelect, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
+import { eqQuickSelect, movieSwitch, profileQuickSelect, releaseLockButton, volumeControl } from "./controls.js";
 
 let selected = null; // no panel until a block is clicked; clicking it again closes it
 
@@ -53,7 +53,7 @@ function nodes() {
   });
   const dspOn = st ? st.dsp_active : null;
   if (dspOn === false || dspOn === null) {
-    out.push({ id: "bypass", title: "DSP", line: dspOn === null ? "\u2026" : "Bypassed", detail: dspOn === null ? "" : "bit-perfect", cls: dspOn === false ? "good" : "" });
+    out.push({ id: "bypass", title: "DSP", line: dspOn === null ? "\u2026" : "Bypassed", detail: dspOn === null ? "" : canBeBitPerfect(stream.active_source) ? "bit-perfect" : "no processing", cls: dspOn === false ? "good" : "" });
   } else {
     if (cfg?.device.resample_enabled && blockAvailable("resample")) {
       out.push({ id: "resample", title: "Resample", line: BLOCKS.resample.summary(), detail: cfg.device.resample_algorithm, cls: "dsp" });
@@ -111,13 +111,14 @@ export function mount(el) {
   const eqq = eqQuickSelect();
   const prof = profileQuickSelect();
   const release = releaseLockButton();
+  const movies = movieSwitch();
   const flow = h("div", { class: "flow", id: "flow" });
   const delayLine = h("p", { class: "muted small", id: "flow-delay-line", hidden: true, style: "margin:6px 2px 0;" });
   const chips = h("div", { id: "source-chips" });
   const dbaBanner = h("div", { class: "pathsummary", id: "dba-status", hidden: true });
   const mcWarnings = h("div", { id: "mc-setup-warnings" });
   const panel = h("aside", { class: "sidepanel", id: "sidepanel" });
-  const controls = h("div", { class: "controls" }, vol?.el, prof.el, eqq?.el, release.el);
+  const controls = h("div", { class: "controls" }, vol?.el, movies.el, prof.el, eqq?.el, release.el);
 
   clear(
     el,
@@ -235,7 +236,7 @@ export function mount(el) {
     } else if (selected === "bypass") {
       parts.push(
         h("h3", {}, "DSP bypass"),
-        h("p", {}, state.status?.dsp_active ? "DSP is on but no block changes the signal." : "Playback is bit-perfect: nothing processes the audio. Turning on resampling, Room EQ or software volume inserts DSP."),
+        h("p", {}, state.status?.dsp_active ? "DSP is on but no block changes the signal." : "Nothing processes the audio, so lossless sources play bit-perfect. Turning on resampling, Room EQ or software volume inserts DSP."),
         ...["resample", "eq"].filter(blockAvailable).map((id) => BLOCKS[id].build())
       );
     } else if (BLOCKS[selected] && blockAvailable(selected)) {
@@ -261,6 +262,7 @@ export function mount(el) {
   vol?.update(state.status);
   release.update(state.status);
   prof.update(state.status);
+  movies.update();
 
   async function pollMcWarnings() {
     if (!state.config?.multichannel?.enabled) return clear(mcWarnings);
@@ -290,6 +292,7 @@ export function mount(el) {
       eqq?.update(state.status);
       release.update(state.status);
       prof.update(state.status);
+      movies.update();
       if (selected === "source" || selected === "lock") renderPanel();
     } else if (kind === "config" || kind === "pending") {
       renderFlow();

@@ -26,6 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
+from app.audio import equipment
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,10 @@ OUT_GROUP, BACK_GROUP, PORT = "239.69.10.250", "239.69.10.251", 5362
 PTIME_S = 0.001
 PAYLOAD = 48 * 2 * 3  # 1 ms of 48 kHz stereo L24
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "adat_loopback_test.py"
-FOLLOWER_RESTORE = "adat_echo_restore.json"
+FOLLOWER_RESTORE = equipment.FOLLOWER_RESTORE
+# The Leader stops its (full-scale) test signal 1 s after the loop is gone. Speaker outputs only come
+# back after this, unless the Leader itself said that it has stopped.
+LEADER_STOPS_S = 3.0
 RESULTS_FILE = "confidence_results.json"  # the latest results, oldest first
 KEEP_RESULTS = 20
 HOLD_FILE = "confidence_hold.json"  # what was playing, kept on disk until it is back
@@ -318,7 +322,8 @@ class AdatEcho:
         async with self._lock:
             try:
                 await self.hold.hold()
-                await asyncio.to_thread(self._route, ready["card"])
+                async with equipment.MONITOR.lock:
+                    await asyncio.to_thread(self._route, ready["card"])
                 # An open stream keeps the 16i16 at 96 kHz; it plays silence to nowhere.
                 self._stream = await asyncio.create_subprocess_exec(
                     "aplay", "-q", "-D", f"hw:{ready['card']},0", "-f", "S32_LE", "-r", "96000", "-c", "14", "/dev/zero"
@@ -344,7 +349,8 @@ class AdatEcho:
         for name in sorted(changes, key=lambda n: changes[n] != "Off"):  # speakers first
             settings.write(now, name, changes[name])
 
-    def restore_routing(self) -> bool:
+    def restore_routing(self, wait_s: float = LEADER_STOPS_S) -> bool:
+        """Everything but the speaker outputs, which ends the loop; ``wait_s`` later the speakers."""
         path = self._restore_file()
         if not path.is_file():
             return False
@@ -352,7 +358,13 @@ class AdatEcho:
         script = _adat_script()
         settings = script.Settings(script.find_card())
         now = settings.read()
-        for name in sorted(saved, key=lambda n: now[n]["value"] == "Off"):  # speakers last
+        speakers = [n for n in saved if now[n]["value"] == "Off" and saved[n] != "Off"]
+        for name in saved:
+            if name not in speakers:
+                settings.write(now, name, saved[name])
+        if speakers and wait_s:
+            time.sleep(wait_s)
+        for name in speakers:
             settings.write(now, name, saved[name])
         path.unlink()
         return True
@@ -362,23 +374,25 @@ class AdatEcho:
         self._timer = None
         await self.stop()
 
-    async def _give_back(self) -> None:
+    async def _give_back(self, wait_s: float = LEADER_STOPS_S) -> None:
         if self._stream and self._stream.returncode is None:
             self._stream.terminate()
             await self._stream.wait()
         self._stream = None
         try:
-            await asyncio.to_thread(self.restore_routing)
+            async with equipment.MONITOR.lock:
+                await asyncio.to_thread(self.restore_routing, wait_s)
         except Exception as exc:
             logger.error("Confidence test: the 16i16 routing could not be put back: %s", exc)
         await self.hold.release()
 
-    async def stop(self) -> None:
+    async def stop(self, leader_done: bool = False) -> None:
+        """``leader_done``: the Leader asked for it, after its signal ended."""
         timer, self._timer = self._timer, None
         if timer and timer is not asyncio.current_task():
             timer.cancel()
         async with self._lock:
-            await self._give_back()
+            await self._give_back(0.0 if leader_done else LEADER_STOPS_S)
 
 
 # ---------------------------------------------------------------- after a crash or power cut
@@ -401,7 +415,8 @@ async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
             if leader.is_file():
                 await asyncio.to_thread(_restore_leader, leader)
             if follower.is_file():
-                await asyncio.to_thread(AdatEcho(state).restore_routing)
+                async with equipment.MONITOR.lock:
+                    await asyncio.to_thread(AdatEcho(state).restore_routing)
             if held.file().is_file():
                 url = json.loads(held.file().read_text(encoding="utf-8")).get("follower_url")
                 if url:  # best effort: it also lets go by itself
@@ -506,7 +521,7 @@ class ConfidenceRunner:
         if self._task:
             await asyncio.wait([self._task], timeout=20)
 
-    async def _ask(self, method: str, url: str, **kwargs) -> None:
+    async def _ask(self, method: str, url: str, **kwargs) -> dict | None:
         async with httpx.AsyncClient(timeout=15.0) as client:
             res = await client.request(method, url, **kwargs)
         if res.status_code == 404:
@@ -514,6 +529,7 @@ class ConfidenceRunner:
         if res.status_code != 200:
             detail = res.json().get("detail") if "json" in res.headers.get("content-type", "") else res.text[:120]
             raise RuntimeError(f"Follower: {detail}")
+        return res.json() if "json" in res.headers.get("content-type", "") else None
 
     async def _release_follower(self, url: str) -> None:
         try:
@@ -521,7 +537,23 @@ class ConfidenceRunner:
         except Exception as exc:
             self._say(f"The follower could not be told to stop ({exc}); it stops by itself.", logging.WARNING)
 
+    async def _follower_ready(self, url: str) -> None:
+        """Say what the follower sees wrong on its side. Never stops a test by itself."""
+        try:
+            info = await self._ask("GET", f"{url}/ready")
+        except Exception:
+            self._say("The follower could not report its readiness; is it on an older version?", logging.WARNING)
+            return
+        if not info:
+            return
+        mine = str((getattr(self.state, "cluster_version_info", None) or {}).get("app_version") or "")
+        if info.get("version") and mine and info["version"] != mine:
+            self._say(f"Versions differ: this unit {mine}, follower {info['version']}.", logging.WARNING)
+        for problem in info.get("problems") or []:
+            self._say(f"Follower: {problem}", logging.WARNING)
+
     async def _network(self, url: str, seconds: int) -> None:
+        await self._follower_ready(url)
         await self._ask("POST", f"{url}/echo", json={"seconds": seconds})
         stats = LoopStats(int(seconds / PTIME_S))
         worker = asyncio.create_task(asyncio.to_thread(run_loop, stats, seconds, self._stop))
@@ -551,6 +583,7 @@ class ConfidenceRunner:
         try:
             # Ask first: if the follower cannot, nothing is interrupted.
             await self._ask("GET", f"{url}/adat")
+            await self._follower_ready(url)
             # This unit before the follower: stopping line input can change the profile on both.
             await hold.hold(f"{url}/adat")
             await self._ask("POST", f"{url}/adat", json={"seconds": seconds + 90})
@@ -570,6 +603,9 @@ class ConfidenceRunner:
                 self._say(text)
             code = await self._proc.wait()
         finally:
+            if self._proc is not None and self._proc.returncode is None:
+                self._proc.terminate()  # the signal must have ended before the follower's speakers return
+                await self._proc.wait()
             self._proc = None
             await self._release_follower(f"{url}/adat")
             await hold.release()

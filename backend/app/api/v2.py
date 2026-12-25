@@ -17,6 +17,7 @@ from app.audio import multichannel as mc_audio
 from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
 from app.audio.camilladsp import enforce_software_volume
+from app.audio.hotplug import remember_identity
 from app.audio.interfaces import set_up_if_new
 from app.config import (
     CrossoverFilter,
@@ -387,11 +388,18 @@ class MultichannelBusUpdate(BaseModel):
     driver_impedance_ohms: float = 4.0
     mono: bool = False
     speaker_eq: SpeakerEQ = Field(default_factory=SpeakerEQ)
+    lfe: bool = False
+    lfe_lowpass_hz: float = Field(default=120.0, ge=40.0, le=200.0)
 
 
 class MultichannelUpdateRequest(BaseModel):
     multichannel: MultichannelConfig
     buses: list[MultichannelBusUpdate]
+
+
+def _role_changes(cfg: HydraConfig, body: MultichannelUpdateRequest) -> set[str]:
+    was = {b.id: b.crossover_role for b in cfg.outputs}
+    return {u.id for u in body.buses if u.crossover_role != was.get(u.id, "none")}
 
 
 def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> HydraConfig:
@@ -410,12 +418,16 @@ def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> Hy
         # The speaker's own settings: a client that does not send them leaves them as saved.
         if "mono" in upd.model_fields_set:
             data["mono"] = upd.mono
+        if "lfe" in upd.model_fields_set:
+            data["lfe"] = upd.lfe
+        if "lfe_lowpass_hz" in upd.model_fields_set:
+            data["lfe_lowpass_hz"] = upd.lfe_lowpass_hz
         if "speaker_eq" in upd.model_fields_set:
             data["speaker_eq"] = upd.speaker_eq.model_dump()
-        # A bus that just joined a crossover starts muted: the user unmutes it once its
-        # crossover filter is set (and the drivers are wired), whatever the client sent.
-        was_role = current[upd.id].crossover_role if upd.id in current else "none"
-        if upd.crossover_role != "none" and was_role == "none":
+        # A bus whose crossover role changed starts muted: the user unmutes it once its filter is
+        # set (and the drivers are wired), whatever the client sent. Leaving a crossover too: its
+        # filters no longer run, so a tweeter would get the full range.
+        if upd.id in _role_changes(cfg, body):
             data["muted"] = True
         outputs.append(data)
     data = cfg.model_dump()
@@ -463,8 +475,12 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     if new.multichannel.enabled and (not was_on or new.multichannel.device_id != cfg.multichannel.device_id):
         new.volume.usb_disabled_confirmed = False  # full level was confirmed for another device
         await asyncio.to_thread(set_up_if_new, new.multichannel.device_id, state.config_store.path.parent / "focusrite_snapshots")
+    for prof in cfg.profiles.profiles:
+        for bus_id in _role_changes(cfg, body):
+            prof.buses.pop(bus_id, None)  # stored for another driver; it could also unmute this one
     cfg.outputs = new.outputs
     cfg.multichannel = new.multichannel
+    remember_identity(cfg.multichannel)
     enforce_software_volume(cfg)
     state.config_store.save(cfg)
     logger.info(

@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from app.audio import equipment
 from app.config import HydraConfig
 
 PROC_ASOUND = Path("/proc/asound")
@@ -35,6 +36,8 @@ def output_status(
     "ready" means the chosen output is connected and the network receiver feeding it (if on) has no
     error. It cannot see whether the amplifier or a DAC's analog side is switched on.
     """
+    if equipment.active(cfg):  # this box watches an interface instead of playing
+        return equipment.MONITOR.report()
     multi = cfg.multichannel.enabled
     device = (cfg.multichannel.device_id if multi else cfg.audio.device_id).strip()
     chosen = (cfg.multichannel.device_name if multi else cfg.audio.device_name) or device

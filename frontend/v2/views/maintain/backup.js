@@ -35,7 +35,7 @@ export function mount(el) {
     clearPending(); // unapplied edits were made against the old settings
     await refreshConfig();
     const imp = res.restored_impulses ? `, ${res.restored_impulses} Room EQ impulse file(s)` : "";
-    say(`Settings restored from ${label}${imp}.`, "info");
+    say(`Settings restored from ${label}${imp}. ${res.volume_note || ""}`.trim(), "info");
   }
 
   async function load() {

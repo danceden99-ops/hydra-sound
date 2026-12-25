@@ -90,12 +90,13 @@ class USBHotplugMonitor:
                 if action == "remove":
                     invalidate_usb_cache()
                     cfg = get_cfg()
-                    active_card = _extract_card_index(cfg.audio.device_id)
+                    out = active_output(cfg)
+                    active_card = _extract_card_index(out.device_id)
                     if active_card is not None and active_card == card_idx and not self.usb_disconnected:
                         self.usb_disconnected = True
                         logger.warning(
                             "Active audio device %s (card %d) unplugged; muting and stopping renderers.",
-                            cfg.audio.device_id,
+                            out.device_id,
                             card_idx,
                         )
                         asyncio.run_coroutine_threadsafe(on_disconnect(cfg), loop)
@@ -105,22 +106,23 @@ class USBHotplugMonitor:
                     time.sleep(0.5)
                     disable_usb_audio_autosuspend(card_idx)
                     cfg = get_cfg()
-                    pref_dev = _extract_dev_index(cfg.audio.device_id)
+                    out = active_output(cfg)
+                    pref_dev = _extract_dev_index(out.device_id)
                     matched_id = find_device_by_identity(
-                        alsa_card_id=cfg.audio.alsa_card_id,
-                        usb_serial=cfg.audio.usb_serial,
-                        device_name=cfg.audio.device_name,
+                        alsa_card_id=out.alsa_card_id,
+                        usb_serial=out.usb_serial,
+                        device_name=out.device_name,
                         preferred_dev=pref_dev,
                     )
-                    if matched_id is None and _extract_card_index(cfg.audio.device_id) == card_idx:
-                        matched_id = cfg.audio.device_id
+                    if matched_id is None and _extract_card_index(out.device_id) == card_idx:
+                        matched_id = out.device_id
 
-                    if matched_id and (self.usb_disconnected or matched_id != cfg.audio.device_id):
+                    if matched_id and (self.usb_disconnected or matched_id != out.device_id):
                         self.usb_disconnected = False
                         logger.info(
                             "USB audio device detected on %s (was %s); restoring pipeline.",
                             matched_id,
-                            cfg.audio.device_id,
+                            out.device_id,
                         )
                         asyncio.run_coroutine_threadsafe(on_reconnect(cfg, matched_id), loop)
 
@@ -135,40 +137,51 @@ class USBHotplugMonitor:
         self._thread = None
 
 
-def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
-    """Resolve `cfg.audio.device_id` via stable card_id/serial if card numbers shifted.
+def active_output(cfg: HydraConfig):
+    """The settings of the device that plays: the multichannel one while Multichannel is on."""
+    return cfg.multichannel if cfg.multichannel.enabled else cfg.audio
 
-    Returns True if `cfg.audio` was updated.
-    """
+
+def remember_identity(dev) -> bool:
+    """Store which box ``dev`` is (card name, USB serial). True when something changed."""
     changed = False
-    pref_dev = _extract_dev_index(cfg.audio.device_id)
-    if cfg.audio.usb_serial or cfg.audio.alsa_card_id:
-        resolved = find_device_by_identity(
-            alsa_card_id=cfg.audio.alsa_card_id,
-            usb_serial=cfg.audio.usb_serial,
-            device_name=cfg.audio.device_name,
-            preferred_dev=pref_dev,
-        )
-        if resolved and resolved != cfg.audio.device_id:
-            logger.info(
-                "Reconciled shifted audio device %s -> %s (card_id=%s, serial=%s)",
-                cfg.audio.device_id,
-                resolved,
-                cfg.audio.alsa_card_id,
-                cfg.audio.usb_serial,
-            )
-            cfg.audio.device_id = resolved
-            changed = True
-
-    card_idx = _extract_card_index(cfg.audio.device_id)
+    card_idx = _extract_card_index(dev.device_id)
     if card_idx is not None:
         card_id, serial = get_usb_device_identity(card_idx)
-        if card_id and card_id != cfg.audio.alsa_card_id:
-            cfg.audio.alsa_card_id = card_id
+        if card_id and card_id != dev.alsa_card_id:
+            dev.alsa_card_id = card_id
             changed = True
-        if serial and serial != cfg.audio.usb_serial:
-            cfg.audio.usb_serial = serial
+        if serial and serial != dev.usb_serial:
+            dev.usb_serial = serial
             changed = True
+    return changed
+
+
+def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
+    """Resolve the output device ids via stable card_id/serial if card numbers shifted.
+
+    Returns True if ``cfg`` was updated.
+    """
+    changed = False
+    for dev in (cfg.audio, *([cfg.multichannel] if cfg.multichannel.enabled else [])):
+        if dev.usb_serial or dev.alsa_card_id:
+            resolved = find_device_by_identity(
+                alsa_card_id=dev.alsa_card_id,
+                usb_serial=dev.usb_serial,
+                device_name=dev.device_name,
+                preferred_dev=_extract_dev_index(dev.device_id),
+            )
+            if resolved and resolved != dev.device_id:
+                logger.info(
+                    "Reconciled shifted audio device %s -> %s (card_id=%s, serial=%s)",
+                    dev.device_id,
+                    resolved,
+                    dev.alsa_card_id,
+                    dev.usb_serial,
+                )
+                dev.device_id = resolved
+                changed = True
+        changed = remember_identity(dev) or changed
     return changed
 
 

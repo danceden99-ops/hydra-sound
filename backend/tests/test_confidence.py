@@ -104,7 +104,7 @@ def test_adat_test_stops_and_returns_playback_and_keeps_the_result(tmp_path, mon
         await runner._task
 
     asyncio.run(go())
-    assert events == ["GET adat", "stop", "POST adat", "DELETE adat", "start", "volume"]
+    assert events == ["GET adat", "GET ready", "stop", "POST adat", "DELETE adat", "start", "volume"]
     view = runner.view()
     assert view["result"]["ok"] is True and view["result"]["summary"] == "RESULT: PASS. fine"
     assert json.loads((tmp_path / confidence.RESULTS_FILE).read_text())[-1]["test"] == "adat"

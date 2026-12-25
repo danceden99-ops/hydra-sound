@@ -8,25 +8,26 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ---
 
-## Web interface (v7.2.0)
+## Web interface
 
-Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, Confidence Tests, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. The old classic interface was removed in v6.3.0; `/classic/` links open the new one. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/RELEASE_NOTES_v6.0.0.md](docs/RELEASE_NOTES_v6.0.0.md) and [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
+Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Room EQ Wizard, Test Signals) and **Maintain** (Updates, Backup, Logs & Health, Confidence Tests, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
-Since v6.4.0–v6.8.7 the interface also includes:
-- **Audio Setup** (`v7.1`) — **Configure → Audio Setup** draws a saved layout: the signal path for music and home theater, the speakers, and each box's ports with numbered cables to tick off. It comes with the layouts **Current** and **Planned 16i16**, and exports and imports layout files (without room tuning). It only shows and saves; it changes no audio setting.
-- **Interfaces that set themselves up** (`v7.0.0`) — choose a Scarlett 16i16 or 6i6 as the output device like any DAC. Hydra connects its jacks, silences its internal mixer and shows a small box: Ready, or what is wrong. Its own routing and mixer are behind **Expert**.
-- **One switch for the line input** (`v7.0.0`) — **Configure → Sources → Line / USB input**: pick what is connected (front or back jacks, S/PDIF coax or optical) and switch it on. The interface follows a digital source's clock while it plays.
-- **Latency Test** (`v7.0.0`) — **Calibrate → Latency Test** measures the delay from line input to output in every latency mode, with a second USB interface and two cables, and puts your settings back. Measured on a Raspberry Pi 5 with a Scarlett 16i16 at 48 kHz (`v7.0.1`): about 23 ms in Lowest, 39 ms in Low and 72 ms in Standard.
-- **Confidence Tests** (`v7.2.0`) — **Maintain → Confidence Tests**, on the cluster Leader, checks the link to a Follower for 30 seconds, 5 minutes or 1 hour. The AES67 network loop counts lost and damaged packets and times the round trip while music keeps playing. The ADAT loop (two Scarlett 16i16s, an optical cable each way) stops playback, checks every sample, then puts routing, line input and profile back.
-- **Multichannel & Active Crossovers** (`v6.4.0+`) — up to 2 inputs and 4 output buses (local or AES67) with per-bus crossovers and tweeter protection ([docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)). While Multichannel is on, **Signal Flow** and its settings warn about setups where streaming music cannot play (channel count or rate the device cannot open, device missing, streaming not routed) or is not ideal (some rates will not play, resampling, rear DBA feed off, only one stereo output) (`v6.8.21`).
-- **DSP Profiles & Latency Modes** (`v6.5.0+` / `v6.6.0+`) — per-profile `standard` / `low` / `lowest` CamillaDSP block sizes for Music (FIR) vs. Home Theater (IIR).
-- **Focusrite Scarlett Graphical Console** (`v6.7.0+` / `v6.8.5`) — supports **Solo (3rd Gen)**, **6i6 (2nd Gen)**, and **16i16 (4th Gen via `fcp-server`)** with Overview & Presets, Snapshot Save/Load/Download/Upload JSON, interactive SVG Routing Patchbay, Mixer Matrix with stereo-link, I/O Channel Strips, and live Level Meters.
-- **Cluster Manager** (`v6.8.0+` / `v6.8.6`) — multi-unit LAN Leader/Follower discovery, clickable follower `ip:port` links, remote `Update app`, and automatic profile linkage/propagation. Each follower also shows its audio output device as **Ready** or **Error** (not connected, or the AES67 receiver cannot play), and the Leader writes it to its log when it changes (`[cluster] follower status:`). The follower needs a version with this too; older ones show "not reported".
-- **Consolidated `Network name`** (`v6.8.6`) — one RFC-1123 name set in **Configure → Network & DBA** drives `.local`/SSH, all 7 streaming renderers, and Cluster Manager.
-- **Discrete IR Commands** (`v6.8.6` / `v6.8.7`) — `Volume +/−`, `Mute (toggle)`, discrete `External Input ON/OFF`, and discrete `Profile: Music / Home Theater / Custom`.
-- **Follower output status** (`v7.2.0`) — the Cluster page shows each Follower's audio output and Ready or Error.
+The interface also includes:
+- **Audio Setup** — **Configure → Audio Setup** draws a saved layout: the signal path for music and home theater, the speakers, and each box's ports with numbered cables to tick off. It comes with the layouts **Current** and **Planned 16i16**, and exports and imports layout files (without room tuning). It only shows and saves; it changes no audio setting.
+- **Interfaces that set themselves up** — choose a Scarlett 16i16 or 6i6 as the output device like any DAC. Hydra connects its jacks, silences its internal mixer and shows a small box: Ready, or what is wrong. Its own routing and mixer are behind **Expert**.
+- **One switch for the line input** — **Configure → Sources → Line / USB input**: pick what is connected (front or back jacks, S/PDIF coax or optical) and switch it on. The interface follows a digital source's clock while it plays.
+- **Latency Test** — **Calibrate → Latency Test** measures the delay from line input to output in every latency mode, with a second USB interface and two cables, and puts your settings back. Measured on a Raspberry Pi 5 with a Scarlett 16i16 at 48 kHz: about 23 ms in Lowest, 39 ms in Low and 72 ms in Standard.
+- **Confidence Tests** — **Maintain → Confidence Tests**, on the cluster Leader, checks the link to a Follower for 30 seconds, 5 minutes or 1 hour. The AES67 network loop counts lost and damaged packets and times the round trip while music keeps playing. The ADAT loop (two Scarlett 16i16s, an optical cable each way) stops playback, checks every sample, then puts routing, line input and profile back.
+- **Multichannel & Active Crossovers** — up to 2 inputs and 4 output buses (local or AES67) with per-bus crossovers and tweeter protection ([docs/MULTICHANNEL.md](docs/MULTICHANNEL.md)). While Multichannel is on, **Signal Flow** and its settings warn about setups where streaming music cannot play (channel count or rate the device cannot open, device missing, streaming not routed) or is not ideal (some rates will not play, resampling, rear DBA feed off, only one stereo output).
+- **DSP Profiles & Latency Modes** — per-profile `standard` / `low` / `lowest` CamillaDSP block sizes for Music (FIR) vs. Home Theater (IIR).
+- **Focusrite Scarlett Graphical Console** — supports **Solo (3rd Gen)**, **6i6 (2nd Gen)**, and **16i16 (4th Gen via `fcp-server`)** with Overview & Presets, Snapshot Save/Load/Download/Upload JSON, interactive SVG Routing Patchbay, Mixer Matrix with stereo-link, I/O Channel Strips, and live Level Meters.
+- **Cluster Manager** — multi-unit LAN Leader/Follower discovery, clickable follower `ip:port` links, remote `Update app`, and automatic profile linkage/propagation. Each follower also shows its audio output device as **Ready** or **Error** (not connected, or the AES67 receiver cannot play), and the Leader writes it to its log when it changes (`[cluster] follower status:`). The follower needs a version with this too; older ones show "not reported".
+- **Consolidated `Network name`** — one RFC-1123 name set in **Configure → Network & DBA** drives `.local`/SSH, all 7 streaming renderers, and Cluster Manager.
+- **Discrete IR Commands** — `Volume +/−`, `Mute (toggle)`, discrete `External Input ON/OFF`, and discrete `Profile: Music / Home Theater / Custom`.
+- **Follower output status** — the Cluster page shows each Follower's audio output and Ready or Error.
+- **Two Scarlett 16i16s over ADAT** — a second unit in another room brings the AV receiver's front pair and LFE to the Master and plays the subwoofer feed coming back, with its own Hydra box watching it ([docs/TWO-16I16.md](docs/TWO-16I16.md)). Not yet tried on two real units.
 - **Network remote buttons** — every IR action is also `POST /api/remote/<action>` (no body), for Sofabaton X2 and other IP remotes. Setup: [docs/SOFABATON.md](docs/SOFABATON.md).
-- **Read-Only AVR Calibration Helper** (`v6.8.7`) — optional alternate workflow in **Calibrate → Calibration Plan** for **Yamaha (RX-A/RX-V, auto-detects `Pattern_Sel`)** and **Denon/Marantz** AVRs: reads speaker distances and Lip Sync (never writes to the AVR) and shows a Before/After summary table for manual entry.
+- **Read-Only AVR Calibration Helper** — optional alternate workflow in **Calibrate → Calibration Plan** for **Yamaha (RX-A/RX-V, auto-detects `Pattern_Sel`)** and **Denon/Marantz** AVRs: reads speaker distances and Lip Sync (never writes to the AVR) and shows a Before/After summary table for manual entry.
 - **Lengths** (DBA wizard room dimensions) default to **feet**; switch to meters under **Maintain → System → Length unit**.
 
 ---
@@ -45,7 +46,7 @@ Since v6.4.0–v6.8.7 the interface also includes:
   - **Spotify Connect** (`go-librespot` primary with `librespot` fallback) — Zeroconf or username/password auth, Now Playing album art, and bidirectional Spotify app volume sync.
   - **Qobuz Connect** (`pibuz`) — Native LAN discovery & Hi-Res FLAC up to 24-bit/192 kHz via direct ALSA backend.
   - **Apple AirPlay 1** (`shairport-sync`) — Lossless 16-bit/44.1 kHz ALAC.
-  - **DLNA / UPnP** (`gmrender-resurrect`) — Bit-perfect Hi-Res PCM/FLAC. Each unit advertises its own stable device UUID (derived from `/etc/machine-id`, so it survives renames and restarts and two Hydra units on one LAN no longer look like the same renderer), and play/pause/stop events are retried if delivery to the app fails so a lost "stop" cannot leave the stream lock stuck. *After updating to v3.0.0 the renderer appears to control points as a new device: remove the old "Hydra Sound" entry and add it again.* The DLNA control point's own volume slider is applied in software by GStreamer and is not synced with Hydra's volume; leave it at 100 %.
+  - **DLNA / UPnP** (`gmrender-resurrect`) — Bit-perfect Hi-Res PCM/FLAC. Each unit advertises its own stable device UUID (derived from `/etc/machine-id`, so it survives renames and restarts and two Hydra units on one LAN no longer look like the same renderer), and play/pause/stop events are retried if delivery to the app fails so a lost "stop" cannot leave the stream lock stuck. The DLNA control point's own volume slider is applied in software by GStreamer and is not synced with Hydra's volume; leave it at 100 %.
   - **Slimproto player** (`squeezelite`, optional, **off by default**) — Hydra Sound shows up as a Squeezebox player for **Lyrion Music Server (LMS)**, **Music Assistant**, and **[swyh-rs](https://github.com/dheijl/swyh-rs)** (which speaks Slimproto directly and needs no Lyrion server). Bit-perfect FLAC/PCM up to 32-bit / 768 kHz written straight to the DAC, plus optional **DSD over PCM (DoP)**.
     - **Using it:** enable it on the **Services & Updates** tab. With a server on the LAN the player is found automatically (or enter `host[:port]`); then pick **Hydra Sound** as the player in Lyrion / Music Assistant. With swyh-rs, choose the *Slimproto* output and select Hydra Sound.
     - **Volume:** squeezelite applies the server's player volume in software on top of Hydra's volume. For bit-perfect playback set the player to **fixed 100 % volume** in your server (in Lyrion look for the fixed-output / digital volume setting under *Player Settings → Audio*; the exact label varies by version). Hydra logs a warning when the server lowers it.
@@ -249,7 +250,7 @@ Most services rely on open-source protocol implementations, so please note these
    sudo apt-get install -y git
    sudo apt-get install -y linuxptp ethtool avahi-utils
    ```
-5. Clone the repository and run the installer for your node type. [docs/BUILDS.md](docs/BUILDS.md) compares the builds: features and memory needed.
+5. Clone the repository and run the installer. Pick your build in this table and use its install command. [docs/BUILDS.md](docs/BUILDS.md) compares the builds: features and memory needed.
 
    | Build | Install command |
    |---|---|
@@ -259,28 +260,22 @@ Most services rely on open-source protocol implementations, so please note these
    | Standard (2-channel DAC or HDMI) | `sudo bash scripts/install.sh --profile standard` |
    | Lite (1 GB Raspberry Pi 5) | `sudo bash scripts/install.sh --profile lite` |
 
+   ```bash
+   git clone https://github.com/danceden99-ops/hydra-sound.git
+   cd hydra-sound
+   <install command from the table>
+   ```
+
+   For example, to install the Full build:
+
+   ```bash
+   git clone https://github.com/danceden99-ops/hydra-sound.git
+   cd hydra-sound
+   sudo bash scripts/install.sh
+   ```
+
    > **Changing the build on a box that is already installed:** the installer keeps an existing `/etc/hydrasound/config.json`, and the build is recorded in that file. Running it again with another `--profile` does not change the build. Start from a fresh OS image.
 
-   - **Full Package (Standalone or DBA Master — all streaming renderers + DSP):**
-     ```bash
-     git clone https://github.com/danceden99-ops/hydra-sound.git
-     cd hydra-sound
-     sudo bash scripts/install.sh
-     ```
-   - **Slim `dba-slave` Package (Dedicated Rear DBA Slave — AES67 RX, CamillaDSP, & PTP only):**
-     ```bash
-     git clone https://github.com/danceden99-ops/hydra-sound.git
-     cd hydra-sound
-     sudo bash scripts/install.sh --profile dba-slave
-     ```
-     > **What `--profile dba-slave` does:** Skips installing streaming renderers (`shairport-sync`, `gmediarender`, `librespot`, `pibuz`, `squeezelite`, `bluealsa`, `shanocast`), locks the node to `slave_dba` (standalone/master modes disabled), exposes the **Audio Output** tab on the Slave GUI for selecting your rear DAC and resampling/dither settings, and configures future in-app updates to pull only the slim `hydra-sound-arm64-dba-slave.tar.gz` bundle.
-   - **Slim `aes67-bridge` Package (Dedicated Network Audio Bridge — Line/S/PDIF/USB I/O & AES67 TX/RX only):**
-     ```bash
-     git clone https://github.com/danceden99-ops/hydra-sound.git
-     cd hydra-sound
-     sudo bash scripts/install.sh --profile aes67-bridge
-     ```
-     > **What `--profile aes67-bridge` does:** Skips installing streaming renderers (`shairport-sync`, `gmediarender`, `librespot`, `pibuz`, `squeezelite`, `bluealsa`, `shanocast`), disables Room EQ, FIR, and DBA Master/Slave modes, keeps **Line/S/PDIF/USB input**, **Audio Output**, **AES67 TX/RX**, and **bit-perfect / Hardware / Software volume control**, and configures future in-app updates to pull only the slim `hydra-sound-arm64-aes67-bridge.tar.gz` bundle.
    > **Prebuilt ARM64 Binaries:** For `full` installs, `install.sh` installs system audio packages (`shairport-sync`, `gmediarender`, `camilladsp`) and downloads prebuilt ARM64 binaries for **Spotify Connect (`librespot`)**, **Qobuz Connect (`pibuz`)** and the **Slimproto player (`squeezelite`)** from GitHub Releases (compiled in the cloud via GitHub Actions), so setup typically completes in **~1–2 minutes** without compiling Rust on the Raspberry Pi.
 6. Open the Web GUI from any device on your LAN:
    ```text
@@ -329,6 +324,8 @@ For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 ---
 
 ## Security & Credentials
+
+There is no password. Instead, the web interface and its API answer only devices on **the same network as the box's own network card** (wired or Wi-Fi), and they refuse requests that come from another website open in a browser. To allow another network, such as a VPN, add it under **Configure → Network & DBA → LAN → Also allow these networks** (advanced). Anyone on your own network can still change every setting. Open the box by its IP address or its `.local` name.
 
 > **Recommended:** Use **Zeroconf / LAN Discovery** (enabled by default) for **Spotify Connect** and **Qobuz Connect** instead of entering your username and password in the Web GUI. With Zeroconf, your phone or desktop app authenticates directly with the service and streams to Hydra Sound over your local network—so your account credentials are **never stored** on the Raspberry Pi.
 

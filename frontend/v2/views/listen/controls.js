@@ -1,7 +1,7 @@
 // Live Listen controls. These apply instantly (no Apply bar), as the design calls for.
 // Each factory returns {el, update(status)}; update() changes text/values in place.
 
-import { ApiError, post, put } from "../../core/api.js";
+import { ApiError, get, post, put } from "../../core/api.js";
 import { h, toast } from "../../core/dom.js";
 import { refreshConfig, state, featureAvailable } from "../../core/store.js";
 
@@ -196,4 +196,63 @@ export function releaseLockButton() {
       btn.hidden = !status?.input_priority_locked;
     },
   };
+}
+
+/** One press between music and movies, where the line input is the ADAT feed from a second 16i16. */
+export function movieSwitch() {
+  const btn = h("button", { class: "btn", type: "button", id: "btn-movies", hidden: true });
+  let on = false;
+  let busy = false;
+  let asked = 0;
+  const wanted = () => featureAvailable("usb_input") && String(state.config?.renderers?.usb_input?.input_port || "").startsWith("adat");
+
+  function paint(view) {
+    on = Boolean(view.on);
+    btn.textContent = on ? "Switch to music" : "Switch to movies";
+    btn.hidden = false;
+  }
+
+  async function refresh() {
+    if (!wanted()) {
+      btn.hidden = true;
+      return;
+    }
+    if (busy || Date.now() - asked < 5000) return;
+    asked = Date.now();
+    try {
+      paint(await get("/api/v2/line-input"));
+    } catch {
+      btn.hidden = true;
+    }
+  }
+
+  /** What to warn about before movies start at the music's volume, or "". */
+  function levelWarning() {
+    const v = state.status?.volume || {};
+    if (v.mode === "disabled") return "";
+    const pc = state.config?.profiles || {};
+    const movie = (pc.profiles || []).find((x) => x.id === pc.input_map?.analog);
+    if (pc.enabled && movie?.fixed_volume != null) return "";
+    return `Movies will play at the current volume, ${v.current_volume}%. No fixed movie volume is set (Configure, Output & DSP, DSP profiles).\n\nSwitch anyway?`;
+  }
+
+  btn.addEventListener("click", async () => {
+    const warning = on ? "" : levelWarning();
+    if (warning && !window.confirm(warning)) return;
+    busy = true;
+    btn.disabled = true;
+    try {
+      const res = await post("/api/v2/line-input", { on: !on });
+      if (res.error) toast(res.error, "error");
+      paint(res);
+      await refreshConfig();
+    } catch (err) {
+      toast(`Switch: ${errText(err)}`, "error");
+    }
+    btn.disabled = false;
+    busy = false;
+  });
+
+  refresh();
+  return { el: btn, update: refresh };
 }

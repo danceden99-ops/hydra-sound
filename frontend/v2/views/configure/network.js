@@ -102,7 +102,10 @@ function lanBlock() {
       static_ ? text("@network.gateway", "Gateway") : null,
       static_ ? text("@network.dns", "DNS servers (comma separated)") : null,
     ],
-    advanced: [text("@network.interface", "Interface", { advanced: true })],
+    advanced: [
+      text("@network.interface", "Interface", { advanced: true }),
+      text("@network.extra_networks", "Also allow these networks", { advanced: true, hint: "This page only answers devices on the same network as this box. List others here, for example a VPN: 10.8.0.0/24. Separate them with commas." }),
+    ],
   });
 }
 
@@ -111,6 +114,37 @@ function lanBlock() {
 function liveSection() {
   const host = h("div", { class: "blocks", id: "net-live" });
   return host;
+}
+
+/** Rear limiter switch and level, with a word on when the rear output reaches full level. */
+function limiterControl(send) {
+  const on = h("input", { type: "checkbox", id: "rear-limiter" });
+  const level = h("input", { type: "number", id: "rear-limiter-db", min: -20, max: 0, step: 0.5, style: "width:80px;", "aria-label": "Rear limit in dBFS" });
+  const note = h("p", { class: "muted small", id: "rear-limiter-note" });
+  on.addEventListener("change", () => send({ rear_limiter_enabled: on.checked }));
+  level.addEventListener("change", () => {
+    const v = Math.max(-20, Math.min(0, Number(level.value) || 0));
+    level.value = v;
+    send({ rear_limiter_db: v });
+  });
+  return {
+    el: h(
+      "div",
+      { class: "field" },
+      h("label", { class: "inline" }, on, " Rear limiter at ", level, " dB"),
+      h("p", { class: "muted small" }, "Holds back only the peaks above this level, for a rear amplifier that would clip on them. Below it nothing changes. Both boxes need this version."),
+      note
+    ),
+    update(st) {
+      const d = st.dba || {};
+      if (document.activeElement !== on) on.checked = Boolean(d.rear_limiter_enabled);
+      if (document.activeElement !== level) level.value = d.rear_limiter_db ?? -2.5;
+      const full = st.rear_full_level_percent ?? 100;
+      const risk = st.node_role === "master" && !d.rear_limiter_enabled && full < (st.max_volume_percent ?? 100);
+      note.className = risk ? "note warn small" : "muted small";
+      note.textContent = full >= 100 ? "" : `With this trim, loud bass can reach the rear box's full level from about ${full}% volume${risk ? ", which your maximum volume allows. Lower the trim or turn the limiter on." : "."}`;
+    },
+  };
 }
 
 function trimControl(onNudge) {
@@ -226,6 +260,7 @@ export function mount(el) {
   let builtRole = null;
   let nodesKey = "";
   let trim = null;
+  let limiter = null;
   let busyScan = false;
 
   function build(target = blocks) {
@@ -277,17 +312,28 @@ export function mount(el) {
           toast(`Trim not applied: ${err instanceof ApiError ? err.message : err}`, "error");
         }
       });
+      // Only on the Master: it sends its rear settings again every 30 s.
+      limiter = role !== "master" ? null : limiterControl(async (body) => {
+        try {
+          const res = await post("/api/dba/nudge", body);
+          toast(res.slave?.ok === false ? `Saved here, but not sent to the rear box: ${res.slave.error || "no answer"}` : "Rear limiter saved and sent", res.slave?.ok === false ? "error" : "info");
+        } catch (err) {
+          toast(`Limiter not changed: ${err instanceof ApiError ? err.message : err}`, "error");
+        }
+      });
       clear(
         live,
         h("section", { class: "block", id: "block-net-trim" }, h("header", {}, h("h3", {}, role === "master" ? "Slave rear trim" : "Rear trim"), h("span", { class: "summary" }, "applies immediately")),
           h("div", { class: "block-body" }, trim.el,
-            h("p", { class: "muted small" }, role === "master" ? "Absorption trim of the rear slave, sent to it as you adjust. The rear delay and polarity are set in the DBA wizard." : "Absorption trim of this rear box. The master can adjust it too."))),
+            h("p", { class: "muted small" }, role === "master" ? "Absorption trim of the rear slave, sent to it as you adjust. The rear delay and polarity are set in the DBA wizard." : "Absorption trim of this rear box. The master can adjust it too."),
+            limiter?.el)),
         h("section", { class: "block", id: "block-net-pair" }, h("header", {}, h("h3", {}, role === "master" ? "Pairing" : "Master"), h("span", { class: "summary", id: "pair-summary" })), h("div", { class: "block-body", id: "pair-body" })),
         dbaActions(role)
       );
       nodesKey = "";
     }
     if (trim && !trim.focused()) trim.set(Number(dba.absorption_trim_db ?? 0), false);
+    limiter?.update(st);
     // pairing body: rebuild only when its content changes
     const sl = st.slave_health || {};
     const nodes = (st.discovered_nodes || []).filter((n) => (role === "master" ? n.role !== "master" : n.role === "master"));
