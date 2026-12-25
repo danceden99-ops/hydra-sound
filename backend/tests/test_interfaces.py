@@ -261,3 +261,33 @@ def test_the_latency_test_never_plays_into_a_crossover(tmp_path) -> None:
     assert "two USB" in test.problem(SOLO, SOLO) and test.problem(SOLO, BIG) == ""
     state.config_store.get().outputs[0].crossover_role = "tweeter"
     assert "crossover" in test.problem(SOLO, BIG)
+
+
+def test_a_failed_latency_test_says_which_cable_to_check() -> None:
+    explain = latency_run.LatencyTest.explain
+    assert "cable 1" in explain({"in_db": -70.0, "out_db": -80.0, "rate": 48000}, "Solo", "16i16")
+    assert "did not play it" in explain({"in_db": -10.0, "out_db": -138.0, "rate": 48000}, "Solo", "16i16")
+    assert "cable 2" in explain({"in_db": -10.0, "out_db": -21.0, "rate": 48000}, "Solo", "16i16")
+
+
+def test_the_latency_test_runs_a_16i16_at_48_khz(wide) -> None:
+    wide.system.node_role, wide.dba.enabled, wide.dba.aes67_sample_rate = "master", True, 96000
+    eff = multichannel.as_stereo_output(latency_run.test_settings(wide, BIG, "low"))
+    assert (eff.multichannel.device_channels, multichannel.fixed_rate(eff)) == (18, 48000)
+
+
+def test_a_line_input_that_loses_sound_is_reported(monkeypatch) -> None:
+    from app.api import routes
+    from app.system.health import evaluate_health
+
+    line = SimpleNamespace(active_mode="dsp_bridge", active_capture_rate=96000)
+    state = SimpleNamespace(orchestrator=SimpleNamespace(renderers={"usb_input": line}))
+    clock = [100.0]
+    monkeypatch.setattr(routes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(routes, "_line_slow_since", None)
+    assert routes._line_rate(state, {"capture_rate": 47998}) is None  # may still be settling
+    clock[0] += 6
+    slow = routes._line_rate(state, {"capture_rate": 47998})
+    assert slow == {"is": 47998, "set": 96000}
+    assert any("48.0 kHz instead of 96" in i["message"] for i in evaluate_health({"line_rate": slow}, {}, {})["issues"])
+    assert routes._line_rate(state, {"capture_rate": 96010}) is None

@@ -172,6 +172,18 @@ def evaluate_health(
         elif cpu >= CPU_YELLOW_PCT:
             issues.append(_issue("cpu", "cpu", "yellow", f"CPU usage {cpu:.1f}%"))
 
+    line = audio_health.get("line_rate")
+    if line:
+        issues.append(
+            _issue(
+                "line_rate",
+                "dsp",
+                "yellow",
+                f"The line input delivers {line['is'] / 1000:.1f} kHz instead of {line['set'] / 1000:g} kHz, so sound is lost. "
+                "Unplug other USB audio devices from this box, or use 48 kHz.",
+            )
+        )
+
     # Renderer and hardware-volume errors.
     for rid, info in (renderers or {}).items():
         if info.get("enabled") and info.get("status") == "error":

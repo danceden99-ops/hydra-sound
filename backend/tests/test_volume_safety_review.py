@@ -166,3 +166,19 @@ def test_the_maximum_can_be_raised_and_stays_raised(client) -> None:
     cfg.volume.mode, cfg.volume.curve, cfg.volume.max_volume = "disabled", "logarithmic", 100
     apply({"mode": "software"})  # turning volume control on still starts from the safe value
     assert cfg.volume.max_volume == 70
+
+
+def test_a_directly_started_camilladsp_is_only_muted_where_hydra_unmutes_it(tmp_path, monkeypatch) -> None:
+    """The line input was silent with software volume: the main volume was muted and never released."""
+    import subprocess
+
+    from app.audio import camilladsp as cdsp
+    from app.config import VolumeConfig
+
+    seen = []
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **_k: seen.append(cmd) or type("P", (), {"poll": lambda _s: None, "stdout": None})())
+    data = build_camilladsp_config(AudioOutputConfig(), VolumeConfig(mode="software"))
+    assert data["filters"]["master_volume"]["parameters"]["fader"] == "Aux1"
+    cdsp.CamillaDSPManager(tmp_path / "c.yml")._launch_camilla_process(data, AudioOutputConfig(), VolumeConfig(mode="software"), "test")
+    assert "--mute1" in seen[0] and "--gain1=-80.0" in seen[0]
+    assert "--mute" not in seen[0] and "--gain=-80.0" not in seen[0]

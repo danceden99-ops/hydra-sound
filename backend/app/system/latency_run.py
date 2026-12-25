@@ -11,12 +11,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import websockets
 from app.audio import interfaces
 from app.audio.alsa import list_capture_devices
+from app.audio.camilladsp import CAMILLA_WS_PORT
 from app.config import AudioOutputConfig, ConfigStore, HydraConfig
 
 logger = logging.getLogger(__name__)
@@ -24,6 +27,8 @@ logger = logging.getLogger(__name__)
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "latency_test.py"
 RESTORE = "latency_test_restore.json"
 MODES = ("standard", "low", "lowest")
+RATE = 48000  # see scripts/latency_test.py
+SETTLE_S = 4  # a Scarlett 16i16 stays silent for about 2 s after its sample rate changed
 FEET_PER_MS = 1.13
 
 
@@ -64,7 +69,7 @@ def test_settings(cfg: HydraConfig, device: dict, mode: str) -> HydraConfig:
     c.profiles.enabled = False
     c.dba.rear_output_enabled = False  # the rear subwoofer must not play the chirps
     main = c.outputs[0]
-    main.device = AudioOutputConfig(device_id=device["device_id"], device_name=device["name"], latency_mode=mode)
+    main.device = AudioOutputConfig(device_id=device["device_id"], device_name=device["name"], latency_mode=mode, resample_enabled=True, resample_rate=RATE)
     main.eq_enabled = False
     v = main.volume
     v.mode, v.curve, v.max_volume, v.current_volume, v.muted = "software", "logarithmic", 70, 70, False
@@ -72,7 +77,7 @@ def test_settings(cfg: HydraConfig, device: dict, mode: str) -> HydraConfig:
     line = c.renderers.usb_input
     line.enabled, line.route_to_output, line.forward_aes67, line.auto_detect_signal = True, True, False, False
     line.device_id, line.device_name, line.usb_serial = device["capture_id"], device["name"], ""
-    line.input_type, line.input_port, line.sample_rate = "analog", (device["inputs"][0]["id"] if device["inputs"] else ""), 96000
+    line.input_type, line.input_port, line.sample_rate = "analog", (device["inputs"][0]["id"] if device["inputs"] else ""), RATE
     c.renderers.aes67.sub_receiver = False
     return c
 
@@ -135,6 +140,36 @@ class LatencyTest:
             return {"ok": False, "error": err.decode().strip()[-200:] or "the measurement did not run"}
 
     @staticmethod
+    async def _inside() -> dict:
+        """What CamillaDSP saw since it started: the loudest sound in and out, and the input's real rate."""
+        out: dict = {}
+        try:
+            async with websockets.connect(f"ws://127.0.0.1:{CAMILLA_WS_PORT}", open_timeout=1) as ws:
+                for cmd in ("GetSignalPeaksSinceStart", "GetCaptureRate"):
+                    await ws.send(json.dumps(cmd))
+                    out[cmd] = json.loads(await asyncio.wait_for(ws.recv(), 2))[cmd].get("value")
+            peaks = out["GetSignalPeaksSinceStart"]  # linear, 1.0 = full scale
+
+            def db(side: str) -> float:
+                return round(20 * math.log10(max(*peaks[side][:2], 1e-7)), 1)
+
+            return {"in_db": db("capture"), "out_db": db("playback"), "rate": int(out["GetCaptureRate"] or 0)}
+        except Exception as exc:
+            logger.debug("Latency test: CamillaDSP could not be asked: %s", exc)
+            return {}
+
+    @staticmethod
+    def explain(seen: dict, meter: str, tested: str) -> str:
+        """Which cable or knob to look at when no sound came back."""
+        if not seen:
+            return "Hydra's sound engine did not run. Send the log."
+        if seen["in_db"] < -50:
+            return f"Nothing reached the {tested}. Check cable 1 (from the {meter} to the {tested}) and turn the {tested}'s input 1 gain up a little."
+        if seen["out_db"] < -60:
+            return "The sound reached Hydra but Hydra did not play it. Send the log."
+        return f"Hydra played the sound, but it did not reach the {meter}. Check cable 2 (from the {tested} to the {meter}) and turn the {tested}'s output knob up."
+
+    @staticmethod
     def _level_note(peak: float) -> str:
         if peak > -1:
             return "Too loud: turn the measuring interface's input gain down and run it again."
@@ -148,6 +183,7 @@ class LatencyTest:
             res = await self._measure(meter)
             note = self._level_note(res["peak_db"]) if res.get("ok") else ""
             if not res.get("ok") or note:
+                logger.warning("Latency test: baseline failed: %s", note or res.get("error"))
                 self._set(step="idle", message="", error=note or f"No result: {res.get('error')}")
                 return
             self._set(step="ready", baseline=res, message="")
@@ -176,19 +212,23 @@ class LatencyTest:
             for mode in MODES:
                 self._set(message=f"Measuring {mode.capitalize()}\u2026 ({len(results) + 1} of {len(MODES)}, about 45 seconds)")
                 await self._use(test_settings(before, tested, mode), line_on=True)
-                await asyncio.sleep(3)
+                await asyncio.sleep(SETTLE_S)
                 res = await self._measure(meter)
+                seen = await self._inside()
+                logger.info("Latency test: %s mode, inside Hydra: %s", mode, seen or "not readable")
                 if not res.get("ok"):
-                    results.append({"mode": mode, "ok": False, "error": res.get("error")})
+                    why = self.explain(seen, meter["name"], tested["name"])
+                    logger.warning("Latency test: no result in %s mode: %s | %s", mode, res.get("error"), why)
+                    results.append({"mode": mode, "ok": False, "error": why})
                     if mode == MODES[0]:
                         break  # nothing comes through: the other modes would not either
                 else:
                     ms = round(res["ms"] - base["ms"], 2)
-                    results.append({"mode": mode, "ok": True, "ms": ms, "feet": round(ms * FEET_PER_MS, 1), "plus_minus_ms": round((res["spread_ms"] + base["spread_ms"]) / 2 + 0.05, 2), "note": self._level_note(res["peak_db"])})
-                    logger.info("Latency test: %s mode adds %.2f ms (runs %s, baseline %.2f ms, peak %.0f dBFS)", mode, ms, res["runs"], base["ms"], res["peak_db"])
+                    results.append({"mode": mode, "ok": True, "ms": ms, "feet": round(ms * FEET_PER_MS, 1), "plus_minus_ms": round((res["spread_ms"] + base["spread_ms"]) / 2 + 0.05, 2), "note": self._level_note(res["peak_db"]) or (f"The {tested['name']}'s input 1 is overloaded: turn its gain down." if seen.get("in_db", -99) > -0.5 else f"{res['lost']} of the test chirps were lost. Send the log if this happens again." if res.get("lost") else "")})
+                    logger.info("Latency test: %s mode adds %.2f ms (runs %s, baseline %.2f ms, peak %.0f dBFS, chirps lost: %d)", mode, ms, res["runs"], base["ms"], res["peak_db"], res.get("lost", 0))
                 self._set(results=list(results))
             good = [r for r in results if r["ok"]]
-            self._set(step="done" if good else "ready", error="" if good else f"No sound came back through Hydra: {results[0]['error'] if results else ''}")
+            self._set(step="done" if good else "ready", error="" if good else (results[0]["error"] if results else "No result."))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

@@ -1379,7 +1379,9 @@ class CamillaDSPManager:
             str(CAMILLA_LOG_PATH),
         ]
         if volume_cfg.mode == "software" or usb_safety_mute_needed(audio_cfg, volume_cfg):
-            cmd.extend(["--gain=-80.0", "--mute", "--gain1=-80.0", "--mute1"])
+            # Start silent on Hydra's own volume (Aux1), which is set right after the start. Not on
+            # CamillaDSP's main volume: Hydra never touches that one, so it would stay muted.
+            cmd.extend(["--gain1=-80.0", "--mute1"])
         cmd.append(str(self.config_path))
         try:
             self._proc = subprocess.Popen(

@@ -1,7 +1,7 @@
 # Hydra Sound — Current Session State
 
 **Updated:** 2026-12-24  
-**Latest Release Tag:** `v7.0.0`  
+**Latest Release Tag:** `v7.0.1`  
 **Master has a Scarlett 16i16 (4th Gen)** on `hw:4,0` (nothing connected to its inputs or outputs yet). Multichannel is off and the clock is Internal; Qobuz plays through the SMSL.
 
 ---
@@ -37,7 +37,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 
 ---
 
-## Recent Release History (`v6.5.0` – `v7.0.0`)
+## Recent Release History (`v6.5.0` – `v7.0.1`)
 
 - **`v6.5.0` – `v6.5.3`:** DBA wizard skip-measure & stored sweeps, feet/meters setting, Master `phc2sys -O 37`, DBA/PTP diagnostics log block, DBA tee sink (`dba_tee`), volume safety fixes.
 - **`v6.6.0`:** DSP profiles (`Music` / `Home Theater`) with per-profile CamillaDSP `latency_mode` (`standard` / `low` / `lowest`).
@@ -62,6 +62,7 @@ Until v6.8.22 the rear sub played about 520 ms after the fronts (REW and logs ag
 - **`v6.8.28`:** the maximum volume can be raised to 100% again: a settings request with only `max_volume` was read as a mode change and capped at 70%. Volume handlers must only compare fields in `model_fields_set`.
 - **`v6.8.29`:** the line input opens many-channel interfaces (16i16: 18/14/10 channels by rate) and takes inputs 1 and 2; `scripts/latency_test.py` measures line-in to line-out delay with a second interface; CPU reading no longer shows a false 100%; health snapshot lines are logged as INFO.
 - **`v7.0.0`:** interfaces as data (`app/audio/interfaces.py`: jacks, channels, routing; base for saved layouts in v7.1). Plain stereo on a many-channel interface runs as one hidden bus (`multichannel.as_stereo_output`; `multichannel_config()` returns it, the user's Multichannel setting stays off). Interfaces are set up when newly chosen, never when they pass an input straight to an analog output (the closet 6i6). Line input: `/api/v2/line-input`, `input_port`, S/PDIF clock followed and restored (`interface_clock.json`). Latency test: `app/system/latency_run.py`; settings are kept in `latency_test_restore.json` until they are back. Focusrite panel only behind Expert.
+- **`v7.0.1`:** the line input was silent with software volume (since 2026-11-26): CamillaDSP's main volume was started muted and never released; only Aux1 may start muted. Latency test runs at 48 kHz, says which cable or knob to check and logs why it failed. Finding on the Pi 5: with a Scarlett Solo and a 16i16 (96 kHz) running at once, every second USB packet of the 16i16 is lost; alone, or at 48 kHz, it is fine. It also stays silent for about 2 s after a rate change. Measured on the 16i16 with v7.0.1's engine settings (2026-12-24): Standard about 72 ms, Low 39 ms, Lowest 23 ms line in to line out. The health check now reports a line input that delivers too few samples.
 
 ---
 

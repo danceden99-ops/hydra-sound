@@ -244,6 +244,25 @@ def _read_private_cpu_percent() -> float | None:
     return _cpu_last
 
 
+_line_slow_since: float | None = None
+
+
+def _line_rate(state, camilla) -> dict | None:
+    """The line input's real rate while it is far from the set one for 5 s, else None.
+
+    Seen with two USB interfaces running at once on a Raspberry Pi 5: every second packet was lost.
+    """
+    global _line_slow_since
+    line = state.orchestrator.renderers.get("usb_input")
+    want = int(getattr(line, "active_capture_rate", 0) or 0) if getattr(line, "active_mode", "") == "dsp_bridge" else 0
+    now = camilla.get("capture_rate") if isinstance(camilla, dict) else None
+    if not want or not isinstance(now, (int, float)) or now <= 0 or abs(now / want - 1) < 0.1:
+        _line_slow_since = None
+        return None
+    _line_slow_since = _line_slow_since or time.monotonic()
+    return {"is": int(now), "set": want} if time.monotonic() - _line_slow_since >= 5 else None
+
+
 async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
     """XRUN tally, CamillaDSP load, Pi throttling flags and the overall green/yellow/red grade."""
     import time
@@ -270,6 +289,7 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
         "cpu_percent": cpu_pct,
     }
     if state is not None and cfg is not None:
+        health["line_rate"] = _line_rate(state, cam_val)
         health["overall"] = evaluate_health(
             health,
             {"temperature_c": temp_c, "cpu_percent": cpu_pct},

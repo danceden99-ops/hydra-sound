@@ -17,7 +17,9 @@ from pathlib import Path
 
 import numpy as np
 
-RATE, CH, PERIOD = 96000, 2, 960
+# 48 kHz: with two USB interfaces running at once, a Raspberry Pi 5 lost every second USB packet of a
+# Scarlett 16i16 at 96 kHz. Hydra's delay in milliseconds is the same at both rates.
+RATE, CH, PERIOD = 48000, 2, 480
 FIRST, GAP, COUNT, SEARCH = 1.0, 1.0, 6, 0.8  # seconds; chirps and how far after each to look
 RUNS = 5
 
@@ -114,8 +116,10 @@ def play_and_record(device: str, out: np.ndarray) -> np.ndarray:
                 a.snd_pcm_close(handle)
 
 
-def analyse(rec: np.ndarray) -> tuple[float, float, int]:
-    """Delay in ms (median over the chirps), the recorded peak in dBFS, and the input used."""
+def analyse(rec: np.ndarray) -> tuple[float, float, int, int]:
+    """Delay in ms (median over the chirps), the recorded peak in dBFS, the input used, and how many
+    chirps were lost. A chirp far quieter than the others is a lost one: what is left in its place is
+    the measuring interface faintly hearing itself."""
     x = rec.astype(np.float64) / 2**31
     channel = int(np.argmax(np.abs(x).max(axis=0)))
     y = x[:, channel]
@@ -123,30 +127,32 @@ def analyse(rec: np.ndarray) -> tuple[float, float, int]:
     ref = chirp()
     size = 1 << int(np.ceil(np.log2(len(y) + len(ref))))
     corr = np.abs(np.fft.irfft(np.fft.rfft(y, size) * np.conj(np.fft.rfft(ref, size)), size))
-    delays = []
+    found = []
     for i in range(COUNT):
         p = int((FIRST + GAP * i) * RATE)
         window = corr[p : p + int(SEARCH * RATE)]
         best = int(np.argmax(window))
         if window[best] > 12 * np.sqrt(np.mean(window**2)):
-            delays.append(best / RATE * 1000)
-    if len(delays) < COUNT - 1:
-        raise RuntimeError(f"the chirps did not come back (recorded peak {peak:.0f} dBFS). Check the cables, gains and Hydra's input and output.")
+            found.append((window[best], best / RATE * 1000))
+    loudest = max((level for level, _ms in found), default=0.0)
+    delays = [ms for level, ms in found if level > loudest / 10]  # within 20 dB
+    if peak < -70 or len(delays) < COUNT - 2:
+        raise RuntimeError(f"the chirps did not come back ({len(delays)} of {COUNT}, recorded peak {peak:.0f} dBFS). Check the cables, gains and Hydra's input and output.")
     if max(delays) - min(delays) > 2:
         raise RuntimeError(f"the delay changed during one run ({min(delays):.2f} to {max(delays):.2f} ms)")
-    return float(np.median(delays)), float(peak), channel
+    return float(np.median(delays)), float(peak), channel, COUNT - len(delays)
 
 
 def measure(device: str, level: float, label: str) -> tuple[float, float] | None:
     out, results = stimulus(level), []
     for run in range(1, RUNS + 1):
         try:
-            ms, peak, channel = analyse(play_and_record(device, out))
+            ms, peak, channel, lost = analyse(play_and_record(device, out))
         except RuntimeError as exc:
             print(f"  run {run}: {exc}")
             continue
         note = "  <- CLIPPING: turn the input gain down" if peak > -1 else "  <- very low: turn the input gain up" if peak < -45 else ""
-        print(f"  run {run}: {ms:7.2f} ms   (input {channel + 1}, peak {peak:.0f} dBFS){note}")
+        print(f"  run {run}: {ms:7.2f} ms   (input {channel + 1}, peak {peak:.0f} dBFS){f', {lost} chirps lost' if lost else ''}{note}")
         results.append(ms)
     if len(results) < 3:
         print(f"  Not enough good runs for '{label}'.")
@@ -155,10 +161,11 @@ def measure(device: str, level: float, label: str) -> tuple[float, float] | None
 
 
 def measure_json(device: str, level: float) -> dict:
-    out, runs, peaks, error = stimulus(level), [], [], ""
+    out, runs, peaks, error, lost = stimulus(level), [], [], "", 0
     for _run in range(RUNS):
         try:
-            ms, peak, _channel = analyse(play_and_record(device, out))
+            ms, peak, _channel, missing = analyse(play_and_record(device, out))
+            lost += missing
             runs.append(round(ms, 2))
             peaks.append(round(peak, 1))
         except RuntimeError as exc:
@@ -167,7 +174,7 @@ def measure_json(device: str, level: float) -> dict:
                 break  # wrong cable or no sound: no use trying five times
     if len(runs) < 3:
         return {"ok": False, "error": error or "not enough good measurements", "runs": runs}
-    return {"ok": True, "ms": float(np.median(runs)), "spread_ms": round(max(runs) - min(runs), 2), "peak_db": max(peaks), "runs": runs}
+    return {"ok": True, "ms": float(np.median(runs)), "spread_ms": round(max(runs) - min(runs), 2), "peak_db": max(peaks), "runs": runs, "lost": lost}
 
 
 def main() -> None:

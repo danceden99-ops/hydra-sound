@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 from app.api import routes
 from app.audio import alsa, camilladsp, multichannel
 from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
@@ -82,8 +83,17 @@ def test_latency_script_finds_the_delay() -> None:
     spec = importlib.util.spec_from_file_location("latency_test", path)
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    out, shift = script.stimulus(-20), 4800
+    out, shift = script.stimulus(-20), script.RATE // 10
     rec = np.zeros_like(out)
     rec[shift:, 1] = out[:-shift, 0]
-    ms, peak, channel = script.analyse(rec)
-    assert (round(ms, 2), channel) == (50.0, 1) and -21 < peak < -19
+    ms, peak, channel, lost = script.analyse(rec)
+    assert (round(ms, 2), channel, lost) == (100.0, 1, 0) and -21 < peak < -19
+    # The first chirp is lost and only a faint early echo of it is there: noted, not a failure.
+    second = int(1.5 * script.RATE)
+    rec[:second, 1] = 0
+    rec[48:second, 1] = out[: second - 48, 0] // 30000
+    ms, _peak, _channel, lost = script.analyse(rec)
+    assert (round(ms, 2), lost) == (100.0, 1)
+    rec[: 4 * script.RATE] = 0
+    with pytest.raises(RuntimeError, match="did not come back"):
+        script.analyse(rec)

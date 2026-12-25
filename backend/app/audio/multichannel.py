@@ -101,7 +101,7 @@ def as_stereo_output(cfg: HydraConfig | None, rate: int | None = None) -> HydraC
     line = cfg.renderers.usb_input
     preset = bus_preset(cfg, cfg.outputs[0])
     fixed = rate
-    if fixed is None and cfg.system.node_role == "master" and cfg.dba.enabled:
+    if fixed is None and cfg.system.node_role == "master" and cfg.dba.enabled and cfg.dba.rear_output_enabled:
         fixed = int(cfg.dba.aes67_sample_rate)
     if fixed is None and preset is not None and bus_has_fir(cfg, cfg.outputs[0]) and preset.impulse_sample_rate:
         fixed = int(preset.impulse_sample_rate)

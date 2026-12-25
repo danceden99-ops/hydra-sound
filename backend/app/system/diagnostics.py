@@ -171,6 +171,7 @@ async def get_camilla_runtime(port: int, timeout: float = 0.3) -> dict[str, obje
                 for cmd, key in (
                     ("GetState", "state"),
                     ("GetProcessingLoad", "processing_load"),
+                    ("GetCaptureRate", "capture_rate"),
                     ("GetClippedSamples", "clipped_samples"),
                 ):
                     await ws.send(json.dumps(cmd))
