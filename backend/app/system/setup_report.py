@@ -48,7 +48,8 @@ def _rear_limiter(cfg: HydraConfig) -> list[str]:
     if not (dba.enabled or cfg.system.node_role == "slave_dba"):
         return []
     limiter = f"on at {dba.rear_limiter_db:.1f} dB" if dba.rear_limiter_enabled else "off"
-    line = f"DBA rear limiter: {limiter}; trim {dba.absorption_trim_db:+.1f} dB"
+    muted = "; rear sound MUTED" if dba.rear_muted else ""
+    line = f"DBA rear limiter: {limiter}; trim {dba.absorption_trim_db:+.1f} dB{muted}"
     full = rear_full_level_percent(dba, cfg.volume.curve)
     return [f"{line}, so a full-scale bass tone reaches full scale from Master volume {full}%"]
 

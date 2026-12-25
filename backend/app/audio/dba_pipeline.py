@@ -179,7 +179,7 @@ def build_rear_dba_camilladsp_config(
             "parameters": {
                 "gain": float(dba_cfg.absorption_trim_db),
                 "inverted": bool(dba_cfg.polarity_inverted),
-                "mute": False,
+                "mute": bool(dba_cfg.rear_muted),
             },
         },
     }

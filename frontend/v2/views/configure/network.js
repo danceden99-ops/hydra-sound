@@ -147,6 +147,26 @@ function limiterControl(send) {
   };
 }
 
+/** One button that silences the rear sub and brings it back. Takes effect at once. */
+function muteControl(send) {
+  let muted = false;
+  const button = h("button", { class: "btn", type: "button", id: "rear-mute", "aria-pressed": "false" }, "Mute rear");
+  const note = h("p", { class: "note warn small", id: "rear-mute-note", hidden: true }, "The rear sub is muted. It stays muted until you unmute it.");
+  const show = (on) => {
+    muted = on;
+    button.textContent = on ? "Unmute rear" : "Mute rear";
+    button.className = on ? "btn btn-danger" : "btn";
+    button.setAttribute("aria-pressed", String(on));
+    note.hidden = !on;
+  };
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    await send(!muted);
+    button.disabled = false;
+  });
+  return { el: h("div", {}, h("div", { class: "btnrow" }, button), note), show, busy: () => button.disabled };
+}
+
 function trimControl(onNudge) {
   const input = h("input", { type: "number", id: "slave-trim", min: -30, max: 6, step: 0.5 });
   const range = h("input", { type: "range", id: "slave-trim-range", min: -30, max: 6, step: 0.5, "aria-label": "Rear trim" });
@@ -261,6 +281,7 @@ export function mount(el) {
   let nodesKey = "";
   let trim = null;
   let limiter = null;
+  let mute = null;
   let busyScan = false;
 
   function build(target = blocks) {
@@ -321,10 +342,21 @@ export function mount(el) {
           toast(`Limiter not changed: ${err instanceof ApiError ? err.message : err}`, "error");
         }
       });
+      // Also only on the Master, for the same reason.
+      mute = role !== "master" ? null : muteControl(async (on) => {
+        try {
+          const res = await post("/api/dba/nudge", { rear_muted: on });
+          mute.show(on);
+          if (res.slave?.ok === false) toast(`Saved here, but the rear box did not take it: ${res.slave.error || "no answer"}`, "error");
+          else toast(on ? "Rear sub muted" : "Rear sub unmuted");
+        } catch (err) {
+          toast(`Mute not changed: ${err instanceof ApiError ? err.message : err}`, "error");
+        }
+      });
       clear(
         live,
         h("section", { class: "block", id: "block-net-trim" }, h("header", {}, h("h3", {}, role === "master" ? "Slave rear trim" : "Rear trim"), h("span", { class: "summary" }, "applies immediately")),
-          h("div", { class: "block-body" }, trim.el,
+          h("div", { class: "block-body" }, mute?.el, trim.el,
             h("p", { class: "muted small" }, role === "master" ? "Absorption trim of the rear slave, sent to it as you adjust. The rear delay and polarity are set in the DBA wizard." : "Absorption trim of this rear box. The master can adjust it too."),
             limiter?.el)),
         h("section", { class: "block", id: "block-net-pair" }, h("header", {}, h("h3", {}, role === "master" ? "Pairing" : "Master"), h("span", { class: "summary", id: "pair-summary" })), h("div", { class: "block-body", id: "pair-body" })),
@@ -334,6 +366,7 @@ export function mount(el) {
     }
     if (trim && !trim.focused()) trim.set(Number(dba.absorption_trim_db ?? 0), false);
     limiter?.update(st);
+    if (mute && !mute.busy()) mute.show(Boolean(dba.rear_muted));
     // pairing body: rebuild only when its content changes
     const sl = st.slave_health || {};
     const nodes = (st.discovered_nodes || []).filter((n) => (role === "master" ? n.role !== "master" : n.role === "master"));

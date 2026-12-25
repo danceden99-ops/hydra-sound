@@ -2206,6 +2206,7 @@ class DBANudgeRequest(BaseModel):
     polarity_inverted: bool | None = None
     rear_limiter_enabled: bool | None = None
     rear_limiter_db: float | None = Field(default=None, ge=-20.0, le=0.0)
+    rear_muted: bool | None = None
 
 
 class DBAAcousticsRequest(BaseModel):
@@ -3078,6 +3079,9 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
             "on" if cfg.dba.rear_limiter_enabled else "off",
             cfg.dba.rear_limiter_db,
         )
+    if payload.rear_muted is not None:
+        cfg.dba.rear_muted = payload.rear_muted
+        logger.info("DBA rear [nudge]: %s", "muted" if cfg.dba.rear_muted else "unmuted")
     state.config_store.save(cfg)
     if cfg.system.node_role == "slave_dba":
         await _apply_rear_dsp(state, cfg, True)
@@ -3096,6 +3100,11 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
             if isinstance(slave_result, dict) and slave_result.get("warning"):
                 warning = str(slave_result["warning"])
                 logger.warning("DBA nudge: %s", warning)
+            # A rear box on an older version accepts the settings and drops the mute without a word.
+            echoed = slave_result.get("dba") if isinstance(slave_result, dict) else None
+            if payload.rear_muted and isinstance(echoed, dict) and not echoed.get("rear_muted"):
+                slave_result = {"ok": False, "error": "It cannot mute. Update the rear box."}
+                logger.warning("DBA nudge: the rear box cannot mute; update it.")
         except Exception as exc:
             slave_result = {"ok": False, "error": str(exc)}
 

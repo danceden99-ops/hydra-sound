@@ -37,7 +37,7 @@
     {
      "id": "hsu",
      "label": "HSU subs only",
-     "help": "Needs a cable from the Yamaha subwoofer output to the 6i6, and its subwoofer setting turned on."
+     "help": "Needs a cable from the Yamaha subwoofer output to input 3 of the equipment-room 16i16, and its subwoofer setting turned on."
     }
    ]
   },
@@ -73,19 +73,19 @@
    "warning": "The big Output knob on the front changes Outputs 1 and 2 only, so it would turn down the woofers but not the tweeters or subs."
   },
   {
-   "id": "i6",
-   "device": "scarlett-6i6-2g",
+   "id": "eq",
+   "device": "scarlett-16i16-4g",
    "where": "equipment room",
-   "warning": "The MONITOR knob on the front changes line outputs 1 and 2, which feed the HSU subs. Leave it at its calibrated position."
+   "warning": "Inputs 1 and 2 are on the front: leave their gain knobs at the calibrated position. The Pi 4 on USB only monitors the unit and restores its settings; no sound goes through the Pi."
   }
  ],
  "cables": [
   {
    "number": 1,
    "box": "i16",
-   "port": "si",
-   "port_label": "SPDIF In",
-   "text": "long coax from the 6i6 S/PDIF Out"
+   "port": "optin",
+   "port_label": "Optical In",
+   "text": "fiber from the equipment-room 16i16 (ADAT)"
   },
   {
    "number": 2,
@@ -130,53 +130,67 @@
    "text": "to the Master (Pi 5)"
   },
   {
+   "number": 14,
+   "box": "i16",
+   "port": "optout",
+   "port_label": "Optical Out",
+   "text": "fiber to the equipment-room 16i16 (ADAT)"
+  },
+  {
    "number": 8,
-   "box": "i6",
+   "box": "eq",
    "port": "i1",
    "port_label": "Input 1 (front)",
    "text": "from the Yamaha front left pre-out"
   },
   {
    "number": 9,
-   "box": "i6",
+   "box": "eq",
    "port": "i2",
    "port_label": "Input 2 (front)",
    "text": "from the Yamaha front right pre-out"
   },
   {
-   "number": 1,
-   "box": "i6",
-   "port": "so",
-   "port_label": "S/PDIF Out",
-   "text": "long coax to the 16i16 SPDIF In"
-  },
-  {
    "number": 10,
-   "box": "i6",
-   "port": "l3",
+   "box": "eq",
+   "port": "i3",
    "port_label": "Line input 3",
    "text": "from the Yamaha subwoofer pre-out"
   },
   {
+   "number": 1,
+   "box": "eq",
+   "port": "optout",
+   "port_label": "Optical Out",
+   "text": "fiber to the Master's 16i16 (ADAT)"
+  },
+  {
+   "number": 14,
+   "box": "eq",
+   "port": "optin",
+   "port_label": "Optical In",
+   "text": "fiber from the Master's 16i16 (ADAT)"
+  },
+  {
    "number": 11,
-   "box": "i6",
-   "port": "o1",
-   "port_label": "Line output 1",
+   "box": "eq",
+   "port": "o3",
+   "port_label": "Line output 3",
    "text": "to the XLS 1500 for the front HSU"
   },
   {
    "number": 12,
-   "box": "i6",
-   "port": "o2",
-   "port_label": "Line output 2",
+   "box": "eq",
+   "port": "o4",
+   "port_label": "Line output 4",
    "text": "to the XLS 1500 for the rear HSU"
   },
   {
    "number": 13,
-   "box": "i6",
+   "box": "eq",
    "port": "usb",
    "port_label": "USB",
-   "text": "to the Pi 4"
+   "text": "to the Pi 4 (monitor)"
   }
  ],
  "idle": [
@@ -233,17 +247,17 @@
    "nodes": [
     {
      "name": "Hydra Master",
-     "sub": "over the network",
+     "sub": "crossover and speaker EQ",
      "hydra": true
     },
     {
-     "name": "Pi 4",
-     "sub": "speaker EQ",
+     "name": "Master 16i16",
+     "sub": "ADAT out, fiber",
      "hydra": true
     },
     {
-     "name": "Scarlett 6i6",
-     "sub": "line outputs 1-2",
+     "name": "Equipment 16i16",
+     "sub": "line outputs 3-4",
      "hydra": true
     }
    ]
@@ -260,13 +274,13 @@
      "hydra": false
     },
     {
-     "name": "Scarlett 6i6",
-     "sub": "inputs 1-2 to S/PDIF",
+     "name": "Equipment 16i16",
+     "sub": "inputs 1-2 to ADAT",
      "hydra": true
     },
     {
-     "name": "Scarlett 16i16",
-     "sub": "S/PDIF input",
+     "name": "Master 16i16",
+     "sub": "ADAT in, fiber",
      "hydra": true
     },
     {
@@ -289,18 +303,23 @@
      "hydra": false
     },
     {
-     "name": "Scarlett 6i6",
-     "sub": "line input 3",
+     "name": "Equipment 16i16",
+     "sub": "input 3 to ADAT",
      "hydra": true
     },
     {
-     "name": "Pi 4",
+     "name": "Hydra Master",
      "sub": "speaker EQ",
      "hydra": true
     },
     {
+     "name": "Equipment 16i16",
+     "sub": "line outputs 3-4",
+     "hydra": true
+    },
+    {
      "name": "HSU subs",
-     "sub": "line outputs 1-2",
+     "sub": "XLS 1500 amps",
      "hydra": false
     }
    ]
@@ -360,7 +379,7 @@
   {
    "id": "hsuf",
    "name": "HSU front",
-   "via": "6i6 Line output 1, XLS 1500 amp",
+   "via": "Equipment 16i16 Line output 3, XLS 1500 amp",
    "cables": [
     11
    ],
@@ -391,7 +410,7 @@
   {
    "id": "hsur",
    "name": "HSU rear",
-   "via": "6i6 Line output 2, XLS 1500 amp",
+   "via": "Equipment 16i16 Line output 4, XLS 1500 amp",
    "cables": [
     12
    ],

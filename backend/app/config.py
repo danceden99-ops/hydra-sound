@@ -405,6 +405,8 @@ class DBAConfig(BaseModel):
     # Master only: send the audio to the rear DBA slave (a DSP profile can switch it off; the
     # slave then idles). Off also lets the Master run at the source rate, not the AES67 rate.
     rear_output_enabled: bool = True
+    # The mute button on Network & DBA: the rear node keeps running and plays silence.
+    rear_muted: bool = False
     # Pairing metadata
     paired_slave_ip: str = ""
     paired_slave_hostname: str = ""

@@ -26,6 +26,8 @@ The interface also includes:
 - **Discrete IR Commands** — `Volume +/−`, `Mute (toggle)`, discrete `External Input ON/OFF`, and discrete `Profile: Music / Home Theater / Custom`.
 - **Follower output status** — the Cluster page shows each Follower's audio output and Ready or Error.
 - **Two Scarlett 16i16s over ADAT** — a second unit in another room brings the AV receiver's front pair and LFE to the Master and plays the subwoofer feed coming back, with its own Hydra box watching it ([docs/TWO-16I16.md](docs/TWO-16I16.md)). Not yet tried on two real units.
+- **Mute rear** — **Configure → Network & DBA** on the DBA Master switches the rear subwoofer's sound off and on. It stays muted until you unmute it; both boxes need this version.
+- **PTP clock test** — **Maintain → Confidence Tests** also scans for running followers and DBA slaves that use PTP and checks the clock of the one you pick.
 - **Network remote buttons** — every IR action is also `POST /api/remote/<action>` (no body), for Sofabaton X2 and other IP remotes. Setup: [docs/SOFABATON.md](docs/SOFABATON.md).
 - **Read-Only AVR Calibration Helper** — optional alternate workflow in **Calibrate → Calibration Plan** for **Yamaha (RX-A/RX-V, auto-detects `Pattern_Sel`)** and **Denon/Marantz** AVRs: reads speaker distances and Lip Sync (never writes to the AVR) and shows a Before/After summary table for manual entry.
 - **Lengths** (DBA wizard room dimensions) default to **feet**; switch to meters under **Maintain → System → Length unit**.
@@ -78,6 +80,7 @@ The interface also includes:
 - **USB DAC Hotplug & Stable Identity (`pyudev`):**
   - Matches USB DACs by USB serial number and ALSA card ID rather than fragile numeric `hw:X,0` indices across reboots or replugs.
   - Automatically mutes and stops renderers on USB DAC unplug, and safely re-arms speaker protection + restores the pipeline on replug.
+  - Waits a few seconds for a DAC that has just powered up to settle, restores one that was off when Hydra started, and logs its USB state (`[dac]` lines).
 - **Configurable Stream Lock & Soft Release:**
   - **Stream Lock Policy** (configurable in the **Renderers** tab):
     - `Preempt When Paused` *(Default)* — Protects active playback, while allowing another renderer to take over immediately as soon as the current stream is paused.
