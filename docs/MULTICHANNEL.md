@@ -4,8 +4,6 @@ Off by default. With it off, Hydra Sound is the usual one input to one output. T
 
 **You don't need it to play stereo on a Scarlett 16i16 or 6i6** (since v7.0.0): choose the interface as the output device and leave Multichannel off. Use it for crossovers, more than one output pair, and extra subwoofers.
 
-Design background: [Hydra_Sound_Multichannel_Enhancement_Architecture.md](Hydra_Sound_Multichannel_Enhancement_Architecture.md).
-
 > **Status (v6.4.0):** the generated CamillaDSP configs are checked with CamillaDSP 4.1.3's own validator in CI, and the settings, API and UI are tested. It has **not yet run on an RME Digiface or a remote AES67 bus**. The first real test will be the RME.
 
 ## What it does

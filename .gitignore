@@ -32,3 +32,6 @@ docs/http___192.168.121.199_Setup_.htm
 docs/scarlett_16i16_4th_gen_user_guide_v1.1_en.pdf
 docs/Hydra Sound Memory Utilization Summary.md
 docs/*.gdoc
+docs/code-audit-prompt.md
+docs/Hydra_Sound_Multichannel_Enhancement_Architecture.md
+docs/RELEASE_NOTES_*.md
