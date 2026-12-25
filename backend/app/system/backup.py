@@ -1,9 +1,10 @@
-"""Backup and restore for Hydra Sound configuration and Room EQ impulse files."""
+"""Backup and restore for Hydra Sound configuration, Audio Setup layouts and Room EQ impulse files."""
 
 from __future__ import annotations
 
 import io
 import json
+import logging
 import re
 import zipfile
 from collections.abc import Callable
@@ -12,6 +13,9 @@ from pathlib import Path
 
 from app.audio.eq import default_impulses_dir
 from app.config import ConfigStore, HydraConfig
+from app.layouts import LayoutError, LayoutStore
+
+logger = logging.getLogger(__name__)
 
 _SAFE_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.zip$")
 
@@ -58,10 +62,12 @@ def create_backup_bytes(
     app_version: str,
     git_tag: str = "",
 ) -> tuple[str, bytes]:
-    """Create a zip archive containing manifest, config.json, and Room EQ impulse files."""
+    """Create a zip archive containing manifest, config.json, layouts.json and Room EQ impulse files."""
     cfg = config_store.get()
     impulses_dir = default_impulses_dir()
     impulse_files = _collect_impulse_files(cfg, impulses_dir)
+
+    layouts = LayoutStore(config_store.path.parent).backup_text()
 
     filename = build_backup_filename(app_version)
     manifest = {
@@ -76,6 +82,8 @@ def create_backup_bytes(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, indent=2))
         zf.writestr("config.json", cfg.storage_json())
+        if layouts is not None:
+            zf.writestr("layouts.json", layouts)
         for imp in impulse_files:
             zf.write(imp, arcname=f"impulses/{imp.name}")
     return filename, buf.getvalue()
@@ -218,11 +226,29 @@ def restore_backup_bytes(
             prepare(restored_cfg)
         config_store.save(restored_cfg)
 
+        # Older backups have no layouts.json: the layouts on this box then stay as they are.
+        restored_layouts, layouts_error = False, ""
+        if "layouts.json" in names:
+            try:
+                LayoutStore(config_store.path.parent).restore_text(zf.read("layouts.json").decode("utf-8"))
+                restored_layouts = True
+            except (LayoutError, UnicodeDecodeError, OSError) as exc:
+                layouts_error = str(exc)
+                logger.warning("Backup restore: the Audio Setup layouts were not restored (%s)", exc)
+
+    logger.info(
+        "Backup restored: from %s, %d impulse file(s), layouts %s",
+        backup_version,
+        restored_impulses,
+        "restored" if restored_layouts else "not restored" if layouts_error else "not in this backup",
+    )
     return {
         "ok": True,
         "backup_version": backup_version,
         "current_version": current_version,
         "version_mismatch": version_mismatch,
         "restored_impulses": restored_impulses,
+        "restored_layouts": restored_layouts,
+        "layouts_error": layouts_error,
         "config": restored_cfg,
     }

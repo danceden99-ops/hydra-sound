@@ -108,6 +108,17 @@ class RearReceiver:
         if self._thread is not threading.current_thread() and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
+    def timing_text(self) -> str:
+        """The last timing report of the playing stream in one phrase ("" when nothing plays)."""
+        ev = self.timing
+        if not ev:
+            return ""
+        return (
+            f"{self.name} plays {ev['after_front_ms']:.2f} ms after the front DAC, "
+            f"{'locked' if ev['locked'] else 'NOT locked'}, queue {ev['queue_ms']:.0f} ms, "
+            f"lost {ev['lost_ms']:.0f} ms, late {ev['late_ms']:.0f} ms, jumps {ev['jumps']}"
+        )
+
     def _args(self) -> str:
         rc, s = self.cfg.renderers.aes67, self.stream
         chunk = start_chunk(s.sample_rate)

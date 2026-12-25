@@ -48,7 +48,9 @@ def build_self_summary(
         for p in (cfg.profiles.profiles or [])
     ]
     out = output_status(cfg, renderers)
+    timing = str(((renderers or {}).get("aes67") or {}).get("timing") or "")[:200]
     return {
+        **({"sub_timing": timing} if timing else {}),
         **({"audio_output": out} if out else {}),
         "uuid": get_node_uuid(cfg.system.node_uuid),
         "role": cfg.cluster.role,
@@ -156,6 +158,8 @@ class ClusterManager:
         self._store = config_store
         self._renderers_getter = renderers_getter or (lambda: None)
         self._logged: dict[str, str] = {}  # follower uuid -> the status line last written to the log
+        # follower uuid -> (name, AES67 timing, when heard). It changes all the time: not saved.
+        self._timings: dict[str, tuple[str, str, float]] = {}
         self._version_getter = version_getter or dict
         self._stop_event = threading.Event()
         self._beacon_thread: threading.Thread | None = None
@@ -173,6 +177,22 @@ class ClusterManager:
             logger.debug("[cluster] renderer status unavailable: %s", exc)
             renderers = None
         return build_self_summary(cfg, self._version_getter() or {}, renderers=renderers)
+
+    def note_timing(self, payload: dict[str, Any], now: float | None = None) -> None:
+        uid = str(payload.get("uuid") or "")
+        if not uid:
+            return
+        text = str(payload.get("sub_timing") or "")[:200]
+        if text:
+            name = str(payload.get("name") or uid)[:80]
+            self._timings[uid] = (name, text, time.time() if now is None else now)
+        else:
+            self._timings.pop(uid, None)
+
+    def follower_timings(self, now: float | None = None) -> list[tuple[str, str]]:
+        """(name, timing) for followers heard playing in the last FOLLOWER_OFFLINE_AFTER_S seconds."""
+        ts = time.time() if now is None else now
+        return sorted((n, t) for n, t, heard in list(self._timings.values()) if ts - heard < FOLLOWER_OFFLINE_AFTER_S)
 
     def log_follower(self, uid: str) -> None:
         """Write a follower's status to this (Leader's) log: the first time it is heard, then on changes."""
@@ -329,6 +349,7 @@ class ClusterManager:
                         cfg.cluster.known_followers = updated
                         if changed:
                             self._store.save(cfg)
+                        self.note_timing(payload)
                         self.log_follower(uid)
         finally:
             try:
@@ -355,6 +376,7 @@ class ClusterManager:
                         )
                         cfg.cluster.known_followers = updated
                         changed = changed or ch
+                        self.note_timing(data)
                         self.log_follower(str(data.get("uuid") or ""))
                         continue
                 except Exception:

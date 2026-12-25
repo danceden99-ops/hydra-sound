@@ -246,6 +246,36 @@ class LayoutStore:
                 return layout
         raise KeyError(layout_id)
 
+    # -------------------------------------------------------------- backup and restore
+
+    def backup_text(self) -> str | None:
+        """The file as it goes into a backup: None when nothing was saved, or it cannot be read."""
+        with self._lock:
+            if not self.path.is_file():
+                return None
+            return json.dumps(self._read(), indent=2)
+
+    def restore_text(self, text: str) -> None:
+        """Put back the layouts from a backup, replacing the ones on this box."""
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            raise LayoutError(f"layouts.json is not valid JSON: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise LayoutError("layouts.json is not a layout file.")
+        checked, chosen, imported = raw.get("checked", {}), raw.get("chosen", {}), raw.get("imported", [])
+        if not (
+            isinstance(checked, dict)
+            and all(isinstance(v, list) and all(isinstance(k, str) for k in v) for v in checked.values())
+            and isinstance(chosen, dict)
+            and all(isinstance(v, dict) for v in chosen.values())
+            and isinstance(imported, list)
+            and len(imported) <= MAX_IMPORTED
+        ):
+            raise LayoutError("layouts.json is damaged.")
+        with self._lock:
+            self._write({"version": 1, "checked": checked, "chosen": chosen, "imported": imported})
+
     # -------------------------------------------------------------- what the page needs
 
     def view(self) -> dict:

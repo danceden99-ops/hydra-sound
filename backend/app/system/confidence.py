@@ -1,5 +1,6 @@
 """Confidence tests between the cluster Leader and one Follower.
 
+* ``ptp``: compares this unit's PTP clock with a follower or DBA slave (app.system.ptp_test).
 * ``aes67``: the Leader sends a 48 kHz / 24-bit / 1 ms multicast RTP stream, the Follower sends
   every packet back on a second group, the Leader counts losses and times the round trip. It tests
   the network only and leaves the audio alone.
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 
 import httpx
 from app.audio import equipment
+from app.system import ptp_test
 
 logger = logging.getLogger(__name__)
 
@@ -497,14 +499,17 @@ class ConfidenceRunner:
             logger.warning("Confidence test: the result could not be saved: %s", exc)
 
     def start(self, test: str, follower, seconds: int) -> None:
+        """``follower``: anything with ``name``, ``ip`` and ``port``."""
         if self.running:
             raise RuntimeError("A confidence test is already running.")
         self._stop = threading.Event()
         self._started = time.monotonic()
         self.lines.clear()
         self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None}
-        run = self._network if test == "aes67" else self._adat
-        self._task = asyncio.create_task(self._guard(run, f"http://{follower.ip}:{follower.port}/api/confidence/follower", seconds))
+        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp}[test]
+        base = f"http://{follower.ip}:{follower.port}"
+        url = base if test == "ptp" else f"{base}/api/confidence/follower"
+        self._task = asyncio.create_task(self._guard(run, url, seconds))
 
     async def _guard(self, run, url: str, seconds: int) -> None:
         self._say(f"Starting, {seconds} seconds")
@@ -610,6 +615,30 @@ class ConfidenceRunner:
             await self._release_follower(f"{url}/adat")
             await hold.release()
         self._finish(code == 0, verdict or "The ADAT test ended without a result; see the log.", counts)
+
+    async def _ptp(self, base: str, seconds: int) -> None:
+        if not (await asyncio.to_thread(ptp_test.reading, self.state))["running"]:
+            raise RuntimeError("PTP is not running on this unit.")
+        self._say("Reading both PTP clocks; playback is not touched")
+        samples = ptp_test.Samples()
+        gap = 1.0 if seconds <= 300 else 5.0
+        every, said = (10 if seconds <= 30 else 60), time.monotonic()
+        end = time.monotonic() + seconds
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            while time.monotonic() < end and not self._stop.is_set():
+                began = time.monotonic()
+                mine, theirs = await asyncio.gather(
+                    asyncio.to_thread(ptp_test.reading, self.state), ptp_test.ask(client, base)
+                )
+                samples.add(mine, theirs)
+                if time.monotonic() - said >= every:
+                    said = time.monotonic()
+                    self._say(samples.line())
+                wait = max(0.0, min(gap - (time.monotonic() - began), end - time.monotonic()))
+                await asyncio.to_thread(self._stop.wait, wait)
+        self._say(samples.line())
+        ok, summary = samples.verdict()
+        self._finish(ok, ("Stopped early. " if self._stop.is_set() else "") + summary, samples.line())
 
     async def shutdown(self) -> None:
         if self.running:

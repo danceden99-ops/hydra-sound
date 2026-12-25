@@ -417,4 +417,7 @@ class StreamOrchestrator:
                 "status": adapter.connection_status if enabled else "disabled",
                 "detail": adapter.connection_detail if enabled else "Disabled",
             }
+            timing = getattr(adapter, "timing_text", None)
+            if enabled and timing is not None and (text := timing()):
+                result[rid]["timing"] = text
         return result

@@ -35,7 +35,9 @@ export function mount(el) {
     clearPending(); // unapplied edits were made against the old settings
     await refreshConfig();
     const imp = res.restored_impulses ? `, ${res.restored_impulses} Room EQ impulse file(s)` : "";
-    say(`Settings restored from ${label}${imp}. ${res.volume_note || ""}`.trim(), "info");
+    const lay = res.restored_layouts ? ", Audio Setup layouts" : "";
+    const layErr = res.layouts_error ? ` The Audio Setup layouts were not restored: ${res.layouts_error}` : "";
+    say(`Settings restored from ${label}${imp}${lay}. ${res.volume_note || ""}${layErr}`.trim(), "info");
   }
 
   async function load() {
@@ -93,7 +95,7 @@ export function mount(el) {
       }
     });
     return card("backup-now", "This box", "",
-      h("p", { class: "muted small" }, "A backup holds all settings and Room EQ impulse files, not audio or software."),
+      h("p", { class: "muted small" }, "A backup holds all settings, Audio Setup layouts and Room EQ impulse files, not audio or software."),
       h("div", { class: "buttons" },
         actionButton("Save a backup on this box", async () => {
           const res = await post("/api/system/backups/create");

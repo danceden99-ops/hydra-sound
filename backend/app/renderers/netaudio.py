@@ -343,6 +343,13 @@ class NetworkAudioRenderer(RendererAdapter):
         """A per-stream timing logger (see rear_monitor.py), or None."""
         return
 
+    def timing_text(self) -> str:
+        """How late this box plays the stream, from its timing logger ("" when not measured)."""
+        monitor = getattr(self, "_monitor", None)
+        if monitor is None or not getattr(self, "_active", False):
+            return ""
+        return getattr(monitor, "last_text", "")
+
     def _reset_protocol_state(self) -> None:
         """Forget sequence tracking (new stream / new player)."""
 

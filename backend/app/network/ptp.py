@@ -142,6 +142,8 @@ def parse_pmc_output(output: str) -> dict:
         result["mean_path_delay_ns"] = float(m.group(1))
     if m := re.search(r"gmIdentity\s+([0-9a-fA-F.\-:]+)", output):
         result["gm_id"] = m.group(1)
+    if m := re.search(r"grandmasterIdentity\s+([0-9a-fA-F.\-:]+)", output):
+        result["grandmaster"] = m.group(1)  # from PARENT_DATA_SET; the confidence test compares it
     if m := re.search(r"clockIdentity\s+([0-9a-fA-F.\-:]+)", output):
         result["local_clock_id"] = m.group(1)
     if m := re.search(r"portState\s+(\w+)", output):

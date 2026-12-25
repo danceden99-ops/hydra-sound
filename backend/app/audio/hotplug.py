@@ -20,6 +20,9 @@ from app.config import HydraConfig
 logger = logging.getLogger(__name__)
 
 _CARD_NUM_RE = re.compile(r"(?:card|controlC)(\d+)$")
+# A DAC that was just switched on is still starting up when Linux announces it.
+USB_SETTLE_S = 3.0
+PROC_ASOUND = Path("/proc/asound")
 
 
 def _extract_card_index(device_id: str) -> int | None:
@@ -68,6 +71,12 @@ class USBHotplugMonitor:
             return False
 
         self._stop_event.clear()
+        # Switched off while Hydra started: without this, its arrival later would restore nothing.
+        out = active_output(get_cfg())
+        card = _extract_card_index(out.device_id)
+        if card is not None and PROC_ASOUND.is_dir() and not (PROC_ASOUND / f"card{card}").is_dir():
+            self.usb_disconnected = True
+            logger.warning("Active audio device %s is not there at startup; it will be restored when it appears.", out.device_id)
 
         def _watch() -> None:
             logger.info("USB DAC hotplug monitor started (pyudev sound subsystem).")
@@ -124,6 +133,10 @@ class USBHotplugMonitor:
                             matched_id,
                             out.device_id,
                         )
+                        if USB_SETTLE_S:
+                            logger.info("Giving the DAC %.0f s to finish starting before opening it.", USB_SETTLE_S)
+                            if self._stop_event.wait(USB_SETTLE_S):
+                                break
                         asyncio.run_coroutine_threadsafe(on_reconnect(cfg, matched_id), loop)
 
         self._thread = threading.Thread(target=_watch, daemon=True, name="usb-hotplug")

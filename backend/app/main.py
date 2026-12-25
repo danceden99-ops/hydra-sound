@@ -15,12 +15,13 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
+from app.api.confidence import peer_router as confidence_peer_router
 from app.api.confidence import router as confidence_router
 from app.api.layouts import router as layouts_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
-from app.audio import equipment
+from app.audio import dac_watch, equipment
 from app.audio.camilladsp import (
     CamillaDSPManager,
     check_dba_tee_runtime,
@@ -233,6 +234,7 @@ async def lifespan(app: FastAPI):
 
     confidence_recovery = asyncio.create_task(recover_confidence(app.state))
     equipment_task = asyncio.create_task(equipment.run(app.state))
+    dac_task = asyncio.create_task(dac_watch.run(config_store.get))
 
     from app.network.home_assistant import HomeAssistantPusher
 
@@ -621,6 +623,7 @@ async def lifespan(app: FastAPI):
     cluster_manager.stop()
     confidence_recovery.cancel()
     equipment_task.cancel()
+    dac_task.cancel()
     if getattr(app.state, "confidence_runner", None) is not None:
         await app.state.confidence_runner.shutdown()
     if getattr(app.state, "confidence_adat_echo", None) is not None:
@@ -680,6 +683,7 @@ app.include_router(setup_router)
 app.include_router(calibration_router)
 app.include_router(layouts_router)
 app.include_router(confidence_router)
+app.include_router(confidence_peer_router)
 
 
 @app.websocket("/ws/status")

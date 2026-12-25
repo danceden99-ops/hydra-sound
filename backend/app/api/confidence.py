@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Literal
 
 from app.audio import equipment
 from app.features import feature_available
+from app.system import ptp_test
 from app.system.confidence import (
     DURATIONS,
     AdatEcho,
@@ -24,11 +26,14 @@ def _offered(request: Request) -> None:
 
 
 router = APIRouter(prefix="/api/confidence", tags=["confidence"], dependencies=[Depends(_offered)])
+# What another box asks of this one. Every install profile answers (a DBA slave has no test page).
+peer_router = APIRouter(prefix="/api/confidence/peer", tags=["confidence"])
 
 
 class StartRequest(BaseModel):
-    test: Literal["aes67", "adat"]
-    follower_uuid: str
+    test: Literal["aes67", "adat", "ptp"]
+    follower_uuid: str = ""
+    address: str = ""  # ptp: the address of a unit found by the scan
     seconds: int = 30
 
 
@@ -73,23 +78,68 @@ async def get_confidence(request: Request) -> dict:
     }
 
 
+async def _ptp_candidates(state, search: bool) -> list[dict]:
+    """Boxes that may run PTP: cluster followers, the paired DBA slave and DBA slaves heard on the network."""
+    cfg = state.config_store.get()
+    found: dict[str, dict] = {}
+    discovery = getattr(state, "dba_discovery", None)
+    if discovery is not None:
+        if search:
+            await asyncio.to_thread(discovery.scan_once)
+        for node in discovery.get_discovered_nodes():
+            if node.get("role") == "slave_dba":
+                found[node["ip"]] = {"name": node.get("hostname") or node["ip"], "ip": node["ip"], "port": node.get("port") or 8000}
+    if ip := cfg.dba.paired_slave_ip:
+        found.setdefault(ip, {"name": cfg.dba.paired_slave_hostname or ip, "ip": ip, "port": 8000})
+    if cfg.cluster.role == "leader":
+        for f in cfg.cluster.known_followers:
+            found[f.ip] = {"name": f.name or f.ip, "ip": f.ip, "port": f.port}
+    return sorted(found.values(), key=lambda u: u["name"].lower())
+
+
+@router.get("/ptp/scan")
+async def scan_ptp(request: Request) -> dict:
+    state = request.app.state
+    here = await asyncio.to_thread(ptp_test.reading, state)
+    units = await ptp_test.scan(await _ptp_candidates(state, search=True))
+    state.ptp_scan = units
+    return {"this_unit": {"running": here["running"], "state": here.get("port_state", "")}, "units": units}
+
+
+@peer_router.get("/ptp")
+async def peer_ptp(request: Request) -> dict:
+    state = request.app.state
+    cfg = state.config_store.get()
+    return {**await asyncio.to_thread(ptp_test.reading, state), "name": cfg.network.hostname}
+
+
 @router.post("/start")
 async def start_confidence(body: StartRequest, request: Request) -> dict:
     state = request.app.state
     cfg = state.config_store.get()
+    if body.seconds not in DURATIONS:
+        raise HTTPException(status_code=422, detail=f"seconds must be one of {DURATIONS}")
+    if body.test == "ptp":
+        # Only a unit the scan found: this box does not call whatever address it is given.
+        unit = next((u for u in getattr(state, "ptp_scan", []) if u["ip"] == body.address and u["running"]), None)
+        if unit is None:
+            raise HTTPException(status_code=409, detail="Scan first, then choose a unit that runs PTP.")
+        return _start(state, "ptp", SimpleNamespace(**unit), body.seconds)
     if cfg.cluster.role != "leader":
         raise HTTPException(status_code=409, detail="Run confidence tests from the cluster Leader.")
     follower = next((f for f in cfg.cluster.known_followers if f.uuid == body.follower_uuid), None)
     if follower is None or follower.status != "online":
         raise HTTPException(status_code=409, detail="Choose a follower that is online.")
-    if body.seconds not in DURATIONS:
-        raise HTTPException(status_code=422, detail=f"seconds must be one of {DURATIONS}")
     latency = getattr(state, "latency_test", None)
     if body.test == "adat" and latency is not None and latency.running:
         raise HTTPException(status_code=409, detail="The Latency Test is running. Wait for it to finish.")
+    return _start(state, body.test, follower, body.seconds)
+
+
+def _start(state, test: str, unit, seconds: int) -> dict:
     runner = _runner(state)
     try:
-        runner.start(body.test, follower, body.seconds)
+        runner.start(test, unit, seconds)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return runner.view()

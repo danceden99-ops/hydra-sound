@@ -432,6 +432,11 @@ class AES67Renderer(NetworkAudioRenderer):
     def is_running(self) -> bool:
         return self._engine.alive() if self._engine is not None else super().is_running()
 
+    def timing_text(self) -> str:
+        if self._engine is None:
+            return super().timing_text()
+        return self._engine.timing_text() if self._engine.streaming else ""
+
     def signal_status(self) -> dict | None:
         if self._engine is None:
             return super().signal_status()

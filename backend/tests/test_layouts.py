@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import io
 import json
 import re
+import zipfile
 
 import pytest
 from app.layouts import BUILTIN, MAX_IMPORTED, builtin_layouts, catalog
@@ -177,3 +180,53 @@ def test_followers_do_not_offer_the_page(tmp_path, monkeypatch, profile) -> None
         assert c.get("/api/v2/layouts").status_code == 404
         pages = [p for m in c.get("/api/ui/manifest").json()["navigation"] for p in m["pages"] if p["available"]]
         assert "configure/setup" not in [p["id"] for p in pages]
+
+
+# ---------------------------------------------------------------- backup and restore
+
+
+def _zip_of(client) -> bytes:
+    res = client.get("/api/system/backups/download")
+    assert res.status_code == 200
+    return res.content
+
+
+def _restore(client, data: bytes) -> dict:
+    body = {"content_b64": base64.b64encode(data).decode(), "force": True}
+    return client.post("/api/system/backups/restore-upload", json=body).json()
+
+
+def test_backup_carries_the_layouts(client) -> None:
+    layout = builtin_layouts()[0]
+    cable = min(layout.cable_keys())
+    assert client.put(f"/api/v2/layouts/{layout.id}/checked", json={"cable": cable, "checked": True}).status_code == 200
+    imported = client.post("/api/v2/layouts/import", json=_export(client, layout.id)).json()["id"]
+    data = _zip_of(client)
+    assert "layouts.json" in zipfile.ZipFile(io.BytesIO(data)).namelist()
+
+    client.delete(f"/api/v2/layouts/{imported}")
+    client.put(f"/api/v2/layouts/{layout.id}/checked", json={"cable": cable, "checked": False})
+    res = _restore(client, data)
+    assert res["ok"] and res["restored_layouts"] and not res["layouts_error"]
+    rows = _layouts(client)
+    assert imported in rows and cable in rows[layout.id]["checked"]
+
+
+def test_a_backup_without_usable_layouts_leaves_them_alone(client) -> None:
+    layout = builtin_layouts()[0]
+    cable = min(layout.cable_keys())
+    old = _zip_of(client)  # nothing saved yet: no layouts.json in it
+    assert "layouts.json" not in zipfile.ZipFile(io.BytesIO(old)).namelist()
+    client.put(f"/api/v2/layouts/{layout.id}/checked", json={"cable": cable, "checked": True})
+    res = _restore(client, old)
+    assert res["ok"] and not res["restored_layouts"] and not res["layouts_error"]
+    assert cable in _layouts(client)[layout.id]["checked"]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(old)) as src, zipfile.ZipFile(buf, "w") as dst:
+        for name in src.namelist():
+            dst.writestr(name, src.read(name))
+        dst.writestr("layouts.json", '{"checked": 5}')
+    res = _restore(client, buf.getvalue())
+    assert res["ok"] and not res["restored_layouts"] and "damaged" in res["layouts_error"]
+    assert cable in _layouts(client)[layout.id]["checked"]

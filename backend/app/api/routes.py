@@ -120,6 +120,7 @@ from app.system.monitor import (
     update_pi_firmware,
 )
 from app.system.os_tuning import CAMILLA_LOG_PATH
+from app.system.setup_report import setup_lines
 from app.system.speedtest import (
     get_speed_test_status,
     list_test_interfaces,
@@ -1229,6 +1230,19 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
         header = [*header, *result_lines(state.config_store.path.parent)]
     except Exception as exc:
         header = [*header, f"# (confidence test results unavailable: {exc})"]
+    try:
+        cluster = getattr(state, "cluster_manager", None)
+        header = [
+            *header,
+            *await asyncio.to_thread(
+                setup_lines,
+                cfg,
+                renderers=state.orchestrator.renderers,
+                follower_timings=cluster.follower_timings() if cluster else [],
+            ),
+        ]
+    except Exception as exc:
+        header = [*header, f"# (setup diagnostics unavailable: {exc})"]
     try:
         header = [*header, *await asyncio.to_thread(collect_dba_diagnostics, cfg)]
     except Exception as exc:
@@ -3058,6 +3072,12 @@ async def nudge_dba_params(payload: DBANudgeRequest, request: Request) -> dict:
         cfg.dba.rear_limiter_enabled = payload.rear_limiter_enabled
     if payload.rear_limiter_db is not None:
         cfg.dba.rear_limiter_db = round(payload.rear_limiter_db, 1)
+    if payload.rear_limiter_enabled is not None or payload.rear_limiter_db is not None:
+        logger.info(
+            "DBA rear limiter [nudge]: %s at %.1f dB",
+            "on" if cfg.dba.rear_limiter_enabled else "off",
+            cfg.dba.rear_limiter_db,
+        )
     state.config_store.save(cfg)
     if cfg.system.node_role == "slave_dba":
         await _apply_rear_dsp(state, cfg, True)

@@ -45,6 +45,7 @@ class RearTimingMonitor:
         self._next_report = 0.0
         self._last_report = 0.0
         self._last_total: float | None = None
+        self.last_text = ""  # the last measured delay, for the Leader and the downloaded log
         self._trigger = ""
         self._restarts = 0
         self._ages = [0, 0.0, 0.0, 0.0]  # count, sum, min, max of packet age on arrival
@@ -115,6 +116,7 @@ class RearTimingMonitor:
         self._next_report = now + REPORT_EVERY_S
         self._last_report = now
         if total is None:
+            self.last_text = ""
             why = "the DAC was restarted" if self._restarts else f"the DAC runs at {st.rate} Hz, not {self.rate} Hz"
             logger.info(
                 "[%s] rear timing: delay not measurable (%s); DAC buffer %.1f ms; %s",
@@ -123,6 +125,10 @@ class RearTimingMonitor:
             return
         was = f" (was {self._last_total:.1f})" if changed else ""
         self._last_total = total
+        self.last_text = (
+            f"rear audio leaves its DAC {total:.1f} ms after the Master's timestamp, "
+            f"plus the {self.dsp_delay_ms:.2f} ms DBA delay"
+        )
         buffer_ms = buffered * 1000.0 / self.rate
         logger.info(
             "[%s] rear timing: audio leaves this DAC %.1f ms%s after the Master's timestamp "

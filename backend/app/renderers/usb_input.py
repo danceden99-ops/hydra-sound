@@ -810,9 +810,10 @@ class USBInputRenderer(RendererAdapter):
         self.connection_status = "connected"
         self.connection_detail = f"Active ({mode}, {rate} Hz, {bit_depth}-bit)"
         logger.info(
-            "[usb_input] state: routing (%s, type=%s, mode=%s, device=%s, %d Hz, %s, aes67=%s, priority_lock=%s)",
+            "[usb_input] state: routing (%s, type=%s, port=%s, mode=%s, device=%s, %d Hz, %s, aes67=%s, priority_lock=%s)",
             label,
             eff_type,
+            uc.input_port or "-",
             mode,
             cap_dev,
             rate,
