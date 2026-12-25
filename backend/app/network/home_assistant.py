@@ -13,6 +13,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+_HEALTH_STATES = {"green": "good", "yellow": "degraded", "red": "problem"}
+
 
 def sanitize_entity_prefix(prefix: str, node_role: str = "standalone") -> str:
     """Return a valid Home Assistant entity_id slug, differentiating Slave if default."""
@@ -55,24 +57,44 @@ def build_ha_entities(app_state: Any) -> list[tuple[str, dict[str, Any]]]:
         "node_role": role,
         "supported_features": 0,
     }
+    profile = cfg.profiles.get(cfg.profiles.active_id) if cfg.profiles.enabled else None
+    mp_attrs["profile"] = profile.id if profile else "off"
     entities: list[tuple[str, dict[str, Any]]] = [
         (f"media_player.{prefix}", {"state": play_state, "attributes": mp_attrs})
     ]
 
+    # Active DSP profile ("off" while profiles are disabled), for dashboards and automations.
+    entities.append(
+        (
+            f"sensor.{prefix}_profile",
+            {
+                "state": profile.id if profile else "off",
+                "attributes": {
+                    "friendly_name": f"{friendly_base} Profile",
+                    "profile_name": profile.name if profile else "Off",
+                    "available_profiles": [p.id for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
+                },
+            },
+        )
+    )
+
     # Health sensor (populated every 2s by _health_watch)
     snap = getattr(app_state, "last_audio_health", None)
     if isinstance(snap, dict):
+        overall = snap.get("overall") or {}
+        load = (snap.get("camilladsp") or {}).get("processing_load")
         entities.append(
             (
                 f"sensor.{prefix}_health",
                 {
-                    "state": snap.get("overall", "good"),
+                    # Home Assistant wants one short word as the state.
+                    "state": _HEALTH_STATES.get(overall.get("level"), "good"),
                     "attributes": {
                         "friendly_name": f"{friendly_base} Health",
-                        "xruns": snap.get("xruns", {}).get("total", 0),
-                        "temp_c": snap.get("system", {}).get("temperature_c"),
-                        "camilladsp_load": snap.get("camilladsp", {}).get("load_percent"),
-                        "issues": snap.get("issues", []),
+                        "xruns": (snap.get("xruns") or {}).get("total", 0),
+                        "temp_c": snap.get("temperature_c"),
+                        "camilladsp_load": load,
+                        "issues": [i.get("message", "") for i in overall.get("issues", [])],
                     },
                 },
             )

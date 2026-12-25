@@ -228,6 +228,33 @@ def test_manual_switch_restarts_streaming_and_cycle_wraps(tmp_path) -> None:
     assert asyncio.run(sw.activate("nope", "web UI"))["ok"] is False
 
 
+def test_the_same_switch_sent_twice_restarts_the_live_input_once(tmp_path) -> None:
+    sw, store, _ = _switcher(tmp_path, _cfg())
+    calls: list[str] = []
+
+    async def stop(*_args):
+        calls.append("stop")
+        await asyncio.sleep(0.05)  # the second command arrives here
+        return {"ok": True}
+
+    async def start(_cfg_now):
+        calls.append("start")
+        return {"ok": True}
+
+    usb_in = SimpleNamespace(active_routing=True, deactivate_routing=stop)
+    sw.state.orchestrator.renderers = {"usb_input": usb_in}
+    sw._reactivate_input = start
+
+    async def both():
+        return await asyncio.gather(
+            sw.activate("home_theater", "IR key"), sw.activate("home_theater", "Network key")
+        )
+
+    first, second = asyncio.run(both())
+    assert first["changed"] is True and second["changed"] is False
+    assert calls == ["stop", "start"] and store.get().profiles.active_id == "home_theater"
+
+
 # ----------------------------------------------------------------- API
 
 

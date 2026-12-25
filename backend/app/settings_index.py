@@ -169,7 +169,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "home_assistant.push_interval_s": ("Home Assistant push interval", ""),
     "home_assistant.verify_ssl": ("Verify the Home Assistant TLS certificate", ""),
     "system.github_repo": ("Software source (GitHub repository)", ""),
-    "system.logging_enabled": ("Keep a log file", ""),
+    "system.logging_enabled": ("Keep the log on disk", ""),
     "system.volatile_journal": ("Keep the system journal in RAM", "Spares the SD card; the journal is lost on reboot. Applies after a reboot."),
     "system.node_role": ("Node role (standalone, master, rear slave)", ""),
     "system.disable_wifi_bt": ("Turn off Wi-Fi and Bluetooth", ""),

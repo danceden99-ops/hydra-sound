@@ -232,6 +232,8 @@ async def test_the_latency_test_puts_every_setting_back(tmp_path, monkeypatch) -
     assert v["step"] == "done" and [r.get("ms") for r in v["results"]] == [90.0, 45.0, None]
     assert used == [*(("hw:4,0", m, True, True) for m in latency_run.MODES), ("hw:1,0", "standard", False, True)]
     assert store.get().model_dump() == saved and not (tmp_path / latency_run.RESTORE).exists()
+    kept = json.loads((tmp_path / "latency_results.json").read_text(encoding="utf-8"))
+    assert [r["ms"] for r in kept["results"]] == [90.0, 45.0, None] and kept["interface"] == BIG["name"]
 
 
 async def _done() -> None:

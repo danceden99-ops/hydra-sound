@@ -21,6 +21,7 @@ from app.audio import interfaces
 from app.audio.alsa import list_capture_devices
 from app.audio.camilladsp import CAMILLA_WS_PORT
 from app.config import AudioOutputConfig, ConfigStore, HydraConfig
+from app.system import latency_report
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,15 @@ class LatencyTest:
                     logger.info("Latency test: %s mode adds %.2f ms (runs %s, baseline %.2f ms, peak %.0f dBFS, chirps lost: %d)", mode, ms, res["runs"], base["ms"], res["peak_db"], res.get("lost", 0))
                 self._set(results=list(results))
             good = [r for r in results if r["ok"]]
+            if good:
+                version = getattr(self.state, "cluster_version_info", None) or {}
+                latency_report.save_results(
+                    store.path.parent,
+                    version=str(version.get("git_tag") or version.get("app_version") or ""),
+                    interface=tested["name"],
+                    baseline_ms=base["ms"],
+                    results=results,
+                )
             self._set(step="done" if good else "ready", error="" if good else (results[0]["error"] if results else "No result."))
         except asyncio.CancelledError:
             raise

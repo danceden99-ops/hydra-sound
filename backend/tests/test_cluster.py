@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 
 from app.config import (
@@ -15,6 +16,7 @@ from app.network.cluster import (
     matching_profile_links,
     merge_follower_beacon,
 )
+from app.network.output_status import output_status
 
 
 def test_cluster_config_defaults() -> None:
@@ -96,3 +98,71 @@ def test_single_leader_conflict_detection() -> None:
     conflicts = cm.get_conflicting_leaders()
     assert len(conflicts) == 1
     assert conflicts[0]["uuid"] == "leader-b"
+
+
+def _proc(tmp_path, *lines: str):
+    (tmp_path / "cards").write_text("".join(f"{ln}\n" for ln in lines), encoding="utf-8")
+    return tmp_path
+
+
+_SMSL = " 1 [AUDIO          ]: USB-Audio - SMSL USB AUDIO"
+
+
+def test_output_status_ready_missing_moved_and_receiver_error(tmp_path) -> None:
+    cfg = HydraConfig()
+    cfg.audio.device_id = "hw:1,0"
+    cfg.audio.device_name = "SMSL USB AUDIO"
+    cfg.audio.alsa_card_id = "AUDIO"
+
+    out = output_status(cfg, proc=_proc(tmp_path, _SMSL))
+    assert out == {"name": "SMSL USB AUDIO", "device": "hw:1,0", "status": "ready", "detail": ""}
+
+    out = output_status(cfg, proc=_proc(tmp_path, " 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0"))
+    assert (out["status"], out["detail"], out["name"]) == ("error", "Not connected.", "SMSL USB AUDIO")
+
+    out = output_status(cfg, proc=_proc(tmp_path, " 1 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0"))
+    assert out["status"] == "error" and "now vc4-hdmi-0" in out["detail"]
+
+    rx = {"aes67": {"enabled": True, "status": "error", "detail": "Cannot start player: busy"}}
+    out = output_status(cfg, rx, proc=_proc(tmp_path, _SMSL))
+    assert out["status"] == "error" and out["detail"] == "AES67 receiver: Cannot start player: busy"
+
+
+def test_output_status_is_left_out_when_it_cannot_tell(tmp_path) -> None:
+    cfg = HydraConfig()
+    assert output_status(cfg, proc=tmp_path / "nothing") is None
+    cfg.audio.device_id = "default"
+    assert output_status(cfg, proc=_proc(tmp_path, _SMSL)) is None
+
+
+def test_leader_logs_follower_output_once_and_on_change(caplog) -> None:
+    class _Store:
+        cfg = HydraConfig(cluster=ClusterConfig(role="leader"))
+
+        def get(self) -> HydraConfig:
+            return self.cfg
+
+    store = _Store()
+    cm = ClusterManager(store)
+
+    def hear(output: dict | None) -> None:
+        payload = {"uuid": "f-1", "name": "Rear DBA", "git_tag": "v7.2.0"}
+        if output:
+            payload["audio_output"] = output
+        store.cfg.cluster.known_followers, _ = merge_follower_beacon(
+            store.cfg.cluster.known_followers, payload, "10.0.0.3"
+        )
+        cm.log_follower("f-1")
+
+    ready = {"name": "SMSL USB AUDIO", "device": "hw:1,0", "status": "ready", "detail": ""}
+    with caplog.at_level(logging.INFO, logger="app.network.cluster"):
+        hear(ready)
+        hear(ready)
+        hear({**ready, "status": "error", "detail": "Not connected."})
+        hear(None)  # an older follower
+
+    said = [(r.levelname, r.getMessage()) for r in caplog.records if "follower status" in r.getMessage()]
+    assert [level for level, _ in said] == ["INFO", "WARNING", "INFO"]
+    assert "output='SMSL USB AUDIO' (hw:1,0) ready" in said[0][1]
+    assert "error: Not connected." in said[1][1]
+    assert "output=not reported" in said[2][1]

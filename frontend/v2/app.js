@@ -37,6 +37,7 @@ const VIEWS = {
   "maintain/updates": () => import("./views/maintain/updates.js"),
   "maintain/backup": () => import("./views/maintain/backup.js"),
   "maintain/logs": () => import("./views/maintain/logs.js"),
+  "maintain/confidence": () => import("./views/maintain/confidence.js"),
   "maintain/system": () => import("./views/maintain/system.js"),
 };
 

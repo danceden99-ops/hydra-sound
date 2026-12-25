@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
+from app.api.confidence import router as confidence_router
 from app.api.layouts import router as layouts_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
@@ -43,6 +44,7 @@ from app.network.manager import NetworkManager
 from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
 from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
+from app.system.confidence import recover as recover_confidence
 from app.system.health import HealthMonitor
 from app.system.latency_run import restore_after_crash
 from app.system.logger import Rolling500FileHandler
@@ -100,8 +102,9 @@ async def lifespan(app: FastAPI):
     from app.audio.camilladsp import set_config_provider
 
     set_config_provider(config_store.get)
+    # The last 2000 lines are always kept in memory; "logging_enabled" means: also keep them on disk.
     log_handler = Rolling500FileHandler(
-        max_entries=2000, enabled=cfg.system.logging_enabled
+        max_entries=2000, persistent=cfg.system.logging_enabled
     )
     log_handler.setFormatter(
         logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -216,10 +219,14 @@ async def lifespan(app: FastAPI):
 
     app.state.cluster_version_info = ver_info
     cluster_manager = ClusterManager(
-        config_store, version_getter=lambda: app.state.cluster_version_info
+        config_store,
+        version_getter=lambda: app.state.cluster_version_info,
+        renderers_getter=lambda: orchestrator.get_renderers_status(config_store.get()),
     )
     app.state.cluster_manager = cluster_manager
     cluster_manager.start()
+
+    confidence_recovery = asyncio.create_task(recover_confidence(app.state))
 
     from app.network.home_assistant import HomeAssistantPusher
 
@@ -319,13 +326,31 @@ async def lifespan(app: FastAPI):
         await sync_multichannel_runtime(app.state, cfg)
     app.state.loopback_clock = await asyncio.to_thread(ensure_loopback_clock, cfg)
 
-    async def _handle_ir_action(action: str) -> None:
+    remote_lock = asyncio.Lock()
+
+    async def _press_remote_button(action: str, via: str = "IR") -> dict:
+        """One button at a time: a macro may send the same one by IR and network together."""
+        async with remote_lock:
+            return await _handle_remote_action(action, via)
+
+    async def _follow_profile(action: str, via: str, res: dict) -> None:
+        """Tell linked followers about a profile chosen with a remote."""
+        cluster = getattr(app.state, "cluster_manager", None)
+        if not res.get("ok") or cluster is None:
+            return
+        try:
+            await cluster.propagate_profile_change(res.get("active_id") or "")
+        except Exception as exc:
+            logger.warning("Cluster profile propagation after %s %s failed: %s", via, action, exc)
+
+    async def _handle_remote_action(action: str, via: str = "IR") -> dict:
+        """One remote-control button, from the IR receiver or the network (/api/remote)."""
         cur_cfg = config_store.get()
         if action in ("input_select", "input_release", "input_toggle"):
             usb_in = orchestrator.renderers.get("usb_input")
             if usb_in is None:
-                logger.warning("IR %s ignored: input adapter unavailable.", action)
-                return
+                logger.warning("%s %s ignored: input adapter unavailable.", via, action)
+                return {"ok": False, "error": "Line input is not available on this unit."}
             want_active = (
                 True
                 if action == "input_select"
@@ -343,15 +368,16 @@ async def lifespan(app: FastAPI):
                     ptp_gm_id=gm_id,
                     priority=True,
                 )
-                logger.info("IR %s -> activate_routing: %s", action, res)
+                logger.info("%s %s -> activate_routing: %s", via, action, res)
             else:
                 res = await usb_in.deactivate_routing(cur_cfg, orchestrator)
-                logger.info("IR %s -> deactivate_routing: %s", action, res)
-            return
+                logger.info("%s %s -> deactivate_routing: %s", via, action, res)
+            return res if isinstance(res, dict) else {"ok": True}
         if action == "profile_cycle":
-            res = await profile_switcher.cycle("IR key")
-            logger.info("IR profile_cycle -> %s", res)
-            return
+            res = await profile_switcher.cycle(f"{via} key")
+            logger.info("%s profile_cycle -> %s", via, res)
+            await _follow_profile(action, via, res)
+            return res
         if action in ("profile_music", "profile_home_theater", "profile_custom"):
             target_id = ""
             profs = cur_cfg.profiles.profiles or []
@@ -378,19 +404,15 @@ async def lifespan(app: FastAPI):
                 hit = next((p for p in profs if p.id == wanted), None) if wanted else None
                 target_id = hit.id if hit else ""
             if not target_id:
-                logger.warning("IR %s ignored: no matching DSP profile configured.", action)
-                return
-            res = await profile_switcher.activate(target_id, f"IR key ({action})")
-            logger.info("IR %s -> activate(%s): %s", action, target_id, res)
-            if res.get("ok") and getattr(app.state, "cluster_manager", None) is not None:
-                try:
-                    await app.state.cluster_manager.propagate_profile_change(target_id)
-                except Exception as exc:
-                    logger.warning("Cluster profile propagation after IR %s failed: %s", action, exc)
-            return
+                logger.warning("%s %s ignored: no matching DSP profile configured.", via, action)
+                return {"ok": False, "error": "No matching DSP profile is configured."}
+            res = await profile_switcher.activate(target_id, f"{via} key ({action})")
+            logger.info("%s %s -> activate(%s): %s", via, action, target_id, res)
+            await _follow_profile(action, via, res)
+            return res
         if cur_cfg.volume.mode == "disabled":
-            logger.info("Ignoring IR %s because Volume Mode is Disabled.", action)
-            return
+            logger.info("Ignoring %s %s because Volume Mode is Disabled.", via, action)
+            return {"ok": False, "error": "Volume mode is Disabled."}
         if action == "vol_up":
             await volume_controller.step_volume(1, cur_cfg.audio, cur_cfg.volume)
         elif action == "vol_down":
@@ -402,6 +424,9 @@ async def lifespan(app: FastAPI):
         elif action == "mute":
             await volume_controller.toggle_mute(cur_cfg.audio, cur_cfg.volume)
         config_store.save(cur_cfg)
+        return {"ok": True, "volume": cur_cfg.volume.current_volume, "muted": cur_cfg.volume.muted}
+
+    app.state.remote_action = _press_remote_button
 
     if cfg.system.node_role == "slave_dba":
         logger.info(
@@ -409,7 +434,7 @@ async def lifespan(app: FastAPI):
         )
     else:
         ir_manager.start_listener(
-            asyncio.get_running_loop(), config_store.get, _handle_ir_action
+            asyncio.get_running_loop(), config_store.get, _press_remote_button
         )
 
     async def _handle_usb_disconnect(cur_cfg) -> None:
@@ -527,7 +552,7 @@ async def lifespan(app: FastAPI):
 
     idle_watchdog_task = asyncio.create_task(_idle_volume_watchdog())
 
-    health_monitor = HealthMonitor(is_log_enabled=log_handler.is_enabled)
+    health_monitor = HealthMonitor(is_log_enabled=lambda: True)  # the log is always kept, at least in memory
 
     async def _health_watch() -> None:
         """Grade health every 2 s and log yellow/red events, even with no browser open."""
@@ -589,6 +614,13 @@ async def lifespan(app: FastAPI):
     idle_watchdog_task.cancel()
     health_task.cancel()
     cluster_manager.stop()
+    confidence_recovery.cancel()
+    if getattr(app.state, "confidence_runner", None) is not None:
+        await app.state.confidence_runner.shutdown()
+    if getattr(app.state, "confidence_adat_echo", None) is not None:
+        await app.state.confidence_adat_echo.stop()
+    if getattr(app.state, "confidence_echo", None) is not None:
+        app.state.confidence_echo.stop()
     await ha_pusher.stop()
     hotplug_monitor.stop()
     ir_manager.stop_listener()
@@ -634,6 +666,7 @@ app.include_router(v2_router)
 app.include_router(setup_router)
 app.include_router(calibration_router)
 app.include_router(layouts_router)
+app.include_router(confidence_router)
 
 
 @app.websocket("/ws/status")

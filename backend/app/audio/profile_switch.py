@@ -129,6 +129,10 @@ class ProfileSwitcher:
         usb_in = self._usb_in()
         live_input = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
         async with self._lock:
+            # The same command can arrive twice (IR and network from one macro): look again, or
+            # the second one would restart the live input once more.
+            if self.state.config_store.get().profiles.active_id == target_id:
+                return {"ok": True, "active_id": target_id, "changed": False}
             if live_input:
                 self._reactivating = True
                 try:

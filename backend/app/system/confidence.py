@@ -1,0 +1,580 @@
+"""Confidence tests between the cluster Leader and one Follower.
+
+* ``aes67``: the Leader sends a 48 kHz / 24-bit / 1 ms multicast RTP stream, the Follower sends
+  every packet back on a second group, the Leader counts losses and times the round trip. It tests
+  the network only and leaves the audio alone.
+* ``adat``: needs Optical Out -> Optical In in both directions between two Scarlett interfaces. The
+  Follower passes ADAT in to ADAT out; the Leader runs ``scripts/adat_loopback_test.py``. Both stop
+  playing for the test and put routing, line input and profile back. No setting is changed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import logging
+import re
+import socket
+import struct
+import sys
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+DURATIONS = (30, 300, 3600)
+OUT_GROUP, BACK_GROUP, PORT = "239.69.10.250", "239.69.10.251", 5362
+PTIME_S = 0.001
+PAYLOAD = 48 * 2 * 3  # 1 ms of 48 kHz stereo L24
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "adat_loopback_test.py"
+FOLLOWER_RESTORE = "adat_echo_restore.json"
+RESULTS_FILE = "confidence_results.json"  # the latest results, oldest first
+KEEP_RESULTS = 20
+HOLD_FILE = "confidence_hold.json"  # what was playing, kept on disk until it is back
+LEADER_RESTORE = "adat_test_restore.json"  # written by the script
+
+
+# ---------------------------------------------------------------- network loop
+def _join(group: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 21)
+    sock.bind((group, port))
+    mreq = struct.pack("4s4s", socket.inet_aton(group), socket.inet_aton("0.0.0.0"))
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+    sock.settimeout(0.2)
+    return sock
+
+
+def _sender() -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+    return sock
+
+
+class Echo:
+    """Follower side: send back whatever arrives on the test group, for a limited time."""
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self, seconds: float) -> None:
+        self.stop()
+        receive, send = _join(OUT_GROUP, PORT), _sender()
+        self._stop = stop = threading.Event()
+
+        def loop() -> None:
+            end = time.monotonic() + seconds
+            try:
+                while not stop.is_set() and time.monotonic() < end:
+                    try:
+                        send.sendto(receive.recv(2048), (BACK_GROUP, PORT))
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+            finally:
+                receive.close()
+                send.close()
+
+        self._thread = threading.Thread(target=loop, daemon=True, name="confidence-echo")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+        self._thread = None
+
+
+def _pattern(n: int) -> bytes:
+    return bytes((n * 7 + i * 13) & 0xFF for i in range(PAYLOAD - 12))
+
+
+_PATTERNS = [_pattern(n) for n in range(256)]
+
+
+def packet(seq: int, now_ns: int) -> bytes:
+    """RTP header, then our full sequence number, send time and a known pattern."""
+    rtp = struct.pack("!BBHII", 0x80, 96, seq & 0xFFFF, (seq * 48) & 0xFFFFFFFF, 0x48594452)
+    return rtp + struct.pack("!IQ", seq, now_ns) + _PATTERNS[seq % 256]
+
+
+class LoopStats:
+    def __init__(self, expected: int) -> None:
+        self.seen = bytearray(expected + 1)
+        self.sent = self.received = self.duplicates = self.reordered = self.damaged = 0
+        self.highest = -1
+        self.hist = [0] * 10001  # round trip in 0.1 ms steps, last bucket = 1 s or more
+        self.max_ms = 0.0
+
+    def feed(self, data: bytes, now_ns: int) -> None:
+        if len(data) != 12 + PAYLOAD:
+            self.damaged += 1
+            return
+        seq, sent_ns = struct.unpack_from("!IQ", data, 12)
+        if seq >= len(self.seen) or data[24:] != _PATTERNS[seq % 256]:
+            self.damaged += 1
+            return
+        if self.seen[seq]:
+            self.duplicates += 1
+            return
+        self.seen[seq] = 1
+        self.received += 1
+        if seq < self.highest:
+            self.reordered += 1
+        self.highest = max(self.highest, seq)
+        ms = max(0.0, (now_ns - sent_ns) / 1e6)
+        self.max_ms = max(self.max_ms, ms)
+        self.hist[min(int(ms * 10), 10000)] += 1
+
+    def percentile(self, p: float) -> float:
+        target, total = self.received * p, 0
+        for i, n in enumerate(self.hist):
+            total += n
+            if total >= target and total:
+                return (i + 1) / 10
+        return 0.0
+
+    @property
+    def lost(self) -> int:
+        return max(0, self.sent - self.received)
+
+    def line(self) -> str:
+        return (
+            f"sent {self.sent}, back {self.received}, lost {self.lost}, damaged {self.damaged}, "
+            f"out of order {self.reordered}, duplicates {self.duplicates} | round trip: half under "
+            f"{self.percentile(0.5):.1f} ms, 99.9% under {self.percentile(0.999):.1f} ms, worst {self.max_ms:.1f} ms"
+        )
+
+    def verdict(self) -> tuple[bool, str]:
+        if not self.received:
+            return False, "Nothing came back. Check that the switches pass multicast between the two units."
+        if self.lost or self.damaged:
+            return False, f"FAIL: {self.lost} packets lost and {self.damaged} damaged out of {self.sent}."
+        return True, f"PASS: all {self.sent} packets came back intact."
+
+
+def run_loop(stats: LoopStats, seconds: float, stop: threading.Event) -> None:
+    """Send one packet per millisecond and collect what returns (two threads, blocking)."""
+    receive, send = _join(BACK_GROUP, PORT), _sender()
+    done = threading.Event()
+
+    def collect() -> None:
+        while not done.is_set():
+            try:
+                data = receive.recv(2048)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            stats.feed(data, time.monotonic_ns())
+
+    reader = threading.Thread(target=collect, daemon=True, name="confidence-rx")
+    reader.start()
+    try:
+        due, total = time.monotonic(), len(stats.seen) - 1
+        while stats.sent < total and not stop.is_set():
+            send.sendto(packet(stats.sent, time.monotonic_ns()), (OUT_GROUP, PORT))
+            stats.sent += 1
+            due += PTIME_S
+            wait = due - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            elif wait < -0.1:
+                due = time.monotonic()  # this box stalled: do not send a burst
+        time.sleep(0.5)  # the last packets on their way back
+    finally:
+        done.set()
+        reader.join(timeout=2)
+        receive.close()
+        send.close()
+
+
+# ---------------------------------------------------------------- audio: hold and give back
+class AudioHold:
+    """Stops playback for a test and puts it back. Settings are not touched."""
+
+    def __init__(self, state) -> None:
+        self.state = state
+        self.held = False
+
+    def file(self) -> Path:
+        return self.state.config_store.path.parent / HOLD_FILE
+
+    def _request(self):
+        return SimpleNamespace(app=SimpleNamespace(state=self.state))
+
+    async def hold(self, follower_url: str = "") -> None:
+        from app.api import routes
+
+        cfg = self.state.config_store.get()
+        line = self.state.orchestrator.renderers.get("usb_input")
+        line_on = bool(line is not None and getattr(line, "active_routing", False))
+        # On disk before anything changes, for a crash or power cut. An older file that was never
+        # put back holds the good state, so it is not overwritten.
+        if not self.file().is_file():
+            profile = cfg.profiles.active_id if cfg.profiles.enabled else ""
+            self.file().write_text(json.dumps({"line_on": line_on, "profile": profile, "follower_url": follower_url}), encoding="utf-8")
+        self.held = True
+        if line_on:
+            await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=False), self._request())
+        await asyncio.to_thread(self.state.orchestrator.stop_all)
+
+    async def put_back(self) -> None:
+        """Line input and profile as the file says; the file goes once they are back."""
+        from app.api import routes
+
+        saved = json.loads(self.file().read_text(encoding="utf-8"))
+        if saved["line_on"]:
+            await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=True), self._request())
+        if saved["profile"] and self.state.config_store.get().profiles.active_id != saved["profile"]:
+            await self.state.profile_switcher.activate(saved["profile"], "after a confidence test")
+        self.file().unlink()
+
+    async def release(self) -> None:
+        if not self.held:
+            return
+        from app.main import sync_multichannel_runtime
+
+        self.held = False
+        try:
+            cfg = self.state.config_store.get()
+            self.state.orchestrator.start_enabled_renderers(cfg)
+            await self.state.volume_controller.apply(cfg.audio, cfg.volume, notify_client=False)
+            if cfg.multichannel.enabled:
+                await sync_multichannel_runtime(self.state, cfg)
+            await self.put_back()
+            logger.info("Confidence test: playback is back")
+        except Exception:
+            logger.exception("Confidence test: playback could not be restarted; restart Hydra Sound")
+
+
+# ---------------------------------------------------------------- ADAT
+def _adat_script():
+    spec = importlib.util.spec_from_file_location("hydra_adat_loopback", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def adat_ready(cards: Path = Path("/proc/asound/cards")) -> dict:
+    """Can this unit take part in an ADAT loop? ``{ok, card, reason}``."""
+    try:
+        text = cards.read_text(encoding="utf-8")
+    except OSError:
+        return {"ok": False, "card": None, "reason": "No sound cards can be read on this unit."}
+    m = re.search(r"^\s*(\d+)\s+\[.*?\]:.*16i16", text, re.MULTILINE)
+    if not m:
+        return {"ok": False, "card": None, "reason": "No Scarlett 16i16 (4th Gen) is connected to this unit."}
+    card = int(m.group(1))
+    now = _adat_script().Settings(card).read()
+    mode = now.get("Digital I/O Mode Capture Enum", {}).get("value")
+    if mode != "ADAT":
+        return {"ok": False, "card": card, "reason": f"The 16i16's optical port is set to '{mode or 'unknown'}', not ADAT."}
+    return {"ok": True, "card": card, "reason": ""}
+
+
+def echo_plan(now: dict[str, dict]) -> dict[str, str]:
+    """Follower routing: ADAT in 1-4 straight to ADAT out 1-4, clock from ADAT, every speaker output off."""
+    want = {"Clock Source Clock Source": "ADAT"}
+    want.update({f"ADAT {i} Playback Enum": f"ADAT {i}" for i in range(1, 5)})
+    missing = [n for n in want if n not in now]
+    if missing:
+        raise RuntimeError(f"This 16i16 does not show the control '{missing[0]}'.")
+    for name in now:
+        if re.match(r"(Analogue|S/PDIF) \d+ Playback Enum$|(Main|Alt) Group Output \d+ Source Playback Enum$", name):
+            want[name] = "Off"
+    return {n: v for n, v in want.items() if now[n]["value"] != v}
+
+
+class AdatEcho:
+    """Follower side of the ADAT loop. Gives everything back by itself when the time is up."""
+
+    def __init__(self, state) -> None:
+        self.state = state
+        self.hold = AudioHold(state)
+        self._stream: asyncio.subprocess.Process | None = None
+        self._timer: asyncio.Task | None = None
+        self._lock = asyncio.Lock()
+
+    def _restore_file(self) -> Path:
+        return self.state.config_store.path.parent / FOLLOWER_RESTORE
+
+    async def start(self, seconds: float) -> str:
+        """Returns why it cannot, or an empty string."""
+        await self.stop()
+        ready = await asyncio.to_thread(adat_ready)
+        if not ready["ok"]:
+            return ready["reason"]
+        async with self._lock:
+            try:
+                await self.hold.hold()
+                await asyncio.to_thread(self._route, ready["card"])
+                # An open stream keeps the 16i16 at 96 kHz; it plays silence to nowhere.
+                self._stream = await asyncio.create_subprocess_exec(
+                    "aplay", "-q", "-D", f"hw:{ready['card']},0", "-f", "S32_LE", "-r", "96000", "-c", "14", "/dev/zero"
+                )
+                await asyncio.sleep(1.0)
+                if self._stream.returncode is not None:
+                    raise RuntimeError("The 16i16 could not be opened at 96 kHz.")
+            except Exception as exc:
+                await self._give_back()
+                logger.warning("Confidence test: the ADAT loop could not start: %s", exc)
+                return str(exc)
+        self._timer = asyncio.create_task(self._expire(seconds))
+        logger.info("Confidence test: passing ADAT in to ADAT out for the Leader (%.0f s)", seconds)
+        return ""
+
+    def _route(self, card: int) -> None:
+        if self._restore_file().is_file():
+            raise RuntimeError("The routing from an earlier test is not back yet. Restart Hydra Sound on this unit.")
+        settings = _adat_script().Settings(card)
+        now = settings.read()
+        changes = echo_plan(now)
+        self._restore_file().write_text(json.dumps({n: now[n]["value"] for n in changes}), encoding="utf-8")
+        for name in sorted(changes, key=lambda n: changes[n] != "Off"):  # speakers first
+            settings.write(now, name, changes[name])
+
+    def restore_routing(self) -> bool:
+        path = self._restore_file()
+        if not path.is_file():
+            return False
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        script = _adat_script()
+        settings = script.Settings(script.find_card())
+        now = settings.read()
+        for name in sorted(saved, key=lambda n: now[n]["value"] == "Off"):  # speakers last
+            settings.write(now, name, saved[name])
+        path.unlink()
+        return True
+
+    async def _expire(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        self._timer = None
+        await self.stop()
+
+    async def _give_back(self) -> None:
+        if self._stream and self._stream.returncode is None:
+            self._stream.terminate()
+            await self._stream.wait()
+        self._stream = None
+        try:
+            await asyncio.to_thread(self.restore_routing)
+        except Exception as exc:
+            logger.error("Confidence test: the 16i16 routing could not be put back: %s", exc)
+        await self.hold.release()
+
+    async def stop(self) -> None:
+        timer, self._timer = self._timer, None
+        if timer and timer is not asyncio.current_task():
+            timer.cancel()
+        async with self._lock:
+            await self._give_back()
+
+
+# ---------------------------------------------------------------- after a crash or power cut
+def _restore_leader(path: Path) -> None:
+    script = _adat_script()
+    script.RESTORE = path
+    script.Settings(script.find_card()).restore()
+
+
+async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
+    """At startup: put back whatever an interrupted ADAT test left. Retries while the 16i16 comes up."""
+    folder = state.config_store.path.parent
+    leader, follower, held = folder / LEADER_RESTORE, folder / FOLLOWER_RESTORE, AudioHold(state)
+    if not (leader.is_file() or follower.is_file() or held.file().is_file()):
+        return
+    logger.warning("Confidence test: an ADAT test was interrupted; putting your setup back")
+    for attempt in range(tries):
+        await asyncio.sleep(pause)
+        try:
+            if leader.is_file():
+                await asyncio.to_thread(_restore_leader, leader)
+            if follower.is_file():
+                await asyncio.to_thread(AdatEcho(state).restore_routing)
+            if held.file().is_file():
+                url = json.loads(held.file().read_text(encoding="utf-8")).get("follower_url")
+                if url:  # best effort: it also lets go by itself
+                    try:
+                        async with httpx.AsyncClient(timeout=5.0) as client:
+                            await client.delete(url)
+                    except httpx.HTTPError:
+                        pass
+                await held.put_back()
+            logger.info("Confidence test: routing, line input and profile are back")
+            return
+        except (Exception, SystemExit) as exc:  # find_card() exits while the card is not there yet
+            logger.log(logging.WARNING if attempt % 10 == 0 else logging.DEBUG, "Confidence test: not restored yet: %s", exc)
+    logger.error("Confidence test: your setup could not be put back. Check the 16i16, then restart Hydra Sound.")
+
+
+# ---------------------------------------------------------------- results
+def load_results(folder: Path) -> list[dict]:
+    try:
+        data = json.loads((folder / RESULTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def result_lines(folder: Path) -> list[str]:
+    """The section for the downloaded log."""
+    results = load_results(folder)
+    lines = [f"# Confidence tests (last {KEEP_RESULTS} kept, newest first)"]
+    if not results:
+        return [*lines, "#   none run yet"]
+    for r in reversed(results):
+        lines.append(f"#   {r.get('when')}  {r.get('test')}  with {r.get('follower')}, {r.get('seconds')} s: {r.get('summary')}")
+        if r.get("counts"):
+            lines.append(f"#       {r['counts']}")
+    return lines
+
+
+# ---------------------------------------------------------------- the Leader's test runner
+class ConfidenceRunner:
+    def __init__(self, state) -> None:
+        self.state = state
+        self._task: asyncio.Task | None = None
+        self._stop = threading.Event()
+        self._proc: asyncio.subprocess.Process | None = None
+        self._started = 0.0
+        self.lines: deque[str] = deque(maxlen=60)
+        self.info: dict = {"test": "", "follower": "", "seconds": 0, "message": "", "result": None}
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def view(self) -> dict:
+        elapsed = min(time.monotonic() - self._started, self.info["seconds"]) if self.running else 0
+        result = self.info["result"]
+        if result is None and not self.running:
+            result = next(reversed(load_results(self.state.config_store.path.parent)), None)
+        return {**self.info, "result": result, "running": self.running, "elapsed": int(elapsed), "lines": list(self.lines)}
+
+    def _say(self, text: str, level: int = logging.INFO) -> None:
+        self.info["message"] = text
+        self.lines.append(f"{datetime.now().astimezone():%H:%M:%S}  {text}")
+        logger.log(level, "Confidence test (%s, %s): %s", self.info["test"], self.info["follower"], text)
+
+    def _finish(self, ok: bool, summary: str, counts: str = "") -> None:
+        result = {
+            "ok": ok, "summary": summary, "counts": counts, "test": self.info["test"], "follower": self.info["follower"],
+            "seconds": self.info["seconds"], "when": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }  # fmt: skip
+        self.info["result"] = result
+        self._say(summary, logging.INFO if ok else logging.WARNING)
+        try:
+            folder = self.state.config_store.path.parent
+            kept = [*load_results(folder), result][-KEEP_RESULTS:]
+            (folder / RESULTS_FILE).write_text(json.dumps(kept), encoding="utf-8")
+        except OSError as exc:
+            logger.warning("Confidence test: the result could not be saved: %s", exc)
+
+    def start(self, test: str, follower, seconds: int) -> None:
+        if self.running:
+            raise RuntimeError("A confidence test is already running.")
+        self._stop = threading.Event()
+        self._started = time.monotonic()
+        self.lines.clear()
+        self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None}
+        run = self._network if test == "aes67" else self._adat
+        self._task = asyncio.create_task(self._guard(run, f"http://{follower.ip}:{follower.port}/api/confidence/follower", seconds))
+
+    async def _guard(self, run, url: str, seconds: int) -> None:
+        self._say(f"Starting, {seconds} seconds")
+        try:
+            await run(url, seconds)
+        except Exception as exc:
+            logger.exception("Confidence test failed")
+            self._finish(False, f"The test could not run: {exc or type(exc).__name__}")
+
+    async def stop(self) -> None:
+        self._stop.set()
+        if self._proc and self._proc.returncode is None:
+            self._proc.terminate()  # the script puts its routing back and reports
+        if self._task:
+            await asyncio.wait([self._task], timeout=20)
+
+    async def _ask(self, method: str, url: str, **kwargs) -> None:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.request(method, url, **kwargs)
+        if res.status_code == 404:
+            raise RuntimeError("The follower's Hydra Sound is too old for this test. Update it first.")
+        if res.status_code != 200:
+            detail = res.json().get("detail") if "json" in res.headers.get("content-type", "") else res.text[:120]
+            raise RuntimeError(f"Follower: {detail}")
+
+    async def _release_follower(self, url: str) -> None:
+        try:
+            await self._ask("DELETE", url)
+        except Exception as exc:
+            self._say(f"The follower could not be told to stop ({exc}); it stops by itself.", logging.WARNING)
+
+    async def _network(self, url: str, seconds: int) -> None:
+        await self._ask("POST", f"{url}/echo", json={"seconds": seconds})
+        stats = LoopStats(int(seconds / PTIME_S))
+        worker = asyncio.create_task(asyncio.to_thread(run_loop, stats, seconds, self._stop))
+        try:
+            self._say("Sending packets; playback is not touched")
+            every, last = (10 if seconds <= 30 else 60), time.monotonic()
+            while not worker.done():
+                await asyncio.wait([worker], timeout=1)
+                if time.monotonic() - last >= every and not worker.done():
+                    last = time.monotonic()
+                    self._say(stats.line())
+            await worker
+        finally:
+            self._stop.set()
+            await self._release_follower(f"{url}/echo")
+        self._say(stats.line())
+        ok, summary = stats.verdict()
+        self._finish(ok, ("Stopped early. " if stats.sent < len(stats.seen) - 1 else "") + summary, stats.line())
+
+    async def _adat(self, url: str, seconds: int) -> None:
+        local = await asyncio.to_thread(adat_ready)
+        if not local["ok"]:
+            raise RuntimeError(f"This unit: {local['reason']}")
+        folder = self.state.config_store.path.parent
+        hold = AudioHold(self.state)
+        verdict, counts, code = "", "", 2
+        try:
+            # Ask first: if the follower cannot, nothing is interrupted.
+            await self._ask("GET", f"{url}/adat")
+            # This unit before the follower: stopping line input can change the profile on both.
+            await hold.hold(f"{url}/adat")
+            await self._ask("POST", f"{url}/adat", json={"seconds": seconds + 90})
+            self._say("Playback stopped on both units")
+            self._proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-u", str(SCRIPT), "--seconds", str(seconds), "--state-dir", str(folder), "--stop-on-loss",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )  # fmt: skip
+            while raw := await self._proc.stdout.readline():
+                if not (line := raw.decode(errors="replace").strip()):
+                    continue
+                text = re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+", "", line)
+                if text.startswith(("RESULT:", "NOT TESTED:", "STOPPED:")) or "is in use" in text:
+                    verdict = text
+                if text.startswith("TOTAL"):
+                    counts = text.split(":", 1)[1].strip()
+                self._say(text)
+            code = await self._proc.wait()
+        finally:
+            self._proc = None
+            await self._release_follower(f"{url}/adat")
+            await hold.release()
+        self._finish(code == 0, verdict or "The ADAT test ended without a result; see the log.", counts)
+
+    async def shutdown(self) -> None:
+        if self.running:
+            await self.stop()

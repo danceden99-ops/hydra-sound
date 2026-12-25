@@ -81,6 +81,7 @@ from app.system.backup import (
     restore_backup_bytes,
     save_backup_to_server,
 )
+from app.system.confidence import result_lines
 from app.system.dba_diag import clock_snapshot, collect_dba_diagnostics, delay_summary
 from app.system.diagnostics import (
     XRUNS,
@@ -89,6 +90,7 @@ from app.system.diagnostics import (
     get_throttled,
 )
 from app.system.health import PEAKS, evaluate_health
+from app.system.latency_report import latency_lines
 from app.system.logheader import build_log_header
 from app.system.monitor import (
     check_all_module_updates,
@@ -287,6 +289,7 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
         "throttled": await asyncio.to_thread(get_throttled),
         "peaks": peaks,
         "cpu_percent": cpu_pct,
+        "temperature_c": temp_c,
     }
     if state is not None and cfg is not None:
         health["line_rate"] = _line_rate(state, cam_val)
@@ -806,6 +809,24 @@ async def _update_renderers_locked(payload: RenderersConfig, state) -> dict:
     return {"ok": True}
 
 
+REMOTE_ACTIONS = (
+    "vol_up", "vol_down", "mute", "mute_on", "mute_off",
+    "input_select", "input_release", "input_toggle",
+    "profile_music", "profile_home_theater", "profile_custom", "profile_cycle",
+)
+
+
+@router.post("/remote/{action}")
+async def remote_button(action: str, request: Request) -> dict:
+    """Press a remote-control button over the network: the same code as the IR key, no body needed."""
+    if action not in REMOTE_ACTIONS:
+        raise HTTPException(status_code=404, detail=f"Unknown action. Use one of: {', '.join(REMOTE_ACTIONS)}.")
+    res = await request.app.state.remote_action(action, "Network")
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=res.get("error") or "The action failed.")
+    return {**res, "action": action}
+
+
 @router.post("/stream/release")
 async def release_stream_lock(request: Request) -> dict:
     state = request.app.state
@@ -1075,7 +1096,7 @@ async def get_system_logs(request: Request) -> dict:
             "lines": cam_lines,
             "count": len(cam_lines),
             "path": "",
-            "enabled": cfg.system.logging_enabled,
+            "persistent": cfg.system.logging_enabled,
         }
     lines = handler.get_lines() + cam_lines
     return {
@@ -1083,7 +1104,7 @@ async def get_system_logs(request: Request) -> dict:
         "count": len(lines),
         "max_entries": handler.max_entries,
         "path": str(handler.log_path),
-        "enabled": handler.is_enabled(),
+        "persistent": handler.is_persistent(),
     }
 
 
@@ -1180,6 +1201,14 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
     except Exception as exc:  # never let a diagnostics problem block the log download
         header = [f"# (diagnostic header unavailable: {exc})"]
     try:
+        header = [*header, *await asyncio.to_thread(latency_lines, cfg, state.config_store.path.parent)]
+    except Exception as exc:
+        header = [*header, f"# (latency diagnostics unavailable: {exc})"]
+    try:
+        header = [*header, *result_lines(state.config_store.path.parent)]
+    except Exception as exc:
+        header = [*header, f"# (confidence test results unavailable: {exc})"]
+    try:
         header = [*header, *await asyncio.to_thread(collect_dba_diagnostics, cfg)]
     except Exception as exc:
         header = [*header, f"# (DBA diagnostics unavailable: {exc})"]
@@ -1204,7 +1233,7 @@ async def update_system_config(payload: SystemConfig, request: Request) -> dict:
     state.config_store.save(cfg)
     handler = getattr(state, "log_handler", None)
     if handler:
-        handler.set_enabled(cfg.system.logging_enabled)
+        handler.set_persistent(cfg.system.logging_enabled)
     return {"ok": True, "system": cfg.system.model_dump()}
 
 
@@ -1335,7 +1364,7 @@ class BackupUploadRestoreRequest(BaseModel):
 async def _apply_restored_config(state, restored_cfg: HydraConfig) -> None:
     handler = getattr(state, "log_handler", None)
     if handler:
-        handler.set_enabled(restored_cfg.system.logging_enabled)
+        handler.set_persistent(restored_cfg.system.logging_enabled)
     if restored_cfg.system.node_role == "standalone":
         await asyncio.to_thread(state.ptp_manager.sync, restored_cfg)
     state.orchestrator.start_enabled_renderers(restored_cfg)

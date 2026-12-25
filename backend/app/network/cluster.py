@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from app.config import ClusterFollowerRecord, ConfigStore, HydraConfig
 from app.network.dba_discovery import get_node_uuid
+from app.network.output_status import describe_output, output_status
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ def build_self_summary(
     cfg: HydraConfig,
     version_info: dict[str, Any] | None = None,
     ip_address: str = "",
+    renderers: dict[str, dict] | None = None,
 ) -> dict[str, Any]:
     """Return this node's compact identity, version, and profile summary."""
     ver = version_info or {}
@@ -45,7 +47,9 @@ def build_self_summary(
         {"id": p.id, "name": p.name}
         for p in (cfg.profiles.profiles or [])
     ]
+    out = output_status(cfg, renderers)
     return {
+        **({"audio_output": out} if out else {}),
         "uuid": get_node_uuid(cfg.system.node_uuid),
         "role": cfg.cluster.role,
         "name": get_unit_name(cfg),
@@ -75,6 +79,9 @@ def merge_follower_beacon(
     if not uid:
         return known, False
     ts = now if now is not None else time.time()
+    out_info = payload.get("audio_output")
+    out_info = out_info if isinstance(out_info, dict) else {}
+    out_state = str(out_info.get("status") or "")
     rec = ClusterFollowerRecord(
         uuid=uid,
         name=str(payload.get("name") or payload.get("hostname") or sender_ip),
@@ -86,6 +93,10 @@ def merge_follower_beacon(
         active_profile_id=str(payload.get("active_profile_id") or ""),
         status="online",
         last_seen=ts,
+        output_name=str(out_info.get("name") or "")[:80],
+        output_device=str(out_info.get("device") or "")[:40],
+        output_status=out_state if out_state in ("ready", "error") else "",
+        output_detail=str(out_info.get("detail") or "")[:120],
     )
     out = list(known)
     for i, existing in enumerate(out):
@@ -99,6 +110,10 @@ def merge_follower_beacon(
                 or existing.available_profiles != rec.available_profiles
                 or existing.active_profile_id != rec.active_profile_id
                 or existing.status != "online"
+                or existing.output_name != rec.output_name
+                or existing.output_device != rec.output_device
+                or existing.output_status != rec.output_status
+                or existing.output_detail != rec.output_detail
             )
             out[i] = rec
             return out, changed
@@ -137,8 +152,10 @@ def matching_profile_links(
 class ClusterManager:
     """Manages LAN beacon advertising, discovery, leader polling, and follower commands."""
 
-    def __init__(self, config_store: ConfigStore, version_getter=None) -> None:
+    def __init__(self, config_store: ConfigStore, version_getter=None, renderers_getter=None) -> None:
         self._store = config_store
+        self._renderers_getter = renderers_getter or (lambda: None)
+        self._logged: dict[str, str] = {}  # follower uuid -> the status line last written to the log
         self._version_getter = version_getter or dict
         self._stop_event = threading.Event()
         self._beacon_thread: threading.Thread | None = None
@@ -147,6 +164,32 @@ class ClusterManager:
         self._lock = threading.Lock()
         self._other_leaders: dict[str, dict[str, Any]] = {}
         self._last_action_results: dict[str, dict[str, Any]] = {}
+
+    def self_summary(self, cfg: HydraConfig) -> dict[str, Any]:
+        """What this box tells the Leader about itself."""
+        try:
+            renderers = self._renderers_getter()
+        except Exception as exc:  # a status problem must not stop the beacon
+            logger.debug("[cluster] renderer status unavailable: %s", exc)
+            renderers = None
+        return build_self_summary(cfg, self._version_getter() or {}, renderers=renderers)
+
+    def log_follower(self, uid: str) -> None:
+        """Write a follower's status to this (Leader's) log: the first time it is heard, then on changes."""
+        rec = next((f for f in self._store.get().cluster.known_followers if f.uuid == uid), None)
+        if rec is None or rec.status != "online":
+            return
+        profs = ", ".join(str(p.get("name") or p.get("id", "")) for p in rec.available_profiles) or "none"
+        line = (
+            f"name='{rec.name}' ip={rec.ip}:{rec.port} version={rec.git_tag or rec.app_version or 'unknown'} "
+            f"status=online {describe_output(rec)} active={rec.active_profile_id or '-'} profiles=[{profs}]"
+        )
+        with self._lock:  # beacon thread and poll task both get here
+            if self._logged.get(uid) == line:
+                return
+            self._logged[uid] = line
+        level = logging.WARNING if rec.output_status == "error" else logging.INFO
+        logger.log(level, "[cluster] follower status: %s", line)
 
     def my_uuid(self) -> str:
         return get_node_uuid(self._store.get().system.node_uuid)
@@ -208,8 +251,7 @@ class ClusterManager:
                 try:
                     cfg = self._store.get()
                     if cfg.cluster.role in ("leader", "follower"):
-                        ver = self._version_getter() or {}
-                        summary = build_self_summary(cfg, ver)
+                        summary = self.self_summary(cfg)
                         raw = json.dumps(summary, separators=(",", ":")).encode("utf-8")
                         sock.sendto(raw, (CLUSTER_BEACON_GROUP, CLUSTER_BEACON_PORT))
                 except OSError:
@@ -281,27 +323,13 @@ class ClusterManager:
                 elif role == "follower":
                     cfg = self._store.get()
                     if cfg.cluster.role == "leader":
-                        was_known = any(f.uuid == uid for f in cfg.cluster.known_followers)
                         updated, changed = merge_follower_beacon(
                             cfg.cluster.known_followers, payload, sender_ip, now=now
                         )
                         cfg.cluster.known_followers = updated
                         if changed:
                             self._store.save(cfg)
-                            profs = ", ".join(
-                                str(p.get("name") or p.get("id", ""))
-                                for p in (payload.get("available_profiles") or [])
-                            ) or "none"
-                            logger.info(
-                                "[cluster] follower %s: name='%s' ip=%s:%s version=%s status=online active=%s profiles=[%s]",
-                                "updated" if was_known else "discovered",
-                                payload.get("name") or sender_ip,
-                                sender_ip,
-                                payload.get("port") or 8000,
-                                payload.get("git_tag") or payload.get("app_version") or "unknown",
-                                payload.get("active_profile_id") or "-",
-                                profs,
-                            )
+                        self.log_follower(uid)
         finally:
             try:
                 sock.close()
@@ -327,6 +355,7 @@ class ClusterManager:
                         )
                         cfg.cluster.known_followers = updated
                         changed = changed or ch
+                        self.log_follower(str(data.get("uuid") or ""))
                         continue
                 except Exception:
                     pass
@@ -335,6 +364,7 @@ class ClusterManager:
                     cfg.cluster.known_followers[i] = follower.model_copy(
                         update={"status": "offline"}
                     )
+                    self._logged.pop(follower.uuid, None)  # say its status again when it is back
                     logger.warning(
                         "[cluster] follower offline: name='%s' ip=%s:%d version=%s",
                         follower.name or follower.ip,
@@ -530,9 +560,8 @@ class ClusterManager:
 
     def get_status(self) -> dict[str, Any]:
         cfg = self._store.get()
-        ver = self._version_getter() or {}
         return {
-            "self": build_self_summary(cfg, ver),
+            "self": self.self_summary(cfg),
             "config": cfg.cluster.model_dump(),
             "followers": [f.model_dump() for f in cfg.cluster.known_followers],
             "conflicting_leaders": self.get_conflicting_leaders(),

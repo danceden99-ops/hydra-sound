@@ -71,8 +71,6 @@ def test_download_starts_with_header_and_keeps_log_lines(tmp_path, monkeypatch):
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
 
     with TestClient(app) as client:
-        handler = app.state.log_handler
-        handler.set_enabled(True)
         import logging
 
         logging.getLogger("app.test_marker").warning("marker line for download")

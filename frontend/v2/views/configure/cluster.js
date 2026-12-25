@@ -8,6 +8,24 @@ function profileName(profiles, id) {
   return hit ? hit.name : id || "\u2014";
 }
 
+// The follower's audio output: its name and Ready / Error (not shown as current while offline).
+function outputLine(f, online) {
+  if (!online) {
+    return h("div", { class: "muted small follower-output" }, f.output_name ? `Output (last seen): ${f.output_name}` : "Output: unknown while offline");
+  }
+  if (!f.output_status) {
+    return h("div", { class: "muted small follower-output" }, "Output: not reported (update this follower)");
+  }
+  const ok = f.output_status === "ready";
+  return h(
+    "div",
+    { class: "small follower-output" },
+    `Output: ${f.output_name} `,
+    h("span", { class: `badge ${ok ? "good" : "bad"}` }, ok ? "Ready" : "Error"),
+    ok || !f.output_detail ? null : h("span", {}, ` ${f.output_detail}`)
+  );
+}
+
 export function mount(el) {
   const root = h("div", { class: "blocks", id: "cluster-root" });
   clear(el, h("h2", {}, "Cluster Manager"), root);
@@ -233,6 +251,7 @@ export function mount(el) {
           h("strong", {}, f.name || f.ip),
           h("span", { class: `badge ${online ? "badge-good" : "badge-warn"}`, style: "margin-left:8px" }, online ? "Online" : "Offline"),
           h("div", { class: "muted small" }, addrEl, ` \u00b7 ${f.git_tag || f.app_version || "unknown version"}`),
+          outputLine(f, online),
           h("div", { class: "muted small" }, `Profiles: ${profs.length ? profs.map((p) => p.name).join(", ") : "none"} \u00b7 Active: ${profileName(profs, f.active_profile_id)}`)
         ),
         h("div", { class: "buttons" }, profSel, switchBtn, updateBtn, delBtn)

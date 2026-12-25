@@ -7,27 +7,34 @@ Read this with [SESSION.md](SESSION.md) when starting a fresh chat.
 
 ## Where things stand
 
-- `v7.0.1` is committed and pushed (`35ad56f`). The user creates the tag himself, then installs.
-- Nothing from `v7.0.0` / `v7.0.1` has been proven end to end on hardware: the line input through Hydra has not played on the real 16i16 since its fix.
+- `v7.0.1` is tagged and installed on the Master (`35ad56f`). Its built-in Latency Test passed on the real 16i16 in all three modes (2026-12-24), so the line input through Hydra works there.
+- **Unreleased, not committed (2026-12-25, user request):** the program log is now always kept in memory (last 2000 lines, about 0.4 MB); **Maintain → Logs & health → Keep the log on disk** (stored as `system.logging_enabled`) also writes it to `hydrasound.log`. Before this, "off" kept no log at all. Health events are now always logged. Tests and UI checks passed in the cloud; wait for the user's approval to commit.
+- **Unreleased, not committed (2026-12-25, user request):** the Cluster page shows each follower's audio output and Ready / Error (`app/network/output_status.py`); the Leader logs `follower status:` lines on change (errors as warnings). Followers must be updated to report it. It sees only whether the card is present and the AES67 receiver's status, not whether a DAC or amplifier is switched on. Not tried on hardware.
+- **Unreleased, not committed (2026-12-25, user request):** Home Assistant push has `sensor.<prefix>_profile` and a `profile` attribute; `docs/HOME_ASSISTANT_API_GUIDE.md` section 6 shows switching Music / Home Theater. Also fixed: the health sensor sent a whole object as its state. Not tried against a real Home Assistant.
+- **Unreleased, not committed (2026-12-25, user request):** `POST /api/remote/<action>` presses any IR action over the network (same handler as IR, `app/main.py`); `profile_cycle` now also updates linked followers. `docs/SOFABATON.md` explains the Sofabaton X2 setup. Not tried with a real X2. Run the full test suite before committing.
+- **Unreleased, not committed (2026-12-25, user request):** the downloaded log has a Latency section (`app/system/latency_report.py`): last Latency Test (kept in `latency_results.json` beside the config, from the next test on), live DAC rate/period/buffer, and output delays. **Reminder, later:** line input mode and each AES67 subwoofer's timing from the follower (needs followers to send more). Run the full test suite before committing.
+- Maintain -> Confidence Tests (v7.2.0, 2026-12-25): AES67 network loop and ADAT loop between Leader and a Follower (30 s / 5 min / 1 h). Code: `backend/app/system/confidence.py`. Both units need the release. The ADAT loop has not run on hardware (the follower has no second 16i16).
 - Master has a Scarlett 16i16 (4th Gen) and a Scarlett Solo (3rd Gen). The Solo is only there for the latency test.
 
-- **v7.1.0 (Audio Setup page) is committed and pushed** (approved 2026-12-24); the user creates the tag. Not yet run on the Pi. Data: `backend/app/layouts/`; page: `frontend/v2/views/configure/setup.js`; it saves only to `layouts.json` beside the config. No Switch button; no translator from a layout to Hydra settings yet.
+- **v7.1.0 (Audio Setup page) is released** (pushed and tagged 2026-12-24). Install it after the ADAT test; not yet run on the Pi. Data: `backend/app/layouts/`; page: `frontend/v2/views/configure/setup.js`; it saves only to `layouts.json` beside the config. No Switch button; no translator from a layout to Hydra settings yet.
 
 ## Do next, in order
 
-1. **After `v7.0.1` is installed:** run **Calibrate → Latency Test** (16i16 input 1 gain nearly all the way down, output knob all the way up; start with the single cable when asked). Ask for the log.
-2. **Then update** the local latency document (`docs/Hydra Sound Latency System Requirements and Specs.md` and `.docx`) with the measured values, and give the Yamaha distances and lip sync.
-3. **After `v7.1.0` is installed:** check **Configure → Audio Setup** against the real wiring. Then v7.2 (see project doc `claude/todo.md`; plan in `claude/system-plan.md`).
+1. **After `v7.1.0` is tagged and installed:** check **Configure → Audio Setup** against the real wiring.
+2. Then v7.2 (see project doc `claude/todo.md`; plan in `claude/system-plan.md`).
+3. **After the switch to the 16i16:** enter the Yamaha distances from section 6.1 of the local latency document and confirm them with the calibration helper. Not before.
 
 ## Measured latency (2026-12-24)
 
-16i16 line in to line out at 48 kHz, v7.0.1 engine settings run by a script, Solo's own delay (about 1 ms) removed. Confirm with the built-in test.
+Built-in Latency Test, `v7.0.1`, 16i16 line in to line out at 48 kHz, converters included, cable delay (1.08 ms) removed, five runs each, no chirps lost. Plain stereo: Room EQ and Multichannel off.
 
 | Mode | Hydra adds | AVR distance |
 |---|---|---|
-| Lowest | about 23 ms | 26 ft |
-| Low (movies) | about 39 ms | 44 ft |
-| Standard (music) | about 72 ms | 81 ft |
+| Lowest | 22.7 ms | 26 ft |
+| Low (movies) | 40.6 ms | 46 ft |
+| Standard (music) | 71.7 ms | 81 ft |
+
+The local latency document (`.md` and `.docx`) has these values, the Yamaha distances and lip sync.
 
 ## Still to check on hardware
 

@@ -21,13 +21,18 @@ def default_log_path() -> Path:
 
 
 class Rolling500FileHandler(logging.Handler):
-    """Keeps at most `max_entries` (default 2000) log lines using batched appends and periodic compaction."""
+    """Keeps the last `max_entries` (default 2000) log lines in memory, always (about 0.4 MB).
+
+    With `persistent` on they are also kept in a file that survives a restart, using batched appends
+    and periodic compaction so the SD card is written only a few times a minute. With it off nothing
+    is written to disk.
+    """
 
     def __init__(
         self,
         log_path: Path | None = None,
         max_entries: int = 2000,
-        enabled: bool = False,
+        persistent: bool = False,
         flush_batch: int = 25,
         flush_interval: float = 2.0,
         compact_slack: int = 500,
@@ -39,28 +44,31 @@ class Rolling500FileHandler(logging.Handler):
         self._flush_interval = max(0.1, flush_interval)
         self._compact_slack = max(0, compact_slack)
         self._lock = threading.Lock()
-        self._enabled = enabled
+        self._persistent = persistent
         self._lines: deque[str] = deque(maxlen=max_entries)
         self._pending: list[str] = []
         self._written_lines = 0
         self._last_flush = time.monotonic()
-        if self._enabled:
+        if self._persistent:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._load_existing()
 
-    def is_enabled(self) -> bool:
+    def is_persistent(self) -> bool:
         with self._lock:
-            return self._enabled
+            return self._persistent
 
-    def set_enabled(self, enabled: bool) -> None:
+    def set_persistent(self, persistent: bool) -> None:
+        """Switching on writes what is in memory now to the file; switching off stops writing (the file stays)."""
         with self._lock:
-            if not enabled and self._enabled:
+            if persistent == self._persistent:
+                return
+            if not persistent:
                 self._flush_locked()
-            self._enabled = enabled
-            if enabled:
-                self.log_path.parent.mkdir(parents=True, exist_ok=True)
-                if not self._lines:
-                    self._load_existing()
+                self._persistent = False
+                return
+            self._persistent = True
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self._write_locked()
 
     def _load_existing(self) -> None:
         if self.log_path.exists():
@@ -74,10 +82,10 @@ class Rolling500FileHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         try:
             with self._lock:
-                if not self._enabled:
-                    return
                 msg = self.format(record)
                 self._lines.append(msg)
+                if not self._persistent:
+                    return
                 self._pending.append(msg)
                 now = time.monotonic()
                 if (
@@ -109,14 +117,15 @@ class Rolling500FileHandler(logging.Handler):
 
     def flush(self) -> None:
         with self._lock:
-            if self._enabled:
+            if self._persistent:
                 self._flush_locked()
 
     def compact(self) -> None:
         """Trim the on-disk log file down to `max_entries`."""
         with self._lock:
-            self._pending.clear()
-            self._write_locked()
+            if self._persistent:
+                self._pending.clear()
+                self._write_locked()
 
     def close(self) -> None:
         try:
@@ -132,4 +141,5 @@ class Rolling500FileHandler(logging.Handler):
         with self._lock:
             self._lines.clear()
             self._pending.clear()
-            self._write_locked()
+            if self._persistent:
+                self._write_locked()

@@ -62,6 +62,7 @@ const FIELD_LABELS = {
   aes67_link_offset_ms: "AES67 link offset",
   sdp: "SDP",
   node_role: "Node role",
+  logging_enabled: "keep log on disk",
   verify_ssl: "verify TLS",
 };
 const humanize = (key) => FIELD_LABELS[key] || key.replace(/_/g, " ");

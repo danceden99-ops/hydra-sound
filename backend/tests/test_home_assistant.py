@@ -53,7 +53,12 @@ class TestHomeAssistantPush(unittest.TestCase):
         state = SimpleNamespace(
             config_store=SimpleNamespace(get=lambda: cfg),
             orchestrator=SimpleNamespace(stream=stream, renderers={}),
-            last_audio_health={"overall": "good", "xruns": {"total": 0}, "system": {"temperature_c": 45.0}, "camilladsp": {}, "issues": []},
+            last_audio_health={
+                "overall": {"level": "yellow", "issues": [{"message": "CPU usage 91.0%"}]},
+                "xruns": {"total": 2},
+                "temperature_c": 45.0,
+                "camilladsp": {"processing_load": 12.5},
+            },
             ptp_manager=ptp_mgr,
             slave_health=slave_health,
             aes67_tx=aes67_tx,
@@ -63,7 +68,21 @@ class TestHomeAssistantPush(unittest.TestCase):
         self.assertIn("media_player.hydrasound", entities)
         self.assertEqual(entities["media_player.hydrasound"]["state"], "playing")
         self.assertAlmostEqual(entities["media_player.hydrasound"]["attributes"]["volume_level"], 0.4)
-        self.assertEqual(entities["sensor.hydrasound_health"]["state"], "good")
+        health = entities["sensor.hydrasound_health"]
+        self.assertEqual(health["state"], "degraded")
+        self.assertEqual(health["attributes"]["issues"], ["CPU usage 91.0%"])
+        self.assertEqual(health["attributes"]["camilladsp_load"], 12.5)
+        self.assertEqual(health["attributes"]["temp_c"], 45.0)
+        # Profiles are off by default.
+        self.assertEqual(entities["sensor.hydrasound_profile"]["state"], "off")
+
+        cfg.profiles.enabled = True
+        cfg.profiles.active_id = "home_theater"
+        entities = dict(build_ha_entities(state))
+        profile = entities["sensor.hydrasound_profile"]
+        self.assertEqual(profile["state"], "home_theater")
+        self.assertEqual(profile["attributes"]["profile_name"], "Home Theater")
+        self.assertEqual(entities["media_player.hydrasound"]["attributes"]["profile"], "home_theater")
         self.assertEqual(entities["sensor.hydrasound_dba"]["state"], "active")
         self.assertEqual(entities["sensor.hydrasound_dba"]["attributes"]["slave_aes67_status"], "connected")
 
@@ -96,6 +115,6 @@ class TestHomeAssistantPush(unittest.TestCase):
             res2 = asyncio.run(pusher.push_once())
 
         self.assertTrue(res1["ok"])
-        self.assertEqual(res1["pushed"], 1)
+        self.assertEqual(res1["pushed"], 2)  # media player and profile
         self.assertTrue(res2["ok"])
         self.assertEqual(res2["pushed"], 0)

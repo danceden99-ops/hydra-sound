@@ -343,6 +343,8 @@ class RenderersConfig(BaseModel):
 
 class SystemConfig(BaseModel):
     github_repo: str = "danceden99-ops/hydra-sound"
+    # Stored name kept for saved configs. Meaning: also keep the program log in a file on disk.
+    # The last 2000 lines are always kept in memory, whatever this says.
     logging_enabled: bool = False
     # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
     volatile_journal: bool = True
@@ -517,6 +519,11 @@ class ClusterFollowerRecord(BaseModel):
     active_profile_id: str = ""
     status: Literal["online", "offline"] = "offline"
     last_seen: float = 0.0
+    # The follower's audio output (empty from a follower too old to report it).
+    output_name: str = ""
+    output_device: str = ""
+    output_status: Literal["", "ready", "error"] = ""
+    output_detail: str = ""
 
 
 class ClusterConfig(BaseModel):

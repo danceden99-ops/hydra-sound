@@ -202,7 +202,7 @@ def test_rolling_500_log_handler(tmp_path: Path) -> None:
     import logging
 
     log_file = tmp_path / "hydrasound.log"
-    handler = Rolling500FileHandler(log_path=log_file, max_entries=500, enabled=True, compact_slack=0)
+    handler = Rolling500FileHandler(log_path=log_file, max_entries=500, persistent=True, compact_slack=0)
     handler.setFormatter(logging.Formatter("%(message)s"))
     test_logger = logging.getLogger("hydra_test_500")
     test_logger.setLevel(logging.INFO)
@@ -217,6 +217,67 @@ def test_rolling_500_log_handler(tmp_path: Path) -> None:
         assert lines[-1] == "entry-599"
     finally:
         test_logger.removeHandler(handler)
+
+
+def test_log_is_kept_in_memory_and_only_optionally_on_disk(tmp_path: Path) -> None:
+    import logging
+
+    log_file = tmp_path / "hydrasound.log"
+    handler = Rolling500FileHandler(log_path=log_file, max_entries=100)  # default: memory only
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    lg = logging.getLogger("hydra_test_memory")
+    lg.setLevel(logging.INFO)
+    lg.addHandler(handler)
+    try:
+        for i in range(150):
+            lg.info("line-%d", i)
+        handler.flush()
+        assert not handler.is_persistent()
+        assert not log_file.exists()  # nothing written to disk
+        assert handler.get_lines()[0] == "line-50" and handler.get_lines()[-1] == "line-149"
+
+        handler.set_persistent(True)  # what is in memory goes to the file, new lines follow
+        lg.info("line-150")
+        handler.flush()
+        assert log_file.read_text(encoding="utf-8").splitlines()[-2:] == ["line-149", "line-150"]
+        assert len(log_file.read_text(encoding="utf-8").splitlines()) == 101  # trimmed later, as before
+
+        handler.set_persistent(False)  # stops writing, memory goes on
+        lg.info("line-151")
+        handler.flush()
+        assert "line-151" not in log_file.read_text(encoding="utf-8")
+        assert handler.get_lines()[-1] == "line-151"
+
+        handler.clear()  # memory only: the file is left alone
+        assert handler.get_lines() == []
+        assert "line-150" in log_file.read_text(encoding="utf-8")
+    finally:
+        lg.removeHandler(handler)
+        handler.close()
+
+
+def test_persistent_log_is_read_back_at_start(tmp_path: Path) -> None:
+    log_file = tmp_path / "hydrasound.log"
+    log_file.write_text("old-1\nold-2\n", encoding="utf-8")
+    assert Rolling500FileHandler(log_path=log_file).get_lines() == []  # memory only: the file is not read
+    assert Rolling500FileHandler(log_path=log_file, persistent=True).get_lines() == ["old-1", "old-2"]
+
+
+def test_log_page_data_without_enabling_anything(tmp_path: Path, monkeypatch) -> None:
+    import logging
+
+    from app.main import app
+
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    with TestClient(app) as client:
+        logging.getLogger("app.test_marker").warning("kept without a file")
+        res = client.get("/api/system/logs").json()
+        assert res["persistent"] is False
+        assert any("kept without a file" in ln for ln in res["lines"])
+        assert not (tmp_path / "hydrasound.log").exists()
+        client.put("/api/config/system", json={"logging_enabled": True})
+        assert client.get("/api/system/logs").json()["persistent"] is True
+        assert "kept without a file" in (tmp_path / "hydrasound.log").read_text(encoding="utf-8")
 
 
 def test_usb_identity_reconciliation(monkeypatch) -> None:
@@ -1027,7 +1088,7 @@ def test_speedtest_results_written_to_log(tmp_path: Path) -> None:
         throughput_stats,
     )
 
-    handler = Rolling500FileHandler(log_path=tmp_path / "hydrasound.log", max_entries=50, enabled=True)
+    handler = Rolling500FileHandler(log_path=tmp_path / "hydrasound.log", max_entries=50)
     handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.addHandler(handler)

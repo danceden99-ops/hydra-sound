@@ -770,8 +770,10 @@ async def get_cluster_self(request: Request) -> dict:
 
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
-    ver = getattr(state, "cluster_version_info", {}) or {}
-    return build_self_summary(cfg, ver)
+    cm = getattr(state, "cluster_manager", None)
+    if cm is not None:
+        return cm.self_summary(cfg)
+    return build_self_summary(cfg, getattr(state, "cluster_version_info", {}) or {})
 
 
 @router.get("/cluster/status")

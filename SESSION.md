@@ -2,11 +2,23 @@
 
 **Updated:** 2026-12-24  
 **Latest Release Tag:** `v7.0.1`  
-**Master has a Scarlett 16i16 (4th Gen)**, plus a Scarlett Solo (3rd Gen) cabled to it for the latency test only. `v7.0.1` is pushed (`35ad56f`), waiting for the user's tag and install. Next steps: [HANDOFF.md](HANDOFF.md).
+**Master has a Scarlett 16i16 (4th Gen)**, plus a Scarlett Solo (3rd Gen) cabled to it for the latency test only. `v7.0.1` is installed; its Latency Test measured Standard 71.7 ms, Low 40.6 ms, Lowest 22.7 ms (line in to line out, 48 kHz, 2026-12-24). Next steps: [HANDOFF.md](HANDOFF.md).
 
 ---
 
-**v7.1.0 (Audio Setup page) is committed and pushed**, waiting for the user's tag. It shows and saves layouts only. Not yet seen on the Pi.
+**Unreleased (not committed): the program log is always kept in memory; "Keep the log on disk" is the optional file** (`app/system/logger.py`, `system.logging_enabled`).
+
+**Unreleased (not committed): followers report their audio output and Ready / Error** (Cluster page and Leader log; `app/network/output_status.py`).
+
+**Unreleased (not committed): Home Assistant profile sensor, profile-switching examples in the guide, health sensor fix.**
+
+**Unreleased (not committed): network remote buttons `/api/remote/<action>` and `docs/SOFABATON.md`.**
+
+**Unreleased (not committed): latency section in the downloaded log.**
+
+Maintain -> Confidence Tests (v7.2.0, 2026-12-25): AES67 network loop and ADAT loop between Leader and a Follower (30 s / 5 min / 1 h). Code: `backend/app/system/confidence.py`. Both units need the release. The ADAT loop has not run on hardware (the follower has no second 16i16).
+
+**v7.1.0 (Audio Setup page) is released** (tagged by the user). It shows and saves layouts only. Not yet seen on the Pi.
 
 ---
 

@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.config import HydraConfig
+from app.network.output_status import describe_output
 from app.renderers.base import RendererAdapter
 
 OS_RELEASE = Path("/etc/os-release")
@@ -170,7 +171,7 @@ def build_log_header(
             lines.append(
                 f"#   follower: {f.name or f.ip} ({f.ip}:{f.port}) | status={f.status} | "
                 f"version={f.git_tag or f.app_version or 'unknown'} | "
-                f"active={f.active_profile_id or '-'} | profiles=[{prof_names}]"
+                f"active={f.active_profile_id or '-'} | profiles=[{prof_names}] | {describe_output(f)}"
             )
     lines.append("# ===========================")
     return lines

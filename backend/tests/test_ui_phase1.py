@@ -216,6 +216,7 @@ def test_manifest_dba_slave_profile(tmp_path, monkeypatch) -> None:
         "maintain/updates",
         "maintain/backup",
         "maintain/logs",
+            "maintain/confidence",
         "maintain/system",
     ]
     feats = _features(m)
@@ -238,6 +239,7 @@ def test_manifest_aes67_bridge_profile(tmp_path, monkeypatch) -> None:
         "maintain/updates",
         "maintain/backup",
         "maintain/logs",
+            "maintain/confidence",
         "maintain/system",
     ]
     feats = _features(m)

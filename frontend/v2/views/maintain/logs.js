@@ -123,8 +123,8 @@ export function mount(el) {
     clear(target, block({
       id: "logging",
       title: "Program log",
-      summary: value("system.logging_enabled") ? "Kept in a file" : "Kept in memory only",
-      basic: [toggle("@system.logging_enabled", "Keep a log file", { hint: "Off keeps the log in memory only, which spares the SD card. Turn it on when you are chasing a problem." })],
+      summary: value("system.logging_enabled") ? "In memory and on disk" : "In memory only",
+      basic: [toggle("@system.logging_enabled", "Keep the log on disk", { hint: "Hydra always keeps the last 2000 lines in memory (about 0.4 MB). Turn this on to also keep them in a file that survives a restart or a crash. It writes to the SD card every few seconds, so leave it off unless you are chasing a problem." })],
     }));
   }
   buildSettings();

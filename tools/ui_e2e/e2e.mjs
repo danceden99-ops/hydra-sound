@@ -351,10 +351,10 @@ async function newPage(opts = {}) {
   await page.waitForFunction(() => /lines/.test(document.querySelector("#log-meta").textContent));
   ok("logs: viewer loads", true, await page.textContent("#log-meta"));
   await page.locator('#block-logging .field[data-path$="logging_enabled"] .slider').click();
-  ok("logs: logging toggle goes through the Apply bar", (await page.textContent("#applybar")).includes("logging enabled"));
+  ok("logs: logging toggle goes through the Apply bar", (await page.textContent("#applybar")).includes("keep log on disk"));
   await page.click("#apply-btn");
   await page.waitForFunction(() => document.querySelector("#applybar").hidden);
-  ok("logs: logging enabled applied (system section)", (await getCfg()).system.logging_enabled === true);
+  ok("logs: keep log on disk applied (system section)", (await getCfg()).system.logging_enabled === true);
   await page.locator('#block-logging .field[data-path$="logging_enabled"] .slider').click();
   await page.click("#apply-btn");
   await page.waitForFunction(() => document.querySelector("#applybar").hidden);

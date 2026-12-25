@@ -40,6 +40,11 @@ Assuming the default prefix `hydrasound` on Master (and `hydrasound_slave` on Sl
   - `sample_rate_hz`, `bit_depth`, `output_format`
   - `room_eq_preset`: Active Room EQ / FIR preset name or `"Off"`
   - `node_role`: `standalone` | `master` | `slave_dba`
+  - `profile`: active DSP profile ID, or `"off"`
+
+### `sensor.hydrasound_profile`
+- **State:** active DSP profile ID (`music`, `home_theater`, or your own), or `off` while profiles are disabled
+- **Attributes:** `profile_name`, `available_profiles`
 
 ### `sensor.hydrasound_health`
 - **State:** `good` | `degraded` | `problem`
@@ -74,6 +79,8 @@ Base URL: `http://<HYDRA_IP>:8000` (all endpoints below are unauthenticated LAN 
 | Inspect CamillaDSP filters | `GET /api/audio/camilladsp/inspect` | Returns active pipeline, sample rate, and filter list |
 | Set volume (`0–100`) | `POST /api/volume/set` | `{"volume": 45}` (clamped to `max_volume`) |
 | Toggle mute | `POST /api/volume/mute` | No body required |
+| List profiles & active one | `GET /api/v2/profiles` | Profile IDs, names and status |
+| Switch DSP profile | `POST /api/v2/profiles/activate` | `{"id": "home_theater"}`; `409` if profiles are off or the ID is unknown. See section 6 |
 | Release active stream lock | `POST /api/stream/release` | Frees the DAC from the current renderer |
 | Reset XRUN counter | `POST /api/diagnostics/xruns/reset` | Clears XRUN count |
 | Apply DBA to Master & Slave | `POST /api/dba/apply` | Enables DBA, starts `AES67 TX`, pushes profile to Slave |
@@ -280,4 +287,106 @@ cards:
         tap_action:
           action: perform-action
           perform_action: rest_command.hydra_dba_clear
+```
+
+---
+
+## 6. Switching Profiles (Music / Home Theater)
+
+A Home Assistant script can switch Hydra Sound between its DSP profiles.
+
+**Before you start**
+1. In Hydra, turn profiles on: **Configure → Output & DSP**. They are off by default, and while off the call is refused (`409`).
+2. Send the call to the **Master (Leader)**. Followers switch with it only if you added profile linkage rules on **Configure → Cluster Manager**.
+3. No token is needed. Any device on your network can make this call.
+
+The built-in profile IDs are `music` and `home_theater`. To see yours, open `http://<HYDRA_IP>:8000/api/v2/profiles`.
+
+Choosing the analog or S/PDIF line input in Hydra can also change the profile (by default to Home Theater).
+
+### `configuration.yaml`
+
+If you already have a `rest_command:` section, add `hydra_profile` under it; YAML allows each top-level key once.
+
+```yaml
+rest_command:
+  hydra_profile:
+    url: "http://192.168.121.158:8000/api/v2/profiles/activate"
+    method: POST
+    content_type: "application/json"
+    payload: '{"id": "{{ profile }}"}'
+```
+
+### `scripts.yaml`
+
+```yaml
+hydra_music:
+  alias: "Hydra: Music"
+  icon: mdi:music
+  sequence:
+    - action: rest_command.hydra_profile
+      data:
+        profile: music
+
+hydra_home_theater:
+  alias: "Hydra: Home Theater"
+  icon: mdi:theater
+  sequence:
+    - action: rest_command.hydra_profile
+      data:
+        profile: home_theater
+```
+
+Restart Home Assistant after editing, then run the scripts from **Settings → Automations & scenes → Scripts**.
+
+### `automations.yaml` (optional)
+
+Switch with the TV. Replace `media_player.tv` with your TV or AVR entity.
+
+```yaml
+- alias: "Hydra: Home Theater when the TV turns on"
+  triggers:
+    - trigger: state
+      entity_id: media_player.tv
+      from: "off"
+  conditions:
+    - condition: template
+      value_template: "{{ trigger.to_state.state not in ['off', 'unavailable', 'unknown'] }}"
+  actions:
+    - action: script.hydra_home_theater
+
+- alias: "Hydra: Music when the TV turns off"
+  triggers:
+    - trigger: state
+      entity_id: media_player.tv
+      to: "off"
+  actions:
+    - action: script.hydra_music
+```
+
+### Dashboard buttons
+
+The last row shows the active profile. It needs the REST push from section 1.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: horizontal-stack
+    cards:
+      - type: button
+        name: Music
+        icon: mdi:music
+        tap_action:
+          action: perform-action
+          perform_action: script.hydra_music
+      - type: button
+        name: Home Theater
+        icon: mdi:theater
+        tap_action:
+          action: perform-action
+          perform_action: script.hydra_home_theater
+  - type: entities
+    entities:
+      - entity: sensor.hydrasound_profile
+        name: Active profile
 ```
