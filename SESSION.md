@@ -18,6 +18,8 @@
 
 Maintain -> Confidence Tests (v7.2.0, 2026-12-25): AES67 network loop and ADAT loop between Leader and a Follower (30 s / 5 min / 1 h). Code: `backend/app/system/confidence.py`. Both units need the release. The ADAT loop has not run on hardware (the follower has no second 16i16).
 
+**ADAT loopback PASSED (2026-12-25):** 10 h on the Master's 16i16, 24 bit / 96 kHz S/MUX, 4 channels, spare 35 ft Toslink (same brand and length as in the wall): 0 wrong samples, jumps, signal losses or USB/Pi errors; loop adds 15 samples (0.16 ms). Script: `scripts/adat_loopback_test.py`. In the wall: 1 coax and 2 Toslink (one Toslink idle, not yet proven: move the 6i6 to nanoDIGI link onto it before buying the second 16i16).
+
 **v7.1.0 (Audio Setup page) is released** (tagged by the user). It shows and saves layouts only. Not yet seen on the Pi.
 
 ---
