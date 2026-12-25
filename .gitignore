@@ -16,26 +16,5 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Local docs
-docs/RPI sound optimizations.docx
-docs/intel_linux_binaries_option.md
-docs/AES67_router_switch_configuration.md
-docs/SESSION_HANDOFF.md
-docs/Hydra Sound Multichannel Enhancement Architecture.md
-docs/UI_V2_IMPLEMENTATION_HANDOFF.md
-docs/Hydra Sound UI Architecture Recommendations.docx
-docs/Hydra Sound UI v2 — model choice by phase.xlsx
-docs/Hydra Sound Latency System Requirements and Specs.md
-docs/Hydra Sound Latency System Requirements and Specs.docx
-docs/screenshots/
-docs/http___192.168.121.199_Setup_.htm
-docs/scarlett_16i16_4th_gen_user_guide_v1.1_en.pdf
-docs/Hydra Sound Memory Utilization Summary.md
-docs/*.gdoc
-docs/code-audit-prompt.md
-docs/Hydra_Sound_Multichannel_Enhancement_Architecture.md
-docs/RELEASE_NOTES_*.md
-HANDOFF.md
-SESSION.md
-Claude outputs/
+# Temporary files
 *.tmp
