@@ -6,6 +6,8 @@
 
 ---
 
+**v7.3 (built 2026-12-25, not released, not on hardware):** mono and speaker EQ per output, low-cut mute, fixed movie level while the line input plays, mute and fade-in at every input / profile change. Tests: `backend/tests/test_v73.py`, `tools/ui_e2e/speaker.mjs`.
+
 **In v7.2.0: the program log is always kept in memory; "Keep the log on disk" is the optional file** (`app/system/logger.py`, `system.logging_enabled`).
 
 **In v7.2.0: followers report their audio output and Ready / Error** (Cluster page and Leader log; `app/network/output_status.py`).

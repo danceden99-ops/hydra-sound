@@ -26,19 +26,80 @@ class ProfileSwitcher:
         self._lock = asyncio.Lock()
         self._reactivating = False  # a manual switch is restarting the line input itself
         self.last_reason = ""
+        self._input_hold = False  # muted while a line input is being selected or released
+        volume = getattr(state, "volume_controller", None)
+        if volume is not None:
+            volume.level_rule = self._volume_rule
+
+    # ------------------------------------------------------------------ mute, change, fade in
+    def _input_live(self) -> bool:
+        usb_in = self._usb_in()
+        return bool(usb_in is not None and getattr(usb_in, "active_routing", False))
+
+    def _volume_rule(self, vol_cfg) -> None:
+        """Run before every volume change: keep a fixed level, drop it once the input is gone."""
+        cfg: HydraConfig = self.state.config_store.get()
+        if cfg.profiles.own_volume is None:
+            return
+        if not self.state.volume_controller.held and not self._input_live():
+            # The input ended without a release (stream lock released, input disabled, unplugged).
+            prof.set_input_live(cfg, False)
+            vol_cfg.current_volume = cfg.volume.current_volume
+            self.state.config_store.save(cfg)
+            return
+        level = prof.fixed_level(cfg)
+        if level is not None:
+            vol_cfg.current_volume = level
+
+    async def _begin_change(self) -> None:
+        volume = getattr(self.state, "volume_controller", None)
+        if volume is not None:
+            cfg = self.state.config_store.get()
+            await volume.begin_change(cfg.audio, cfg.volume)
+
+    async def _end_change(self) -> None:
+        """Settle the fixed level for what now plays, then fade in."""
+        cfg: HydraConfig = self.state.config_store.get()
+        try:
+            if prof.set_input_live(cfg, self._input_live()):
+                self.state.config_store.save(cfg)
+        finally:  # never stay muted
+            volume = getattr(self.state, "volume_controller", None)
+            if volume is not None:
+                await volume.end_change(cfg.audio, cfg.volume)
+
+    async def refresh_level(self) -> None:
+        """A profile's fixed volume was edited: put it into effect now."""
+        try:
+            await self._begin_change()
+        finally:
+            await self._end_change()
 
     # ------------------------------------------------------------------ helpers
     def _usb_in(self):
         return self.state.orchestrator.renderers.get("usb_input")
 
-    async def _save_switch(self, target_id: str, reason: str) -> HydraConfig | None:
+    def _changes_something(self, cfg: HydraConfig, target_id: str, live: bool) -> bool:
+        if not cfg.profiles.enabled:
+            return False
+        if cfg.profiles.active_id != target_id:
+            return True
+        return prof.set_input_live(cfg.model_copy(deep=True), live)
+
+    async def _save_switch(self, target_id: str, reason: str, live: bool) -> HydraConfig | None:
         """Switch in the stored config. Returns the new config, or None when nothing changed."""
         store = self.state.config_store
         cur: HydraConfig = store.get()
-        if not cur.profiles.enabled or cur.profiles.active_id == target_id:
+        if not self._changes_something(cur, target_id, live):
             return None
         old_id = cur.profiles.active_id
-        new, changes = prof.switch(cur, target_id)
+        if old_id != target_id:
+            new, changes = prof.switch(cur, target_id)
+        else:
+            new, changes = cur.model_copy(deep=True), []
+        if prof.set_input_live(new, live):
+            level = prof.fixed_level(new)
+            changes.append(f"volume fixed at {level}%" if level is not None else f"volume back to {new.volume.current_volume}%")
         store.save(new)
         self.last_reason = reason
         logger.info(
@@ -98,6 +159,16 @@ class ProfileSwitcher:
 
         Returns the config to continue with (the switched one, or ``cfg`` unchanged).
         """
+        if event == "settled":  # the input is now selected or released
+            stale = cfg.profiles.own_volume is not None and not self._input_live()
+            volume = getattr(self.state, "volume_controller", None)
+            if not self._input_hold:
+                if not stale or (volume is not None and volume.held):
+                    return cfg
+                await self._begin_change()
+            self._input_hold = False
+            await self._end_change()
+            return self.state.config_store.get()
         if self._reactivating or not cfg.profiles.enabled:
             return cfg
         async with self._lock:
@@ -107,10 +178,17 @@ class ProfileSwitcher:
             else:
                 target = cfg.profiles.default_id
                 reason = "line input released"
-            new = await self._save_switch(target, reason)
+            live = event == "input"
+            if not self._changes_something(self.state.config_store.get(), target, live):
+                return cfg
+            if not self._input_hold:
+                self._input_hold = True
+                await self._begin_change()
+            switched = cfg.profiles.active_id != target
+            new = await self._save_switch(target, reason, live)
             if new is None:
                 return cfg
-            if event == "input":
+            if event == "input" and switched:
                 # The streaming path (alsa_cdsp template, asound.conf with/without the DBA tee)
                 # must match the new profile before the input bridge opens hydra_dba_out.
                 self.state.orchestrator.pipeline.apply(new.audio, new.volume, eq_cfg=new.eq)
@@ -133,20 +211,24 @@ class ProfileSwitcher:
             # the second one would restart the live input once more.
             if self.state.config_store.get().profiles.active_id == target_id:
                 return {"ok": True, "active_id": target_id, "changed": False}
-            if live_input:
-                self._reactivating = True
-                try:
-                    await usb_in.deactivate_routing(cfg, self.state.orchestrator)
-                    new = await self._save_switch(target_id, reason)
-                    res = await self._reactivate_input(new or self.state.config_store.get())
-                finally:
-                    self._reactivating = False
-                if not res.get("ok"):
-                    return {"ok": False, "error": f"Profile switched, but the input did not restart: {res.get('error')}"}
-            else:
-                new = await self._save_switch(target_id, reason)
-                if new is not None:
-                    await self._reapply_streaming(new)
+            try:
+                await self._begin_change()
+                if live_input:
+                    self._reactivating = True
+                    try:
+                        await usb_in.deactivate_routing(cfg, self.state.orchestrator)
+                        new = await self._save_switch(target_id, reason, True)
+                        res = await self._reactivate_input(new or self.state.config_store.get())
+                    finally:
+                        self._reactivating = False
+                    if not res.get("ok"):
+                        return {"ok": False, "error": f"Profile switched, but the input did not restart: {res.get('error')}"}
+                else:
+                    new = await self._save_switch(target_id, reason, False)
+                    if new is not None:
+                        await self._reapply_streaming(new)
+            finally:
+                await self._end_change()
         return {"ok": True, "active_id": target_id, "changed": True}
 
     async def cycle(self, reason: str = "IR key") -> dict:
@@ -160,16 +242,20 @@ class ProfileSwitcher:
         """The active profile's settings were edited on the profiles page: make them take effect."""
         cfg: HydraConfig = self.state.config_store.get()
         usb_in = self._usb_in()
-        if usb_in is not None and getattr(usb_in, "active_routing", False):
-            async with self._lock:
-                self._reactivating = True
-                try:
-                    await usb_in.deactivate_routing(cfg, self.state.orchestrator)
-                    await self._reactivate_input(self.state.config_store.get())
-                finally:
-                    self._reactivating = False
-        else:
-            await self._reapply_streaming(cfg)
+        try:
+            await self._begin_change()
+            if usb_in is not None and getattr(usb_in, "active_routing", False):
+                async with self._lock:
+                    self._reactivating = True
+                    try:
+                        await usb_in.deactivate_routing(cfg, self.state.orchestrator)
+                        await self._reactivate_input(self.state.config_store.get())
+                    finally:
+                        self._reactivating = False
+            else:
+                await self._reapply_streaming(cfg)
+        finally:
+            await self._end_change()
         logger.info("DSP profile settings applied (%s): %s", reason, prof.summary(self.state.config_store.get()))
 
     async def _reactivate_input(self, cfg: HydraConfig) -> dict:

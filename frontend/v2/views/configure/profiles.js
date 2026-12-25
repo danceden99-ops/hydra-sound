@@ -61,6 +61,7 @@ export function mountProfiles(host) {
           resample_enabled: p.resample_enabled,
           resample_rate: p.resample_rate,
           dba_rear_enabled: p.dba_rear_enabled,
+          fixed_volume: p.fixed_volume ?? null,
         })),
       };
       const res = await put("/api/v2/profiles", body);
@@ -118,6 +119,11 @@ export function mountProfiles(host) {
               return cb;
             })())
           : null,
+        h("td", {}, (() => {
+          const inp = h("input", { type: "number", min: 0, max: 100, step: 1, value: p.fixed_volume ?? "", placeholder: "off", style: "width:80px;", "aria-label": `Fixed volume in ${p.name}` });
+          inp.addEventListener("change", () => edit((d) => { d.profiles[i].fixed_volume = inp.value === "" ? null : Math.max(0, Math.min(100, Math.round(Number(inp.value)))); }));
+          return inp;
+        })()),
         h(
           "td",
           {},
@@ -167,7 +173,7 @@ export function mountProfiles(host) {
                 h("label", { class: "field" }, h("span", { class: "field-label" }, "Streaming sources use", help("Also used after a line input is released, and at startup.")), selectEl(ids, draft.default_id, (v) => edit((d) => { d.default_id = v; }), { id: "prof-default" })),
                 ...inputs,
                 h("table", { class: "proftable" },
-                  h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Latency"), h("th", {}, "Resampling"), dbaMaster ? h("th", {}, "Rear DBA sub") : null, h("th", {}, ""))),
+                  h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Latency"), h("th", {}, "Resampling"), dbaMaster ? h("th", {}, "Rear DBA sub") : null, h("th", {}, "Fixed volume %", help("Movie level. While the line / S/PDIF input plays in this profile the volume stays here and the Hydra volume control does not change it (mute still works). Set the loudness on the AVR. Empty: your normal volume.")), h("th", {}, ""))),
                   h("tbody", {}, rows)),
                 addBtn,
                 (active.warnings || []).length ? h("ul", { class: "note warn" }, active.warnings.map((w) => h("li", {}, w))) : null,

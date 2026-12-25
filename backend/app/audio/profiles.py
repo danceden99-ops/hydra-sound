@@ -18,6 +18,7 @@ app.audio.profile_switch.
 
 from __future__ import annotations
 
+from app.audio.camilladsp import get_effective_max_volume
 from app.audio.latency import describe
 from app.config import (
     DBA_REAR_PROFILE_FIELDS,
@@ -118,6 +119,42 @@ def _eq_label(cfg: HydraConfig, enabled: bool, preset_id: str | None) -> str:
     return f"'{p.name}'{fir}"
 
 
+def fixed_level(cfg: HydraConfig) -> int | None:
+    """The volume (percent) in force now because the active profile fixes it, else None."""
+    pc = cfg.profiles
+    if not pc.enabled or pc.own_volume is None:
+        return None
+    p = pc.get(pc.active_id)
+    if p is None or p.fixed_volume is None or cfg.volume.mode == "disabled":
+        return None
+    return min(p.fixed_volume, get_effective_max_volume(cfg.volume))
+
+
+def hold_fixed_volume(cfg: HydraConfig) -> None:
+    level = fixed_level(cfg)
+    if level is not None:
+        cfg.volume.current_volume = level
+
+
+def set_input_live(cfg: HydraConfig, live: bool) -> bool:
+    """Put the fixed volume in force, or give the user's volume back (in place). True if changed.
+
+    It is in force only while the line input plays in a profile that has one, so streaming can
+    never start at the movie level.
+    """
+    pc = cfg.profiles
+    p = pc.get(pc.active_id)
+    before = (pc.own_volume, cfg.volume.current_volume)
+    if live and pc.enabled and p is not None and p.fixed_volume is not None and cfg.volume.mode != "disabled":
+        if pc.own_volume is None:
+            pc.own_volume = cfg.volume.current_volume
+        hold_fixed_volume(cfg)
+    elif pc.own_volume is not None:
+        cfg.volume.current_volume = min(pc.own_volume, get_effective_max_volume(cfg.volume))
+        pc.own_volume = None
+    return (pc.own_volume, cfg.volume.current_volume) != before
+
+
 def switch(cfg: HydraConfig, target_id: str) -> tuple[HydraConfig, list[str]]:
     """A new config with ``target_id`` active (the current settings captured into the old profile)."""
     pc = cfg.profiles
@@ -151,6 +188,15 @@ def next_profile_id(cfg: HydraConfig) -> str:
 def warnings(cfg: HydraConfig) -> list[str]:
     """Plain-language problems with the active profile (FIR with short blocks, ...)."""
     out: list[str] = []
+    active = cfg.profiles.get(cfg.profiles.active_id)
+    if active is not None and active.fixed_volume is not None:
+        if cfg.volume.mode == "disabled":
+            out.append(f"'{active.name}' has a fixed volume, but Volume is Disabled, so Hydra cannot set it.")
+        elif active.fixed_volume > get_effective_max_volume(cfg.volume):
+            out.append(
+                f"'{active.name}' has a fixed volume of {active.fixed_volume}%, above the maximum volume: "
+                f"{get_effective_max_volume(cfg.volume)}% is used."
+            )
     mode = cfg.audio.latency_mode
     if mode != "standard":
         for bus in cfg.outputs:
@@ -184,6 +230,7 @@ def status(cfg: HydraConfig) -> dict:
         "active_id": pc.active_id,
         "name": p.name if p else pc.active_id,
         "latency_mode": cfg.audio.latency_mode,
+        "fixed_volume": fixed_level(cfg),
         "profiles": [{"id": x.id, "name": x.name} for x in pc.profiles],
         "warnings": warnings(cfg) if pc.enabled else [],
     }

@@ -24,11 +24,12 @@ from app.config import (
     HydraConfig,
     MultichannelConfig,
     OutputBusConfig,
+    SpeakerEQ,
 )
 from app.settings_index import settings_index
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 router = APIRouter(prefix="/api/v2", tags=["v2"])
 logger = logging.getLogger(__name__)
@@ -375,6 +376,8 @@ class MultichannelBusUpdate(BaseModel):
     xo_lowpass: CrossoverFilter = CrossoverFilter()
     safety_cap_uf: float = 0.0
     driver_impedance_ohms: float = 4.0
+    mono: bool = False
+    speaker_eq: SpeakerEQ = Field(default_factory=SpeakerEQ)
 
 
 class MultichannelUpdateRequest(BaseModel):
@@ -395,6 +398,11 @@ def _merge_multichannel(cfg: HydraConfig, body: MultichannelUpdateRequest) -> Hy
         data.update({k: getattr(upd, k) for k in fields})
         for k in ("xo_highpass", "xo_lowpass"):
             data[k] = getattr(upd, k).model_dump()
+        # The speaker's own settings: a client that does not send them leaves them as saved.
+        if "mono" in upd.model_fields_set:
+            data["mono"] = upd.mono
+        if "speaker_eq" in upd.model_fields_set:
+            data["speaker_eq"] = upd.speaker_eq.model_dump()
         # A bus that just joined a crossover starts muted: the user unmutes it once its
         # crossover filter is set (and the drivers are wired), whatever the client sent.
         was_role = current[upd.id].crossover_role if upd.id in current else "none"
@@ -463,7 +471,8 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     clock = await sync_multichannel_runtime(state, cfg) if (cfg.multichannel.enabled or was_on) else {}
     safety = mc_audio.crossover_safety(cfg)
     for s in safety:
-        logger.error("Crossover protection: %s (%s) is MUTED: %s.", s["name"], s["role"], s["reason"])
+        what = "Speaker" if s.get("kind") == "low_cut" else "Crossover"
+        logger.error("%s protection: %s (%s) is MUTED: %s.", what, s["name"], s["role"], s["reason"])
     for w in _setup_warnings(cfg):
         logger.log(logging.ERROR if w["level"] == "error" else logging.WARNING, "Multichannel setup: %s", w["text"])
     return {"ok": True, "multichannel": mc_audio.summary(cfg), "loopback_clock": clock, "crossover_safety": safety}
@@ -626,6 +635,7 @@ class ProfileEdit(BaseModel):
     resample_enabled: bool | None = None
     resample_rate: int | None = None
     dba_rear_enabled: bool = True
+    fixed_volume: int | None = Field(default=None, ge=0, le=100)
 
 
 class ProfilesUpdate(BaseModel):
@@ -667,7 +677,8 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
     for e in body.profiles:
         base = old.get(e.id)
         data = base.model_dump() if base else {"id": e.id}
-        data.update(e.model_dump())
+        # A client that does not send the fixed volume leaves it as saved.
+        data.update(e.model_dump(exclude=set() if "fixed_volume" in e.model_fields_set else {"fixed_volume"}))
         merged.append(DspProfile.model_validate(data))
     try:
         new_pc = ProfilesConfig(
@@ -676,6 +687,7 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
             default_id=body.default_id,
             input_map=body.input_map,
             profiles=merged,
+            own_volume=cfg.profiles.own_volume,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=[str(e["msg"]).removeprefix("Value error, ") for e in exc.errors()]) from exc
@@ -696,6 +708,8 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
             live_changes.append(f"dba_rear {cfg.dba.rear_output_enabled} -> {active.dba_rear_enabled}")
             cfg.dba.rear_output_enabled = active.dba_rear_enabled
     was_enabled = cfg.profiles.enabled
+    before = old.get(cfg.profiles.active_id)
+    level_changed = was_enabled != new_pc.enabled or (before and before.fixed_volume) != (active and active.fixed_volume)
     cfg.profiles = new_pc
     state.config_store.save(cfg)
     logger.info(
@@ -710,6 +724,8 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
         logger.info("DSP profiles turned on; the current settings belong to '%s'.", new_pc.active_id)
     if live_changes and getattr(state, "profile_switcher", None) is not None:
         await state.profile_switcher.apply_live_fields("profiles page edit")
+    elif level_changed and getattr(state, "profile_switcher", None) is not None:
+        await state.profile_switcher.refresh_level()
     cur = state.config_store.get()
     return {"ok": True, "settings": cur.profiles.model_dump(), "status": prof.status(cur), "applied": live_changes}
 

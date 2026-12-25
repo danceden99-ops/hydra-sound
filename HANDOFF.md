@@ -1,12 +1,13 @@
 # Hydra Sound - Next Session Handoff
 
 Read this with [SESSION.md](SESSION.md) when starting a fresh chat.  
-**Updated:** 2026-12-25 for **`v7.2.0`**.
+**Updated:** 2026-12-25 for **`v7.3`** (built, not yet released or run on hardware).
 
 ---
 
 ## Where things stand
 
+- **In `v7.3` (2026-12-25):** per output: **Mix to mono**, **Speaker EQ** (low cut, filters, L/R delay; `app/audio/speaker.py`), **Needs a low cut** mute; DSP profiles have **Fixed volume %** (movie level, only while the line input plays); every input / profile change mutes, then fades in (`volume/controller.py`, `audio/profile_switch.py`). See `docs/MULTICHANNEL.md`. Tested in the cloud with the real CamillaDSP on files; nothing run on hardware.
 - `v7.0.1` is tagged and installed on the Master (`35ad56f`). Its built-in Latency Test passed on the real 16i16 in all three modes (2026-12-24), so the line input through Hydra works there.
 - **In `v7.2.0` (2026-12-25):** the program log is now always kept in memory (last 2000 lines, about 0.4 MB); **Maintain → Logs & health → Keep the log on disk** (stored as `system.logging_enabled`) also writes it to `hydrasound.log`. Before this, "off" kept no log at all. Health events are now always logged.
 - **In `v7.2.0` (2026-12-25):** the Cluster page shows each follower's audio output and Ready / Error (`app/network/output_status.py`); the Leader logs `follower status:` lines on change (errors as warnings). Followers must be updated to report it. It sees only whether the card is present and the AES67 receiver's status, not whether a DAC or amplifier is switched on. Not tried on hardware.
@@ -23,7 +24,7 @@ Read this with [SESSION.md](SESSION.md) when starting a fresh chat.
 ## Do next, in order
 
 1. **Install `v7.2.0`** on the Master and both followers; check the Cluster page, a 30 s AES67 confidence test, and Configure -> Audio Setup against the real wiring.
-2. **Build v7.3** (before the nanoDIGI can go): L+R mono per output bus; speaker EQ per output separate from room EQ; mute the HSU outputs if the 15 Hz low cut is missing; fixed calibrated movie level with mute and fade-in at every mode change. Values: project doc `claude/current-setup.md`. The tweeter PEQ (200 Hz +2.5 dB, 400 Hz +1.5 dB) compensates the 68 uF series capacitor, so it is speaker EQ. The crossover itself already exists. v7.4 (later): Pi 4 LFE/AES67 by mode, rear sub role, Switch button.
+2. **Set up and check v7.3** (before the nanoDIGI can go). HSU output: mono, speaker EQ (Butterworth 18 dB/oct 15 Hz low cut, peak 18 Hz +6.5 dB Q1.3), right delay 1.65 ms, **Needs a low cut**. Tweeters: 200 Hz +2.5 dB Q1 and 400 Hz +1.5 dB Q1 as speaker EQ. Put the HSU speaker EQ in one place only. Set the Home Theater fixed volume with the HSU amp turned down, then measure levels again (mono is (L+R)/2 and may differ from the nanoDIGI). v7.4 (later): Pi 4 LFE/AES67 by mode, rear sub role, Switch button.
 3. **After the switch to the 16i16:** enter the Yamaha distances from section 6.1 of the local latency document and confirm them with the calibration helper. Not before.
 
 ## Measured latency (2026-12-24)

@@ -36,6 +36,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.audio import speaker
 from app.audio.alsa import probe_playback_device
 from app.audio.camilladsp import (
     DBA_TEE_SOCKET,
@@ -237,17 +238,25 @@ ROLE_LABELS = {"tweeter": "tweeter", "midrange": "midrange", "woofer": "woofer",
 
 
 def crossover_safety(cfg: HydraConfig) -> list[dict]:
-    """Crossover buses that must not play, and why. Their channels are left out of the mixer
+    """Buses that must not play, and why. Their channels are left out of the mixer
     (they output zeros) whatever else is set.
+
+    Any bus whose speaker needs a low cut and has none is listed (``kind`` "low_cut"); with
+    multichannel off that is Bus 1, which the single-output path then mutes.
 
     A tweeter needs an enabled high-pass at or above TWEETER_MIN_HPF_HZ; any other crossover
     bus needs at least one enabled crossover filter. Buses not in a crossover are not checked.
     """
-    if not enabled(cfg):
+    if cfg is None:
         return []
+    if not cfg.multichannel.enabled:
+        reason = speaker.low_cut_problem(cfg.outputs[0])
+        return [_low_cut_entry(cfg.outputs[0], reason)] if reason else []
     out = []
     for b in cfg.outputs:
         if b.crossover_role == "none":
+            if speaker.low_cut_problem(b):
+                out.append(_low_cut_entry(b, speaker.low_cut_problem(b)))
             continue
         hp, lp = b.xo_highpass, b.xo_lowpass
         reason = ""
@@ -260,7 +269,14 @@ def crossover_safety(cfg: HydraConfig) -> list[dict]:
             reason = "no crossover filter"
         if reason:
             out.append({"bus_id": b.id, "name": b.name, "role": b.crossover_role, "reason": reason})
+        elif speaker.low_cut_problem(b):
+            out.append(_low_cut_entry(b, speaker.low_cut_problem(b)))
     return out
+
+
+def _low_cut_entry(bus: OutputBusConfig, reason: str) -> dict:
+    role = bus.crossover_role if bus.crossover_role != "none" else "speaker"
+    return {"bus_id": bus.id, "name": bus.name, "role": role, "reason": reason, "kind": "low_cut"}
 
 
 def _xo_filter(f: CrossoverFilter, high: bool) -> dict:
@@ -419,6 +435,9 @@ def build_multichannel_camilladsp_config(
     for slot in slots:
         if slot.bus.id not in routed:
             continue  # channels left out of the mapping are silent
+        if slot.bus.mono:
+            mapping += speaker.mono_mapping(slot.channels, capture_first)
+            continue
         for src, dest in enumerate(slot.channels):
             mapping.append({"dest": dest, "sources": [{"channel": capture_first + src, "gain": 0.0, "inverted": False}]})
     reference = dba_reference_bus(cfg, routed) if tap else None
@@ -450,10 +469,25 @@ def build_multichannel_camilladsp_config(
                     filters[f"{prefix}{name}"] = _xo_filter(f, high)
                     pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}{name}"]})
         eq = RoomEQConfig.model_construct(enabled=bus.eq_enabled, active_preset_id=bus.eq_preset_id, presets=list(cfg.eq_presets))
-        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq, apply_speaker=False)
         f, steps = _remap(stereo, prefix, slot.channels)
         filters.update(f)
         pipeline.extend(steps)
+        preset = bus_preset(cfg, bus)
+        reserved = f.get(f"{prefix}eq_headroom", {}).get("parameters", {}).get("gain", 0.0)
+        extra = speaker.headroom_db(
+            bus,
+            preset.bands if preset else [],
+            preset.impulse_peak_gain_db if preset else 0.0,
+            reserved_db=-reserved,
+            trim_db=bus.trim_db,
+        )
+        if extra < 0.0:
+            filters[f"{prefix}spk_headroom"] = {"type": "Gain", "parameters": {"gain": extra, "mute": False}}
+            pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}spk_headroom"]})
+        for name, filt, pair in speaker.stages(bus):
+            filters[f"{prefix}{name}"] = filt
+            pipeline.append({"type": "Filter", "channels": [ch[c] for c in pair], "names": [f"{prefix}{name}"]})
         if bus.trim_db < 0.0 or bus.muted or bus.polarity_inverted:
             filters[f"{prefix}trim"] = {
                 "type": "Gain",
@@ -470,7 +504,7 @@ def build_multichannel_camilladsp_config(
         # Full range (the rear node has its own low-pass), with the Room EQ of the front bass, FIR
         # included, and as late as the other outputs.
         eq = RoomEQConfig.model_construct(enabled=reference.eq_enabled, active_preset_id=reference.eq_preset_id, presets=list(cfg.eq_presets))
-        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq)
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, eq_cfg=eq, apply_speaker=False)
         f, steps = _remap(stereo, "dba_", tap)
         filters.update(f)
         pipeline.extend(steps)
@@ -483,7 +517,7 @@ def build_multichannel_camilladsp_config(
     # A boosting EQ or FIR lowers its own bus so that it cannot clip. All buses get the lowest level
     # of any of them, or the balance between tweeter, woofer and subwoofer would change with a preset.
     groups = [(f"{s.bus.id}_", s.channels) for s in slots if s.bus.id in routed] + ([("dba_", tap)] if reference is not None else [])
-    own = {p: sum(float(filters[f"{p}{n}"]["parameters"]["gain"]) for n in ("dsp_headroom", "eq_headroom") if f"{p}{n}" in filters) for p, _c in groups}
+    own = {p: sum(float(filters[f"{p}{n}"]["parameters"]["gain"]) for n in ("dsp_headroom", "eq_headroom", "spk_headroom") if f"{p}{n}" in filters) for p, _c in groups}
     lowest = min(own.values(), default=0.0)
     for prefix, channels in groups:
         if own[prefix] - lowest > 0.005:
@@ -492,7 +526,7 @@ def build_multichannel_camilladsp_config(
 
     # ---------------------------------------------------------------- master volume, dither
     if master_vol.mode == "software":
-        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate)
+        stereo = build_camilladsp_config(master_dev, master_vol, capture_rate=capture_rate, apply_speaker=False)
         filters["master_volume"] = stereo["filters"]["master_volume"]
         pipeline.append({"type": "Filter", "channels": every, "names": ["master_volume"]})
     bits = {"S16_LE": 16, "S24_3_LE": 24, "S24_4_LE": 24}.get(mc.output_format, 24 if master_dev.dither_24bit_spdif else None)
@@ -628,13 +662,20 @@ def test_signal_routing(cfg: HydraConfig) -> list[dict]:
     CamillaDSP, so they follow Input A's routing, the crossover filters and the protection."""
     if not enabled(cfg):
         return []
-    protected = {s["bus_id"]: s["reason"] for s in crossover_safety(cfg)}
+    protected = {
+        s["bus_id"]: ("speaker" if s.get("kind") == "low_cut" else "crossover") + f" protection: {s['reason']}"
+        for s in crossover_safety(cfg)
+    }
     routed = set(routed_bus_ids(cfg, "input_a"))
     slots, _ = layout(cfg)
     out = []
     for s in slots:
         b = s.bus
         filters = []
+        if b.mono:
+            filters.append("mono L+R")
+        if b.speaker_eq.enabled:
+            filters.append("speaker EQ")
         if b.crossover_role != "none":
             if b.xo_highpass.enabled:
                 filters.append(f"high-pass {_xo_text(b.xo_highpass)}")
@@ -643,7 +684,7 @@ def test_signal_routing(cfg: HydraConfig) -> list[dict]:
         if b.id not in routed:
             state, why = "not_routed", "Input A is not routed to it"
         elif b.id in protected:
-            state, why = "protected", f"muted by crossover protection: {protected[b.id]}"
+            state, why = "protected", f"muted by {protected[b.id]}"
         elif b.muted:
             state, why = "muted", "muted"
         else:

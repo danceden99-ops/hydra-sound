@@ -16,10 +16,10 @@ export function mountCrossoverSafetyStrip(host) {
     if (!list.length) return clear(host);
     clear(
       host,
-      h("strong", {}, list.some((s) => s.role === "tweeter") ? "Tweeter protection: " : "Crossover protection: "),
+      h("strong", {}, list.some((s) => s.role === "tweeter") ? "Tweeter protection: " : list.every((s) => s.kind === "low_cut") ? "Speaker protection: " : "Crossover protection: "),
       list.map((s) => `${s.name} (${s.role}) is muted \u2014 ${s.reason}`).join("; "),
       ". ",
-      h("a", { href: "#/configure/output" }, "Set the crossover filter")
+      h("a", { href: "#/configure/output" }, list.every((s) => s.kind === "low_cut") ? "Set the low cut" : "Set the crossover filter")
     );
   };
   subscribe((kind) => {

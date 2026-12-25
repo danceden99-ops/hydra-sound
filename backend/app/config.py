@@ -604,6 +604,35 @@ class CrossoverFilter(BaseModel):
         return self
 
 
+# What counts as the low cut a speaker must not play without: at least this high and this steep
+# (the HSU TN1220HO's Bass Optimizer: 15 Hz, 18 dB/oct).
+LOW_CUT_MIN_HZ = 15.0
+LOW_CUT_MIN_ORDER = 3
+# A speaker EQ boost of at least this much below this frequency needs the low cut.
+DEEP_BOOST_DB = 3.0
+DEEP_BOOST_BELOW_HZ = 40.0
+
+
+def _default_low_cut() -> CrossoverFilter:
+    return CrossoverFilter(kind="Butterworth", order=3, freq=LOW_CUT_MIN_HZ)
+
+
+class SpeakerEQ(BaseModel):
+    """What the speaker on an output needs, whatever the room sounds like.
+
+    Kept apart from Room EQ on purpose: switching Room EQ off, changing its preset or switching a
+    DSP profile never touches these.
+    """
+
+    enabled: bool = False
+    low_cut: CrossoverFilter = Field(default_factory=_default_low_cut)
+    bands: list[EQBand] = Field(default_factory=list, max_length=10)
+    left_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
+    right_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
+    # A passive sub: stay silent unless the low cut is on (also when this speaker EQ is off).
+    require_low_cut: bool = False
+
+
 class OutputBusConfig(BaseModel):
     """One output bus: its device, volume settings and Room EQ selection.
 
@@ -645,6 +674,10 @@ class OutputBusConfig(BaseModel):
     # for tweeter/midrange crossover interaction calculations. Does NOT bypass TWEETER_MIN_HPF_HZ.
     safety_cap_uf: float = Field(default=0.0, ge=0.0, le=2000.0)
     driver_impedance_ohms: float = Field(default=4.0, ge=1.0, le=32.0)
+    # ---- the speaker on this output (also used with multichannel off, on bus1)
+    # Play (left + right) / 2 on both channels of the pair.
+    mono: bool = False
+    speaker_eq: SpeakerEQ = Field(default_factory=SpeakerEQ)
 
     @field_validator("aes67_multicast_group")
     @classmethod
@@ -889,6 +922,9 @@ class DspProfile(BaseModel):
     dba_rear_enabled: bool = True
     captured: bool = False
     buses: dict[str, DspProfileBus] = Field(default_factory=dict)
+    # While the line input plays in this profile, the volume stays here (percent): the calibrated
+    # movie level. None: the volume is the user's, as usual.
+    fixed_volume: int | None = Field(default=None, ge=0, le=100)
     matrix: dict[str, list[str]] | None = None  # multichannel routing (input -> buses)
     dba_rear: DspProfileRear | None = None  # DBA rear sub DSP (Master with DBA only)
 
@@ -910,6 +946,8 @@ class ProfilesConfig(BaseModel):
     # Which profile a selected line input loads ("analog" / "spdif" -> profile id).
     input_map: dict[str, str] = Field(default_factory=lambda: {"analog": "home_theater", "spdif": "home_theater"})
     profiles: list[DspProfile] = Field(default_factory=_default_profiles)
+    # Set only while a fixed volume is in force: the user's own volume, to come back to.
+    own_volume: int | None = Field(default=None, ge=0, le=100)
 
     @model_validator(mode="after")
     def _check_refs(self) -> ProfilesConfig:
@@ -1135,6 +1173,9 @@ class ConfigStore:
                 "DBA config saved to disk (caller=%s, role=%s): %s", caller, new_role, "; ".join(changes)
             )
         self._saved_dba = new_dba
+        from app.audio.profiles import hold_fixed_volume
+
+        hold_fixed_volume(config)  # no settings write can move a fixed movie level
         self._config = config
         self._write(config)
         return self._config

@@ -20,6 +20,10 @@ from app.config import AudioOutputConfig, VolumeConfig
 
 logger = logging.getLogger(__name__)
 
+MUTE_SETTLE_S = 0.25  # the volume filter's ramp plus what is already buffered
+FADE_STEPS_DB = (30.0, 20.0, 12.0, 6.0, 3.0)  # below the target
+FADE_STEP_S = 0.12
+
 
 class VolumeController:
     """Controls volume across Disabled, Hardware, and Software (CamillaDSP) modes."""
@@ -42,6 +46,48 @@ class VolumeController:
         self._lock = asyncio.Lock()
         self.hardware_error: str | None = None
         self._unity_reset_device: str | None = None
+        # Run before the volume is applied: it may override vol_cfg.current_volume (fixed movie level).
+        self.level_rule: Callable[[VolumeConfig], None] | None = None
+        self._holds = 0
+
+    @property
+    def held(self) -> bool:
+        return self._holds > 0
+
+    async def begin_change(self, audio_cfg: AudioOutputConfig, vol_cfg: VolumeConfig) -> None:
+        """Mute for a mode change. Every call needs one ``end_change`` (use try / finally)."""
+        async with self._lock:
+            self._holds += 1
+            if self._holds > 1:
+                return
+            self.camilla.hold_mute = True
+            if vol_cfg.mode == "hardware":
+                muted = vol_cfg.model_copy(update={"muted": True})
+                await asyncio.to_thread(self._apply_hardware_alsa, audio_cfg.device_id, muted)
+            elif vol_cfg.mode == "software":
+                await self.camilla.set_volume_db(-80.0, muted=True)
+        await asyncio.sleep(MUTE_SETTLE_S)
+
+    async def end_change(self, audio_cfg: AudioOutputConfig, vol_cfg: VolumeConfig) -> None:
+        """Fade back in once the last mode change in progress is done."""
+        async with self._lock:
+            self._holds = max(0, self._holds - 1)
+            if self._holds:
+                return
+            self.camilla.hold_mute = False
+            await self.fade_in_locked(audio_cfg, vol_cfg)
+
+    async def fade_in_locked(self, audio_cfg: AudioOutputConfig, vol_cfg: VolumeConfig) -> None:
+        """Raise a muted output to its volume in small steps (the caller holds the lock)."""
+        if self.level_rule:
+            self.level_rule(vol_cfg)
+        if vol_cfg.mode == "software" and not vol_cfg.muted and not self.held and await self.camilla.is_listening():
+            vol_cfg.current_volume = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
+            target = percent_to_db(vol_cfg.current_volume, vol_cfg.curve)
+            for below in FADE_STEPS_DB:
+                await self.camilla.set_volume_db(max(-80.0, target - below), muted=False)
+                await asyncio.sleep(FADE_STEP_S)
+        await self._apply_locked(audio_cfg, vol_cfg)
 
     def clamp_volume(self, value: int, cfg: VolumeConfig) -> int:
         max_allowed = get_effective_max_volume(cfg)
@@ -128,6 +174,10 @@ class VolumeController:
     ) -> None:
         """Apply the volume. ``allow_fallback`` is for run-time changes: callers that handle a failing
         hardware mixer themselves (settings save, start-up, DAC reconnect) leave it off."""
+        if self.level_rule:
+            asked = vol_cfg.current_volume
+            self.level_rule(vol_cfg)
+            notify_client = notify_client or vol_cfg.current_volume != asked
         if vol_cfg.mode == "disabled":
             self.hardware_error = None
             if usb_safety_mute_needed(audio_cfg, vol_cfg):
@@ -328,7 +378,8 @@ class VolumeController:
             logger.warning(self.hardware_error)
             return
         safe_level = self.clamp_volume(vol_cfg.current_volume, vol_cfg)
-        if vol_cfg.muted:
+        muted = vol_cfg.muted or self.held
+        if muted:
             target = "0%"
         elif supports_db:
             db_val = percent_to_db(safe_level, vol_cfg.curve)
@@ -338,7 +389,7 @@ class VolumeController:
         try:
             cmd = (
                 ["amixer", "-c", card, "sset", mixer, "--", target]
-                if supports_db and not vol_cfg.muted
+                if supports_db and not muted
                 else ["amixer", "-M", "-c", card, "sset", mixer, target]
             )
             res = subprocess.run(

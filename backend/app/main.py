@@ -111,6 +111,7 @@ async def lifespan(app: FastAPI):
     )
     root_logger = logging.getLogger()
     root_logger.addHandler(log_handler)
+    cfg.profiles.own_volume = None  # no line input at startup, so no fixed volume either
     # DSP profiles: no line input is selected at startup, so start in the default profile (Music).
     if cfg.profiles.enabled and cfg.profiles.active_id != cfg.profiles.default_id:
         from app.audio import profiles as dsp_profiles

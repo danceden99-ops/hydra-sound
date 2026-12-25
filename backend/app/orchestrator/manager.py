@@ -13,7 +13,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from app.audio.alsa import probe_active_hw_params
-from app.audio.camilladsp import has_alsa_cdsp, resolve_output_format
+from app.audio.camilladsp import (
+    has_alsa_cdsp,
+    output_speaker,
+    resolve_output_format,
+)
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig, RenderersConfig, is_sub_receiver
 from app.renderers.aes67 import AES67Renderer
@@ -196,6 +200,16 @@ class StreamOrchestrator:
                 "active_source": "usb_input",
             }
 
+        # A line input that stopped without a release may have left its fixed volume in force:
+        # give the user's volume back before anything else plays.
+        if (
+            source != "usb_input"
+            and event in ("play", "playing", "start")
+            and cfg.profiles.own_volume is not None
+            and self.profile_hook is not None
+        ):
+            cfg = await self.profile_hook("settled", None, cfg)
+
         # Stream lock / preemption check
         if (
             self.stream.active_source is not None
@@ -368,6 +382,7 @@ class StreamOrchestrator:
             cfg.audio.resample_enabled
             or cfg.volume.mode == "software"
             or cfg.eq.has_active_processing()
+            or output_speaker() is not None
         )
         if processing:
             self.stream.outgoing_dither_bits = resolve_output_format(cfg.audio)[1]

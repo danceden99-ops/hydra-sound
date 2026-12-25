@@ -15,6 +15,7 @@ from pathlib import Path
 import psutil
 import websockets
 import yaml
+from app.audio import speaker
 from app.audio.alsa import (
     capture_channels,
     is_usb_audio_device,
@@ -51,6 +52,17 @@ def multichannel_config():
     if cfg is None or getattr(getattr(cfg, "multichannel", None), "enabled", False):
         return cfg
     return _wide_stereo(cfg)
+
+
+def output_speaker():
+    """The speaker on the main output (Bus 1) when its settings need CamillaDSP, else None."""
+    if _config_provider is None:
+        return None
+    try:
+        bus = _config_provider().outputs[0]
+        return bus if speaker.active(bus) else None
+    except Exception:  # a partial config (tests, early start)
+        return None
 
 
 def _wide_stereo(cfg, rate: int | None = None):
@@ -302,7 +314,8 @@ def _mc_build(cfg, input_id: str, **kwargs) -> dict:
         logger.warning("Multichannel settings have problems (playing anyway): %s", " | ".join(found))
     for s in crossover_safety(cfg):
         logger.error(
-            "Crossover protection: %s (%s) is MUTED: %s. Its channels get no audio until it has its crossover filter.",
+            "%s protection: %s (%s) is MUTED: %s. Its channels get no audio until its filter is set.",
+            "Speaker" if s.get("kind") == "low_cut" else "Crossover",
             s["name"],
             s["role"],
             s["reason"],
@@ -612,8 +625,12 @@ def build_camilladsp_config(
     use_alsa_cdsp: bool = False,
     eq_cfg: RoomEQConfig | None = None,
     feed_dba_tee: bool = False,
+    apply_speaker: bool = True,
 ) -> dict:
     """Build a 64-bit float internal precision CamillaDSP YAML dictionary.
+
+    ``apply_speaker``: add the main output's speaker settings (mono, speaker EQ, low-cut
+    protection). The multichannel builder turns this off and adds each bus's own.
 
     ``feed_dba_tee`` (the line-input bridge): on a DBA Master also play through the DAC + AES67
     tee, as the streaming path (alsa_cdsp) always does, so the rear subwoofer gets the line input too.
@@ -720,6 +737,14 @@ def build_camilladsp_config(
 
     filters = {}
     pipeline = []
+    spk = output_speaker() if apply_speaker else None
+    mixers = {}
+    if spk is not None and spk.mono:
+        mixers[speaker.MIXER] = {
+            "channels": {"in": 2, "out": 2},
+            "mapping": speaker.mono_mapping((0, 1)),
+        }
+        pipeline.append({"type": "Mixer", "name": speaker.MIXER})
 
     if usb_safety_mute_needed(audio_cfg, volume_cfg):
         filters["safety_mute"] = {
@@ -739,11 +764,24 @@ def build_camilladsp_config(
         }
         pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["dsp_headroom"]})
 
+    max_boost = 0.0
     if preset is not None:
         max_boost = max(
             compute_max_boost_db(preset.bands, "left", preset.impulse_peak_gain_db),
             compute_max_boost_db(preset.bands, "right", preset.impulse_peak_gain_db),
         )
+    if spk is not None:
+        extra = speaker.headroom_db(
+            spk,
+            preset.bands if preset else [],
+            preset.impulse_peak_gain_db if preset else 0.0,
+            reserved_db=max_boost + 0.1 if max_boost > 0.0 else 0.0,
+        )
+        if extra < 0.0:
+            filters["spk_headroom"] = {"type": "Gain", "parameters": {"gain": extra, "mute": False}}
+            pipeline.append({"type": "Filter", "channels": [0, 1], "names": ["spk_headroom"]})
+
+    if preset is not None:
         if max_boost > 0.0:
             filters["eq_headroom"] = {
                 "type": "Gain",
@@ -808,6 +846,11 @@ def build_camilladsp_config(
                 }
                 pipeline.append({"type": "Filter", "channels": opp_ch, "names": ["eq_fir_skew_comp"]})
 
+    speaker_stages = speaker.stages(spk) if spk is not None else []
+    for name, filt, chans in speaker_stages:
+        filters[name] = filt
+        pipeline.append({"type": "Filter", "channels": chans, "names": [name]})
+
     if volume_cfg.mode == "software":
         eff_max = get_effective_max_volume(volume_cfg)
         max_db = round(percent_to_db(eff_max, volume_cfg.curve), 2)
@@ -824,7 +867,10 @@ def build_camilladsp_config(
     # No Limiter: headroom above keeps resampler/EQ overs below full scale, and any
     # remaining over is counted by CamillaDSP's clipped-samples statistic (health bar).
     processing_active = (
-        audio_cfg.resample_enabled or volume_cfg.mode == "software" or preset is not None
+        audio_cfg.resample_enabled
+        or volume_cfg.mode == "software"
+        or preset is not None
+        or bool(mixers or speaker_stages)
     )
     if processing_active and dither_bits is not None:
         filters["dsp_dither"] = {
@@ -839,6 +885,7 @@ def build_camilladsp_config(
 
     return {
         "devices": devices,
+        **({"mixers": mixers} if mixers else {}),
         "filters": filters,
         "pipeline": pipeline,
     }
@@ -977,9 +1024,21 @@ class CamillaDSPManager:
         self.fast_tee = False  # asound.conf uses Hydra's tee plugin
         self._fast_tee_off = ""  # why it is not used although it was built
         self._fast_tee_said = ""
+        # True during a mode change: whatever volume is asked for, the output stays silent.
+        self.hold_mute = False
+
+    async def is_listening(self) -> bool:
+        """A CamillaDSP is running now (between streams alsa_cdsp has none)."""
+        try:
+            async with websockets.connect(f"ws://127.0.0.1:{CAMILLA_WS_PORT}", open_timeout=0.35):
+                return True
+        except Exception:
+            return False
 
     def write_statefile(self, db: float, muted: bool) -> None:
         """Persist Aux1 volume & mute into CamillaDSP statefile for alsa_cdsp spawns."""
+        if self.hold_mute:
+            db, muted = -80.0, True
         state_data = {
             "config_path": str(self.config_path),
             "mute": [False, bool(muted), False, False, False],
@@ -1410,6 +1469,8 @@ class CamillaDSPManager:
 
     async def set_volume_db(self, db: float, muted: bool = False) -> None:
         """Send live volume/mute update to CamillaDSP via WebSocket and statefile."""
+        if self.hold_mute:
+            db, muted = -80.0, True
         if self._cdsp_mode:
             self.write_statefile(db, muted)
             uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"

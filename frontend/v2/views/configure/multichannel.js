@@ -19,7 +19,7 @@ export const INPUTS = [
 ];
 const MAX_BUSES = 6;
 const RATES = [44100, 48000, 88200, 96000, 176400, 192000];
-const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass", "safety_cap_uf", "driver_impedance_ohms"];
+const BUS_FIELDS = ["id", "name", "eq_enabled", "eq_preset_id", "transport", "channel_offset", "trim_db", "delay_ms", "polarity_inverted", "muted", "aes67_multicast_group", "aes67_port", "aes67_stream_name", "crossover_role", "xo_highpass", "xo_lowpass", "safety_cap_uf", "driver_impedance_ohms", "mono", "speaker_eq"];
 export const ROLES = [
   ["none", "Not part of a crossover"],
   ["tweeter", "Tweeter"],
@@ -29,12 +29,18 @@ export const ROLES = [
 ];
 export const TWEETER_MIN_HPF_HZ = 500;
 const XO_OFF = () => ({ enabled: false, kind: "LinkwitzRiley", order: 4, freq: 2000 });
+const LOW_CUT_MIN_HZ = 15;
+const LOW_CUT_MIN_ORDER = 3;
+const MAX_SPEAKER_BANDS = 10;
+const BAND_TYPES = [["Peaking", "Peak"], ["LowShelf", "Low shelf"], ["HighShelf", "High shelf"], ["Lowpass", "Low-pass"], ["Highpass", "High-pass"]];
+const SPEAKER_OFF = () => ({ enabled: false, low_cut: { enabled: false, kind: "Butterworth", order: 3, freq: LOW_CUT_MIN_HZ }, bands: [], left_delay_ms: 0, right_delay_ms: 0, require_low_cut: false });
+const DEFAULTS = { xo_highpass: XO_OFF, xo_lowpass: XO_OFF, crossover_role: () => "none", safety_cap_uf: () => 0, driver_impedance_ohms: () => 4, mono: () => false, speaker_eq: SPEAKER_OFF };
 
 /** The saved settings in the shape PUT /api/v2/multichannel takes. */
 export function savedDraft(cfg = state.config) {
   return structuredClone({
     multichannel: cfg?.multichannel || { enabled: false, matrix: { input_a: ["bus1"], input_b: ["bus1"] } },
-    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k] ?? (k.startsWith("xo_") ? XO_OFF() : k === "crossover_role" ? "none" : k === "safety_cap_uf" ? 0 : k === "driver_impedance_ohms" ? 4 : b[k])]))),
+    buses: (cfg?.outputs || []).map((b) => Object.fromEntries(BUS_FIELDS.map((k) => [k, b[k] ?? DEFAULTS[k]?.() ?? b[k]]))),
   });
 }
 
@@ -46,7 +52,11 @@ export function currentDraft() {
 
 /** One line for the Apply bar. */
 export function describeDraft(d) {
-  if (!d?.multichannel?.enabled) return "off (1 in / 1 out)";
+  if (!d?.multichannel?.enabled) {
+    const main = d?.buses?.[0];
+    const own = [main?.mono ? "mono" : null, main?.speaker_eq?.enabled ? "speaker EQ" : null].filter(Boolean);
+    return `off (1 in / 1 out)${own.length ? `, ${own.join(" + ")}` : ""}`;
+  }
   const routed = (id) => (d.multichannel.matrix[id] || []).length;
   const xo = d.buses.filter((b) => b.crossover_role && b.crossover_role !== "none").length;
   return `on, ${d.buses.length} bus${d.buses.length === 1 ? "" : "es"}${xo ? ` (${xo} in a crossover)` : ""}, A\u2192${routed("input_a")} B\u2192${routed("input_b")}`;
@@ -100,6 +110,83 @@ export function safetyReason(bus) {
     return "";
   }
   return hp.enabled || lp.enabled ? "" : "no crossover filter";
+}
+
+/** Why the low-cut protection would mute this output (same rules as the server), or "". */
+export function lowCutReason(bus) {
+  const eq = bus.speaker_eq || SPEAKER_OFF();
+  const boosts = eq.enabled && (eq.bands || []).some((b) => b.enabled !== false && b.gain >= 3 && (b.type === "LowShelf" || (b.type === "Peaking" && b.freq < 40)));
+  if (!eq.require_low_cut && !boosts) return "";
+  const cuts = (f) => f?.enabled && Number(f.freq) >= LOW_CUT_MIN_HZ && Number(f.order) >= LOW_CUT_MIN_ORDER;
+  if (eq.enabled && cuts(eq.low_cut)) return "";
+  if ((bus.crossover_role || "none") !== "none" && cuts(bus.xo_highpass)) return "";
+  return `no low cut at ${LOW_CUT_MIN_HZ} Hz or above, ${LOW_CUT_MIN_ORDER * 6} dB/oct or steeper`;
+}
+
+/** The speaker on this output: mono, speaker EQ and the low-cut protection. */
+function speakerSection(bus, edit) {
+  const eq = { ...SPEAKER_OFF(), ...bus.speaker_eq };
+  const set = (fn) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.speaker_eq = { ...SPEAKER_OFF(), ...b.speaker_eq }; fn(b.speaker_eq); });
+  const num = (label, valueNow, onChange, attrs, unit) =>
+    h("span", { class: "with-unit" }, input("number", valueNow, onChange, { "aria-label": `${bus.name} ${label}`, ...attrs }), unit ? h("span", { class: "unit" }, unit) : null);
+  const cut = { ...SPEAKER_OFF().low_cut, ...eq.low_cut };
+  const cutSet = (fn) => set((x) => { x.low_cut = { ...SPEAKER_OFF().low_cut, ...x.low_cut }; fn(x.low_cut); });
+  const bandRow = (band, i) => {
+    const bandSet = (k, v) => set((x) => { x.bands[i][k] = v; });
+    const gained = band.type !== "Lowpass" && band.type !== "Highpass";
+    return h(
+      "div",
+      { class: "xo-fields", dataset: { spkBand: `${bus.id}:${i}` } },
+      choose(BAND_TYPES, band.type, (v) => bandSet("type", v), { "aria-label": `${bus.name} filter ${i + 1} type` }),
+      num(`filter ${i + 1} frequency`, band.freq, (v) => bandSet("freq", Math.max(10, Math.min(24000, v || 1000))), { min: 10, max: 24000, step: 1 }, "Hz"),
+      gained ? num(`filter ${i + 1} gain`, band.gain, (v) => bandSet("gain", Math.max(-24, Math.min(12, v || 0))), { min: -24, max: 12, step: 0.5 }, "dB") : null,
+      num(`filter ${i + 1} Q`, band.q, (v) => bandSet("q", Math.max(0.1, Math.min(20, v || 0.707))), { min: 0.1, max: 20, step: 0.1 }, "Q"),
+      choose([["both", "Both"], ["left", "Left"], ["right", "Right"]], band.channel, (v) => bandSet("channel", v), { "aria-label": `${bus.name} filter ${i + 1} channel` }),
+      h("button", { class: "btn btn-sm", type: "button", "aria-label": `${bus.name} remove filter ${i + 1}`, onclick: () => set((x) => { x.bands.splice(i, 1); }) }, "Remove")
+    );
+  };
+  const reason = lowCutReason(bus);
+  return h(
+    "div",
+    { class: "xo-section spk-section", dataset: { speaker: bus.id } },
+    h(
+      "div",
+      { class: "fields" },
+      field("Mix to mono", checkbox(bus.mono, (v) => edit((x) => { x.buses.find((y) => y.id === bus.id).mono = v; }), { dataset: { busMono: bus.id } }), "Both channels of this output play (left + right) / 2, for subwoofers. Check the level again after turning it on."),
+      field("Speaker EQ", checkbox(eq.enabled, (v) => set((x) => { x.enabled = v; }), { dataset: { busSpeaker: bus.id } }), "What the speaker itself needs, in any room: low cut, tone correction, delays. Room EQ, its presets and DSP profiles do not change it."),
+      field("Needs a low cut", checkbox(eq.require_low_cut, (v) => set((x) => { x.require_low_cut = v; }), { dataset: { busNeedsCut: bus.id } }), `For a passive subwoofer: this output stays silent unless a low cut at ${LOW_CUT_MIN_HZ} Hz or above, ${LOW_CUT_MIN_ORDER * 6} dB/oct or steeper, is on.`)
+    ),
+    eq.enabled
+      ? h(
+          "div",
+          { class: "xo-filters" },
+          h(
+            "div",
+            { class: "xo" },
+            h("label", { class: "xo-on" }, checkbox(cut.enabled, (v) => cutSet((f) => { f.enabled = v; }), { dataset: { spkCut: bus.id } }), " Low cut (Butterworth)"),
+            cut.enabled
+              ? h(
+                  "div",
+                  { class: "xo-fields" },
+                  choose([1, 2, 3, 4, 5, 6, 7, 8].map((o) => [o, `${o * 6} dB/oct`]), cut.order, (v) => cutSet((f) => { f.order = Number(v); f.kind = "Butterworth"; }), { "aria-label": `${bus.name} low cut slope` }),
+                  num("low cut frequency", cut.freq, (v) => cutSet((f) => { f.freq = Math.max(10, Math.min(20000, v || LOW_CUT_MIN_HZ)); }), { min: 10, max: 20000, step: 1 }, "Hz")
+                )
+              : null
+          ),
+          (eq.bands || []).map(bandRow),
+          (eq.bands || []).length < MAX_SPEAKER_BANDS
+            ? h("button", { class: "btn btn-sm", type: "button", dataset: { spkAdd: bus.id }, onclick: () => set((x) => { x.bands.push({ channel: "both", type: "Peaking", freq: 100, gain: 0, q: 1, enabled: true }); }) }, "+ Add speaker filter")
+            : null,
+          h(
+            "div",
+            { class: "fields" },
+            field("Left delay", num("left speaker delay", eq.left_delay_ms, (v) => set((x) => { x.left_delay_ms = Math.max(0, Math.min(100, v || 0)); }), { min: 0, max: 100, step: 0.01 }, "ms")),
+            field("Right delay", num("right speaker delay", eq.right_delay_ms, (v) => set((x) => { x.right_delay_ms = Math.max(0, Math.min(100, v || 0)); }), { min: 0, max: 100, step: 0.01 }, "ms"))
+          )
+        )
+      : null,
+    reason ? h("p", { class: "note bad", id: `spk-safety-${bus.id}`, role: "alert" }, `Speaker protection: this output is muted \u2014 ${reason}.`) : null
+  );
 }
 
 function xoControls(bus, key, label, edit) {
@@ -284,7 +371,8 @@ function busEditor(d, bus, edit) {
       field("Polarity inverted", checkbox(bus.polarity_inverted, (v) => set("polarity_inverted", v)), "A 2nd-order Linkwitz-Riley crossover needs one driver inverted."),
       field("Muted", checkbox(bus.muted, (v) => set("muted", v), { dataset: { busMuted: bus.id } }))
     ),
-    crossoverSection(bus, edit)
+    crossoverSection(bus, edit),
+    speakerSection(bus, edit)
   );
 }
 
@@ -339,7 +427,7 @@ export function mountMultichannel(host) {
       problemsBox,
       setupWarningList(r.warnings),
       r.problems.length ? h("ul", { class: "note warn mcproblems" }, r.problems.map((p) => h("li", {}, p))) : null,
-      safe.length ? h("ul", { class: "note bad mcproblems", id: "mc-xo-safety" }, safe.map((s) => h("li", {}, `${s.name} (${s.role}) will be muted by crossover protection: ${s.reason}.`))) : null
+      safe.length ? h("ul", { class: "note bad mcproblems", id: "mc-xo-safety" }, safe.map((s) => h("li", {}, `${s.name} (${s.role}) will be muted by ${s.kind === "low_cut" ? "speaker" : "crossover"} protection: ${s.reason}.`))) : null
     );
     clear(
       layoutBox,
@@ -389,7 +477,8 @@ export function mountMultichannel(host) {
       h("label", { class: `field${pending ? " is-pending" : ""}` }, h("span", { class: "field-label" }, "Use multichannel routing", help("Route the streaming sources (Input A) and the line / S/PDIF / USB input (Input B) to up to six stereo output buses, each with its own Room EQ, trim, delay and polarity. One input plays at a time. Off keeps the normal single output.")), toggleEl)
     );
     if (!on) {
-      clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."))));
+      const main = d.buses[0];
+      clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."), main ? [h("h4", {}, "Speaker on the output"), h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit))] : null)));
       check(d);
       return;
     }
@@ -408,7 +497,7 @@ export function mountMultichannel(host) {
       mc.clock_source === "input_b" ? field("Input B rate", h("span", { class: "muted small" }, `${(state.config?.renderers?.usb_input?.sample_rate || 48000) / 1000} kHz (Configure \u2192 Sources \u2192 Line / S/PDIF / USB input)`)) : null
     );
     const add = d.buses.length < MAX_BUSES
-      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "", crossover_role: "none", xo_highpass: XO_OFF(), xo_lowpass: XO_OFF() }); }) }, "+ Add output bus")
+      ? h("button", { class: "btn", type: "button", id: "mc-add-bus", onclick: () => edit((x) => { const id = nextBusId(x); x.buses.push({ id, name: `Bus ${id.slice(3)}`, eq_enabled: false, eq_preset_id: null, transport: "local", channel_offset: freePair(x), trim_db: 0, delay_ms: 0, polarity_inverted: false, muted: false, aes67_multicast_group: "", aes67_port: 5004, aes67_stream_name: "", crossover_role: "none", xo_highpass: XO_OFF(), xo_lowpass: XO_OFF(), mono: false, speaker_eq: SPEAKER_OFF() }); }) }, "+ Add output bus")
       : null;
     clear(
       host,

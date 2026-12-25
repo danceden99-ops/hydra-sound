@@ -18,6 +18,7 @@ from app.audio.camilladsp import (
     enforce_current_software_volume,
     has_alsa_cdsp,
     multichannel_config,
+    output_speaker,
     usb_safety_mute_needed,
 )
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
@@ -60,6 +61,7 @@ class AudioPipelineManager:
             or volume_cfg.mode == "software"
             or AudioPipelineManager.requires_usb_safety_mute(audio_cfg, volume_cfg)
             or (eq_cfg is not None and eq_cfg.has_active_processing())
+            or output_speaker() is not None  # mono, speaker EQ and the low-cut mute
         )
 
     def get_renderer_alsa_device(

@@ -620,6 +620,24 @@ class USBInputRenderer(RendererAdapter):
         ptp_gm_id: str = "",
         priority: bool = True,
     ) -> dict[str, object]:
+        try:
+            return await self._activate_routing(cfg, orchestrator, origin_ip, ptp_gm_id, priority)
+        finally:
+            await self._profile_settled(cfg, orchestrator)
+
+    async def _profile_settled(self, cfg: HydraConfig, orchestrator) -> None:
+        """Tell the DSP profiles the input is selected or released, so they can fade back in."""
+        if getattr(orchestrator, "profile_hook", None) is not None:
+            await orchestrator.profile_hook("settled", None, cfg)
+
+    async def _activate_routing(
+        self,
+        cfg: HydraConfig,
+        orchestrator,
+        origin_ip: str,
+        ptp_gm_id: str,
+        priority: bool,
+    ) -> dict[str, object]:
         """Force-preempt streaming renderers and route Line/S/PDIF/USB input to output and/or AES67."""
         uc = cfg.renderers.usb_input
         if not self.is_enabled(cfg):
@@ -825,6 +843,12 @@ class USBInputRenderer(RendererAdapter):
 
     async def deactivate_routing(self, cfg: HydraConfig, orchestrator) -> dict[str, object]:
         """Stop input capture/relay/AES67 TX and release the priority lock back to streaming."""
+        try:
+            return await self._deactivate_routing(cfg, orchestrator)
+        finally:
+            await self._profile_settled(cfg, orchestrator)
+
+    async def _deactivate_routing(self, cfg: HydraConfig, orchestrator) -> dict[str, object]:
         was_active = self.active_routing
         if was_active and getattr(orchestrator, "profile_hook", None) is not None:
             cfg = await orchestrator.profile_hook("release", None, cfg)  # back to the default profile

@@ -54,6 +54,23 @@ One stereo input can drive a two-way (or three-way) active speaker. For example,
   - Each test signal logs this routing.
   - If a crossover is set up but multichannel processing is off (only possible by editing `config.json` by hand), test signals are refused, so they can't reach the drivers unfiltered.
 
+## Speaker settings per output (v7.3)
+
+Under each output bus (with Multichannel off: **Speaker on the output**). Room EQ, its presets and DSP profiles never change them.
+
+- **Mix to mono:** both channels of the output play (left + right) / 2. Check the level again after turning it on.
+- **Speaker EQ:** a low cut (Butterworth), up to 10 filters and a delay for each channel. A boost gets its own headroom; an output that is trimmed down by more than the boost costs the others nothing.
+- **Needs a low cut:** the output stays silent unless a low cut at 15 Hz or above, 18 dB/oct or steeper, is on. A speaker EQ boost of 3 dB or more below 40 Hz requires it too. A crossover high-pass that is high and steep enough also counts.
+- On a DBA Master with Multichannel off, the rear node gets the main output's signal, speaker settings included.
+
+Put a speaker's EQ in one place only: on the box, or the bus, that drives that speaker.
+
+## Fixed movie level (v7.3)
+
+**DSP profiles → Fixed volume %** (for example on Home Theater). While the line / S/PDIF input plays in that profile the volume stays there; the Hydra volume control does not change it (mute does). Your own volume returns when the input is released. Choosing the profile by hand does not fix the volume, so streaming never plays at the movie level. Volume control must not be Disabled.
+
+Every change of input or profile mutes, switches, then fades in.
+
 ## RME Digiface USB
 1. Flash it once to **class-compliant mode** with RME's firmware tool on Windows or macOS.
 2. Plug it into the Pi and choose it as the **Multichannel device**.

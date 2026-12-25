@@ -832,6 +832,9 @@ async def release_stream_lock(request: Request) -> dict:
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     state.orchestrator.force_release_lock(cfg)
+    # A released line input must not leave its fixed movie level behind.
+    await state.volume_controller.apply(cfg.audio, cfg.volume, notify_client=False)
+    state.config_store.save(cfg)
     return {"ok": True}
 
 
@@ -2623,9 +2626,11 @@ async def _apply_rear_dsp(state, cfg: HydraConfig, changed: bool) -> str | None:
         return None
     log = logging.getLogger(__name__)
     async with state.volume_controller._lock:
+        faded = False
         if has_alsa_cdsp():
             try:
                 result = await state.pipeline.camilla.apply_rear_dba_live(cfg.audio, cfg.volume)
+                faded = result == "applied"  # it muted the running audio
             except Exception as exc:
                 log.warning("DBA rear: live update failed (%s); restarting the receiver instead.", exc)
                 state.orchestrator.start_enabled_renderers(cfg)
@@ -2636,7 +2641,10 @@ async def _apply_rear_dsp(state, cfg: HydraConfig, changed: bool) -> str | None:
         else:
             result = "unchanged"
         if result in ("applied", "restarted") and cfg.volume.mode != "hardware":
-            await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
+            if faded:
+                await state.volume_controller.fade_in_locked(cfg.audio, cfg.volume)
+            else:
+                await state.volume_controller._apply_locked(cfg.audio, cfg.volume)
     if result != "unchanged":
         log.info("DBA rear: saved settings %s", {
             "applied": "applied to the running audio",

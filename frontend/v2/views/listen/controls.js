@@ -64,16 +64,20 @@ export function volumeControl() {
     if (!status) return;
     const v = status.volume || {};
     const disabled = v.mode === "disabled";
-    slider.disabled = disabled;
+    const fixed = status.dsp_profile?.fixed_volume;
+    slider.disabled = disabled || fixed != null;
     mute.disabled = disabled;
     const effMax = status.effective_max_volume ?? v.max_volume ?? 100;
     slider.max = effMax;
     // Same notice as the classic UI: the OS-level HYDRA_HARD_MAX_VOLUME caps every volume path.
     const hard = status.hard_max_volume;
-    const capText = hard != null ? `OS hard limit active: ${hard}% (effective max: ${effMax}%)` : "";
+    const capText = [
+      fixed != null ? `Volume fixed at ${fixed}% for this profile: set the loudness on the AVR.` : "",
+      hard != null ? `OS hard limit active: ${hard}% (effective max: ${effMax}%)` : "",
+    ].filter(Boolean).join(" ");
     slider.title = capText;
     hardcap.textContent = capText;
-    hardcap.hidden = hard == null;
+    hardcap.hidden = !capText;
     if (!dragging) {
       slider.value = v.current_volume ?? 0;
       label.textContent = v.muted ? "MUTED" : `${v.current_volume}%`;
