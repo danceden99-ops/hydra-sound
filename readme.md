@@ -10,6 +10,10 @@ Hydra Sound turns a Raspberry Pi 4, Raspberry Pi 5, or compatible ARM64 SBC (suc
 
 ## Web interface
 
+![Hydra Sound web interface: the Signal Flow page of the Full build, with the menu on the left and the path from source to output](docs/images/signal-flow.png)
+
+*The Full build, **Listen → Signal Flow**: the path from source to output, the rear DBA branch, delays, enabled sources and clock status. The menu differs a little between builds and versions.*
+
 Open `http://hydrasound.local/`. Organized as **Listen** (Signal Flow, Now Playing), **Configure** (Sources, Output & DSP, Network & DBA, Cluster Manager, Remote & HA), **Calibrate** (Calibration Plan, DBA Wizard, Subwoofer Tuning, Room EQ Wizard, Test Signals, Latency Test) and **Maintain** (Updates, Backup, Logs & Health, Confidence Tests, System). Press **Ctrl K** to search every setting. Edits are collected in an Apply bar that says what each change does before anything is applied. Calibration help links open offline local copies served at `/help/<doc>.md` (synced automatically on app updates). See [docs/dba_and_fir_calibration_procedure.md](docs/dba_and_fir_calibration_procedure.md).
 
 The interface also includes:
