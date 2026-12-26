@@ -382,6 +382,14 @@ async def push_slave_command(
         return resp.json()
 
 
+def _own_address() -> str:
+    """This box's address, to hand to the rear box. The Master does not store it in its own settings."""
+    from app.network.manager import NetworkManager
+
+    ip = NetworkManager._get_local_ip_and_cidr()[0]
+    return "" if ip.startswith("127.") else ip
+
+
 class SlaveHealthMonitor:
     """Periodic Master -> Slave health heartbeat over HTTP (/api/dba/confidence-check)."""
 
@@ -571,7 +579,7 @@ class SlaveHealthMonitor:
             with httpx.Client(timeout=4.0) as client:
                 if slave_role is not None and slave_role != "slave_dba":
                     pair_body = {
-                        "master_ip": cfg.dba.paired_master_ip or "",
+                        "master_ip": _own_address(),
                         "master_uuid": get_node_uuid(cfg.system.node_uuid),
                         "ptp_gm_id": cfg.dba.ptp_gm_id,
                         "ptp_domain": cfg.ptp.domain,

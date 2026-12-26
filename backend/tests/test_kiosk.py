@@ -226,6 +226,25 @@ def test_a_main_box_that_is_gone_or_too_old(monkeypatch) -> None:
     assert ask()["mode"] == "message"
 
 
+def test_a_rear_box_with_an_old_saved_address_asks_the_leader(monkeypatch) -> None:
+    def answer(r):
+        if r.url.host == "10.0.0.2":
+            raise httpx.ConnectError("moved")
+        return httpx.Response(200, json={"mode": "status", "name": "main"})
+
+    asked = _net(monkeypatch, answer)
+    cfg = sim.settings()
+    cfg.system.node_role, cfg.cluster.role, cfg.dba.paired_master_ip = "slave_dba", "follower", "10.0.0.2"
+    state = SimpleNamespace(cluster_manager=SimpleNamespace(current_leader=lambda: {"name": "hydrasound", "ip": "10.0.0.5", "port": 8000}))
+    main = source.MainBox()
+    assert asyncio.run(main.screen(state, cfg))["name"] == "main" and asked[-1].startswith("http://10.0.0.5:8000/")
+    cfg.dba.paired_master_ip = ""  # never saved
+    assert asyncio.run(source.MainBox().screen(state, cfg))["name"] == "main"
+    cfg.cluster.role, cfg.dba.paired_master_ip = "off", "10.0.0.2"
+    lost = asyncio.run(source.MainBox().screen(state, cfg))
+    assert lost["title"] == "The master does not answer" and "Asked at 10.0.0.2:8000." in lost["detail"]
+
+
 # ------------------------------------------------------------------ the app
 
 

@@ -474,6 +474,7 @@ class TestAES67TxAndDBAPipeline(unittest.TestCase):
 
         fake_client.post.assert_called_once()
         self.assertIn("/api/dba/pair", fake_client.post.call_args[0][0])
+        self.assertIn("master_ip", fake_client.post.call_args[1]["json"])
         fake_client.put.assert_called_once()
         self.assertIn("/api/dba/profile", fake_client.put.call_args[0][0])
 

@@ -337,14 +337,17 @@ def describe(cfg: HydraConfig, wiring: Layout | None = None) -> dict:
     outputs: list[dict] = []
     warnings: list[dict] = []
     for bus in buses:
+        # With Multichannel off the one output carries the whole signal. A name such as "Woofers", left
+        # from a crossover set-up, would say otherwise, so it is not shown.
+        title = bus.name if multi else "Main output"
         row = {
             "id": bus.id,
-            "name": bus.name,
+            "name": title,
             "kind": bus.transport if multi else "local",
             "channels": "",
             "jack": device.device_name or "No device chosen",
             "jack_ids": [],
-            "speaker": bus.name,
+            "speaker": title if multi else "Full range",
             "cables": [],
             "cables_after": [],
             "paths": _local_output(cfg, bus, blocked, bool(jack_in and jack_in.lfe)),
