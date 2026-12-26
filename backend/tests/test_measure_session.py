@@ -539,3 +539,50 @@ def test_the_microphones_place_on_the_floor_plan_is_kept_with_the_sweeps(world) 
     assert s.view()["positions"][1]["place"] is None
     s.forget(None)
     assert not s.settings["places"]
+
+
+def test_switching_on_an_empty_speaker_eq_keeps_the_sweeps(world) -> None:
+    """Apply switches a sub's Speaker EQ on, with the low cut and old filters off, to set left and right delays."""
+    s = world.s
+    cfg = s.cfg
+    eq = next(b for b in cfg.outputs if b.crossover_role == "subwoofer").speaker_eq
+    eq.enabled, eq.bands = False, []
+    before = s._sound_id(cfg)
+    eq.enabled, eq.low_cut.enabled = True, False
+    assert s._sound_id(cfg) == before
+    eq.low_cut.enabled = True
+    assert s._sound_id(cfg) != before
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_sweeps_from_before_and_after_apply_fit_together(world) -> None:
+    """The microphone does not move, so both places must hear the same, whatever Apply changed in between."""
+    s = await _started(world)
+    s.sweep("seat")
+    await world.done()
+    assert s.message.startswith("All subs are measured"), s.error
+    cfg = s.cfg
+    sub = next(b for b in cfg.outputs if b.crossover_role == "subwoofer" and b.id != s.meta["anchor"])
+    settings = {
+        sub.id: {"left_ms": 2.0, "right_ms": 2.0, "trim_db": sub.trim_db - 4.0, "inverted": True},
+        "rear": {"left_ms": 11.0, "right_ms": 11.0, "trim_db": -2.0, "inverted": False},
+    }
+    _found(s, settings=settings, cuts=[{"freq": 41.0, "gain": -5.0, "q": 4.0}])
+    assert (await s.apply(sure=True))["ok"]
+    assert s.cfg.dba.rear_delay_ms == 11.0, "Apply must really change the settings"
+    s.sweep("left")
+    await world.done()
+    assert s.message.startswith("Measured"), s.error
+    assert not s.view()["stale"] and "seat" in s.sweeps, "the first sweeps must be kept"
+    model = s._model()
+    heard = model.sides(s._groups(s.cfg))
+    sounds = model.sounds
+    seat, left = heard[:sounds], heard[-sounds:]
+    band = (model.grid.f >= 22) & (model.grid.f <= 90)
+    for a, b in zip(seat, left, strict=True):
+        assert np.abs(a[band] - b[band]).max() / np.abs(a[band]).max() < 0.05
+    for t in s.sweeps["seat"]:
+        a, b = s._as_played(t, "seat"), s._as_played(t, "left")
+        diff = sw.compare(a, b)
+        assert abs(diff["level_db"]) < 0.3 and abs(diff["delay_ms"]) < 0.3, (t, diff)

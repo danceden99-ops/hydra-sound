@@ -183,7 +183,7 @@ class Session:
             if b.crossover_role == "subwoofer":
                 eq = b.speaker_eq
                 bands = [x.model_dump() for x in eq.bands if x.enabled] if eq.enabled else []
-                parts.append([b.id, b.channel_offset, b.mono, b.xo_highpass.model_dump(), b.xo_lowpass.model_dump(), eq.low_cut.model_dump() if eq.enabled else None, bands])
+                parts.append([b.id, b.channel_offset, b.mono, b.xo_highpass.model_dump(), b.xo_lowpass.model_dump(), eq.low_cut.model_dump() if eq.enabled and eq.low_cut.enabled else None, bands])
         d = c.dba
         if d.enabled:
             parts.append(["rear", d.lowpass_hz, d.lowpass_slope, d.subsonic_hpf_enabled, d.subsonic_hpf_hz, [x.model_dump() for x in d.peq_bands if x.enabled]])
@@ -297,13 +297,18 @@ class Session:
     def _sweep_view(self, pos: str) -> list[dict]:
         return [{"id": t, "label": self.label(t), **self.meta.get("quality", {}).get(f"{pos}|{t}", {})} for t in self.sweeps.get(pos, {})]
 
+    def _drive(self, position: str, target: str) -> float:
+        """The level a sweep was played at."""
+        own = self.meta.get("quality", {}).get(f"{position}|{target}", {})
+        return own.get("level_db", self.meta.get("level_db", {}).get(target, -20.0))
+
     def curves(self) -> dict[str, Any]:
         """Each sub at each position, dB SPL at the sweep level, for the graph."""
         out: dict[str, Any] = {"freqs_hz": [], "lines": []}
         for pos, row in self.sweeps.items():
             for t, ir in row.items():
                 freqs, db = sw.curve(ir)
-                level = 94.0 + self.meta.get("level_db", {}).get(t, -20.0)
+                level = 94.0 + self._drive(pos, t)
                 out["freqs_hz"] = freqs
                 out["lines"].append({"position": pos, "id": t, "label": self.label(t), "db": [None if v is None else round(v + level, 1) for v in db]})
         return out
@@ -703,11 +708,18 @@ class Session:
             drives[t.id] = quality[f"{position}|{t.id}"]["level_db"]
             step.update(state="done", **quality[f"{position}|{t.id}"])
         self._go_on()
+        # Each place keeps the settings it was measured with: an Apply in between changes them.
+        at = self.meta.setdefault("settings_at", {})
+        for done in self.sweeps:
+            at.setdefault(done, self._measured_at(done))
+        at[position] = {
+            "trims": {b.id: b.trim_db for b in cfg.outputs},
+            "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
+        }
         self.sweeps[position] = row
         self.meta.update(
             targets=[{"id": t.id, "label": t.label, "bus_id": t.bus_id, "side": t.side, "left": t.left, "right": t.right} for t in self.plan.targets],
             anchor=self.plan.anchor, sound_id=sound_id, saved_at=_now(),
-            measured_trims={b.id: b.trim_db for b in cfg.outputs}, rear={"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
         )  # fmt: skip
         self.meta.setdefault("quality", {}).update(quality)
         self.meta["level_db"] = {**self.meta.get("level_db", {}), **drives}
@@ -716,6 +728,42 @@ class Session:
         self._save()
         await asyncio.to_thread(self._save_sweeps)
         self.message = f"All subs are measured at the {POSITION_NAMES[position]}." if position == "seat" else f"Measured: {POSITION_NAMES[position]}."
+
+    # ---------------------------------------------------------------- what a place was measured with
+    def _measured_at(self, position: str) -> dict:
+        """The sub levels and rear settings during this place's sweeps. Older files have one set for all."""
+        if found := self.meta.get("settings_at", {}).get(position):
+            return found
+        return {"trims": self.meta["measured_trims"], "rear": self.meta["rear"]}
+
+    def _reference(self) -> dict:
+        """The settings every place is converted to before they are compared: the main seat's."""
+        return self._measured_at("seat" if "seat" in self.sweeps else next(iter(self.sweeps), "seat"))
+
+    def _measured_group(self, key: str, at: dict) -> opt.Group:
+        if key == REAR:
+            rear = at["rear"]
+            return opt.Group(REAR, rear["delay_ms"], rear["delay_ms"], rear["trim_db"], rear["inverted"])
+        return opt.Group(key, trim_db=float(at["trims"].get(key, 0.0)))
+
+    @staticmethod
+    def _moved(ir: Impulse, side: str, now: opt.Group, then: opt.Group) -> Impulse:
+        """A sweep made with the settings ``then``, as it would have been with ``now``."""
+        ms = (now.right_ms - then.right_ms) if side == "right" else (now.left_ms - then.left_ms)
+        sign = -1.0 if now.inverted != then.inverted else 1.0
+        gain = now.trim_db - then.trim_db
+        if not ms and sign > 0 and not gain:
+            return ir
+        return Impulse(ir.data * sign * sw.amplitude(gain), ir.fs, ir.t0 + ms / 1000)
+
+    def _row(self, position: str, ref: dict) -> dict[str, Impulse]:
+        """One place's sweeps, all as if measured with the settings ``ref``."""
+        then, out = self._measured_at(position), {}
+        for t in self.meta["targets"]:
+            if t["id"] in (row := self.sweeps[position]):
+                key = t["bus_id"] or REAR
+                out[t["id"]] = self._moved(row[t["id"]], t["side"], self._measured_group(key, ref), self._measured_group(key, then))
+        return out
 
     # ---------------------------------------------------------------- where the microphone was
     def place_of(self, position: str) -> dict | None:
@@ -919,6 +967,7 @@ class Session:
             self.sweeps.pop(position, None)
             self.mains.pop(position, None)
             (self.settings.get("places") or {}).pop(position, None)
+            self.meta.get("settings_at", {}).pop(position, None)
             self._save_sweeps()
         self.settings["result"] = None
         self._save()
@@ -952,7 +1001,7 @@ class Session:
             eq = b.speaker_eq
             left, right = (eq.left_delay_ms, eq.right_delay_ms) if eq.enabled else (0.0, 0.0)
             free = b.id in tune and b.id != self.meta["anchor"]
-            top = 0.0 if not free else min(0.0, float(self.meta["measured_trims"].get(b.id, 0.0)) + 12)
+            top = 0.0 if not free else min(0.0, float(self._reference()["trims"].get(b.id, 0.0)) + 12)
             out[b.id] = opt.Group(b.id, b.delay_ms + left, b.delay_ms + right, b.trim_db, b.polarity_inverted, free, not keep_shared, not keep_shared, (max(-40.0, min(b.trim_db, top) - 12), top), left if keep_shared else 0.0)
         if any(t["id"] == REAR for t in self.meta["targets"]) and cfg.dba.rear_output_enabled:
             d = cfg.dba
@@ -963,13 +1012,12 @@ class Session:
         names = [p for p in (positions or POSITIONS) if p in self.sweeps]
         if len(names) > 1 and "seat" in names:
             names.insert(0, "seat")  # the main seat counts double
-        meta = self.meta
-        rear = meta["rear"]
-        measured = {t["bus_id"]: opt.Group(t["bus_id"], trim_db=float(meta["measured_trims"].get(t["bus_id"], 0.0))) for t in meta["targets"] if t["bus_id"]}
-        measured[REAR] = opt.Group(REAR, rear["delay_ms"], rear["delay_ms"], rear["trim_db"], rear["inverted"])
+        meta, ref = self.meta, self._reference()
+        measured = {(key := t["bus_id"] or REAR): self._measured_group(key, ref) for t in meta["targets"]}
+        measured.setdefault(REAR, self._measured_group(REAR, ref))
         with_mains = mains and any(p in self.mains for p in names)
         shares: dict[str, tuple[float, ...]] = {t["id"]: (t["left"], t["right"]) for t in meta["targets"]}
-        sweeps = [self.sweeps[p] for p in names]
+        sweeps = [self._row(p, ref) for p in names]
         if lfe:
             # Four sounds: left, right, the LFE channel alone, and all three at once.
             only = {t["id"]: t["bus_id"] in lfe for t in meta["targets"]}
@@ -1341,7 +1389,7 @@ class Session:
         self.settings.update(rew_url=url, rew_uuids=[])
         for pos, row in self.sweeps.items():
             for t, ir in row.items():
-                level = 94.0 + self.meta.get("level_db", {}).get(t, -20.0)
+                level = 94.0 + self._drive(pos, t)
                 self.settings["rew_uuids"].append(await client.import_impulse_response(f"Hydra {self.label(t)} ({POSITION_NAMES[pos]})", ir.data, ir.fs, ir.t0, level))
         self._save()
         logger.info("%s: %d sweep(s) sent to REW, %d older one(s) replaced", FLASH, len(self.settings["rew_uuids"]), gone)
@@ -1364,12 +1412,10 @@ class Session:
         ir = self.sweeps[position][target]
         t = next(x for x in self.meta["targets"] if x["id"] == target)
         g = self._groups(self.cfg).get(t["bus_id"] or REAR)
-        m = self._model([position]).measured[t["bus_id"] or REAR]
+        m = self._measured_group(t["bus_id"] or REAR, self._measured_at(position))
         if g is None:
             raise Refused("This sub is muted in the profile in use.")
-        ms = (g.right_ms - m.right_ms) if t["side"] == "right" else (g.left_ms - m.left_ms)
-        sign = -1.0 if g.inverted != m.inverted else 1.0
-        return Impulse(ir.data * sign * sw.amplitude(g.trim_db - m.trim_db), ir.fs, ir.t0 + ms / 1000)
+        return self._moved(ir, t["side"], g, m)
 
     async def compare_rew(self, url: str, uuid: str, target: str, position: str = "seat") -> dict:
         """The same sub measured by hand in REW: is the shape the same? (Level and time may differ.)"""
