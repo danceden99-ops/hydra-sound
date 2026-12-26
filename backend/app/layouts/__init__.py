@@ -1,4 +1,4 @@
-"""Saved layouts: what is wired to what, drawn by Configure -> Audio Setup.
+"""Saved layouts: what is wired to what, drawn by Configure -> Audio Path.
 
 A layout is a versioned JSON file: the boxes, the cable on each jack, the signal chains and the
 speakers, per mode. ``devices.json`` is the catalog of port panels. The built-in layouts live next

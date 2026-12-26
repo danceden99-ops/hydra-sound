@@ -124,7 +124,7 @@ export function mount(el) {
       id: "logging",
       title: "Program log",
       summary: value("system.logging_enabled") ? "In memory and on disk" : "In memory only",
-      basic: [toggle("@system.logging_enabled", "Keep the log on disk", { hint: "Hydra always keeps the last 2000 lines in memory (about 0.4 MB). Turn this on to also keep them in a file that survives a restart or a crash. It writes to the SD card every few seconds, so leave it off unless you are chasing a problem." })],
+      basic: [toggle("@system.logging_enabled", "Keep the log on disk", { hint: "Hydra always keeps the latest lines in memory: up to 10000 (at most 4 MB), or 2000 on a 1 GB board. This page shows the newest 2000; Download has all of them. Turn this on to also keep them in a file that survives a restart or a crash. It writes to the SD card every few seconds, so leave it off unless you are chasing a problem." })],
     }));
   }
   buildSettings();

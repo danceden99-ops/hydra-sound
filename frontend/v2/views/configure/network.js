@@ -228,6 +228,14 @@ function dbaActions(role) {
         }
       }),
       h("a", { class: "btn", id: "dba-package", href: "/api/dba/package", download: "hydrasound_dba_package.zip" }, "Download DBA filter package (ZIP)"),
+      action("dba-clear-eq", "Clear the rear sub's EQ cuts", "", async () => {
+        const bands = state.config?.dba?.peq_bands || [];
+        const list = bands.map((b) => `${b.freq} Hz ${b.gain} dB Q${b.q}`).join(", ");
+        if (!window.confirm(`Remove the rear sub's EQ cuts${list ? ` (${list})` : ""} from every DSP profile? Delay, level and polarity stay. The bass gets louder at those frequencies.`)) return;
+        const res = await post("/api/dba/clear-eq");
+        if (res.slave && res.slave.ok === false) toast("Cleared on the master; the rear box did not accept it", "error");
+        else toast(res.removed.length ? `Removed ${res.removed.length} EQ cut(s)` : "The rear sub had no EQ cuts");
+      }),
       action("dba-clear", "Disable and clear DBA filters", "btn-danger", async () => {
         if (!window.confirm("Turn DBA off and delete the saved sweeps and filters? You can set it up again in the DBA wizard.")) return;
         await post("/api/dba/clear");

@@ -127,7 +127,7 @@ from app.system.speedtest import (
     list_test_interfaces,
     start_speed_test,
 )
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
@@ -1112,7 +1112,8 @@ def _read_camilladsp_log_lines(limit: int = 100) -> list[str]:
 
 
 @router.get("/system/logs")
-async def get_system_logs(request: Request) -> dict:
+async def get_system_logs(request: Request, limit: int = Query(2000, ge=1, le=20000)) -> dict:
+    """The newest lines for the log page, which asks every few seconds. The download has them all."""
     cfg: HydraConfig = request.app.state.config_store.get()
     handler = getattr(request.app.state, "log_handler", None)
     cam_lines = _read_camilladsp_log_lines()
@@ -1123,7 +1124,7 @@ async def get_system_logs(request: Request) -> dict:
             "path": "",
             "persistent": cfg.system.logging_enabled,
         }
-    lines = handler.get_lines() + cam_lines
+    lines = handler.get_lines()[-limit:] + cam_lines
     return {
         "lines": lines,
         "count": len(lines),
@@ -2934,6 +2935,41 @@ async def clear_dba_filters(request: Request) -> dict:
         slave_result.get("ok") if isinstance(slave_result, dict) else None,
     )
     return {"ok": True, "dba": cfg.dba.model_dump(), "slave": slave_result}
+
+
+@router.post("/dba/clear-eq")
+async def clear_rear_eq(request: Request) -> dict:
+    """Remove the rear sub's EQ cuts, in the live settings and in every DSP profile. Nothing else changes."""
+    from app.network.dba_discovery import push_slave_command
+
+    state = request.app.state
+    if locked := state.orchestrator.locked_by:  # Subwoofer Tuning or a test holds the settings
+        raise HTTPException(status_code=409, detail=locked)
+    cfg: HydraConfig = state.config_store.get()
+    removed = list(cfg.dba.peq_bands)
+    stored = [p.dba_rear for p in cfg.profiles.profiles if p.dba_rear is not None and p.dba_rear.peq_bands]
+    if not removed and not stored:
+        return {"ok": True, "removed": [], "slave": None}
+    cfg.dba.peq_bands = []
+    for rear in stored:
+        rear.peq_bands = []
+    state.config_store.save(cfg)
+    logger.info(
+        "DBA rear EQ cuts cleared (%s); also in %d DSP profile(s).",
+        ", ".join(f"{b.freq:g} Hz {b.gain:+g} dB Q{b.q:g}" for b in removed) or "none live",
+        len(stored),
+    )
+    await _apply_rear_dsp(state, cfg, True)
+    slave_result = None
+    if cfg.system.node_role == "master" and cfg.dba.paired_slave_ip:
+        try:
+            slave_result = await push_slave_command(
+                cfg.dba.paired_slave_ip, 8000, "PUT", "/api/dba/profile", cfg.dba.model_dump()
+            )
+        except Exception as exc:
+            slave_result = {"ok": False, "error": str(exc)}
+            logger.warning("DBA rear EQ clear: push to Slave %s failed: %s", cfg.dba.paired_slave_ip, exc)
+    return {"ok": True, "removed": [b.model_dump() for b in removed], "slave": slave_result}
 
 
 def _summarize_camilla_filter(name: str, spec: dict) -> dict:

@@ -1,4 +1,4 @@
-"""Backup and restore for Hydra Sound configuration, Audio Setup layouts and Room EQ impulse files."""
+"""Backup and restore for Hydra Sound configuration, Audio Path layouts and Room EQ impulse files."""
 
 from __future__ import annotations
 
@@ -237,7 +237,7 @@ def restore_backup_bytes(
                 restored_layouts = True
             except (LayoutError, UnicodeDecodeError, OSError) as exc:
                 layouts_error = str(exc)
-                logger.warning("Backup restore: the Audio Setup layouts were not restored (%s)", exc)
+                logger.warning("Backup restore: the Audio Path layouts were not restored (%s)", exc)
 
         if room_plan.FILE in names:
             try:

@@ -354,7 +354,7 @@ class RenderersConfig(BaseModel):
 class SystemConfig(BaseModel):
     github_repo: str = "danceden99-ops/hydra-sound"
     # Stored name kept for saved configs. Meaning: also keep the program log in a file on disk.
-    # The last 2000 lines are always kept in memory, whatever this says.
+    # The latest lines are always kept in memory, whatever this says.
     logging_enabled: bool = False
     # Keep the systemd journal in RAM (Storage=volatile) to avoid SD writes during playback.
     volatile_journal: bool = True

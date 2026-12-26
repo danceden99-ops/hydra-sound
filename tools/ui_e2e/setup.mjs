@@ -1,4 +1,4 @@
-// CI check for Configure -> Audio Setup -> Cables and ports: layouts, modes, ticks, choices, export and
+// CI check for Configure -> Audio Path -> Cables and ports: layouts, modes, ticks, choices, export and
 // import, and the switch that shows the page on a box with one output. It also checks that nothing
 // here writes anywhere but /api/v2/layouts. The picture of the real settings: audio-path.mjs. Usage: node setup.mjs <base-url>
 import { chromium } from "playwright-core";
@@ -25,7 +25,7 @@ const saved = () => p.waitForResponse((r) => r.request().method() === "PUT");
 const inMenu = () => p.$('#nav a[href="#/configure/setup"]');
 await p.goto(`${BASE}/v2/#/configure/output`);
 await p.waitForSelector("#mc-show-setup", { state: "attached" });
-expect(!(await inMenu()), "a box with one output does not list Audio Setup");
+expect(!(await inMenu()), "a box with one output does not list Audio Path");
 await p.click(".switch:has(#mc-show-setup)");
 expect(await p.waitForSelector('#nav a[href="#/configure/setup"]', { timeout: 5000 }).then(() => true, () => false), "the switch puts it in the menu at once");
 await p.click('#nav a[href="#/configure/setup"]');

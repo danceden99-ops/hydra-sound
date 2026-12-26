@@ -158,7 +158,7 @@ def test_manifest_full_profile(client) -> None:
     m = client.get("/api/ui/manifest").json()
     assert m["profile"] == "full"
     assert m["ui_preference"] == "new"
-    # Audio Setup needs an interface with several outputs, or Multichannel (test_audio_path.py).
+    # Audio Path needs an interface with several outputs, or Multichannel (test_audio_path.py).
     assert set(_visible_pages(m)) == {p.id for mode in NAVIGATION for p in mode.pages} - {"configure/setup"}
     feats = _features(m)
     assert feats["room_eq"]["available"] is True

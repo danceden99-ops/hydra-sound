@@ -1,4 +1,4 @@
-"""Audio Setup (v7.1): layouts are shown and saved, and no audio setting is touched."""
+"""Audio Path (v7.1): layouts are shown and saved, and no audio setting is touched."""
 
 from __future__ import annotations
 

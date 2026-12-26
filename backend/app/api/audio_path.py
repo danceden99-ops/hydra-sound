@@ -1,4 +1,4 @@
-"""`/api/v2/audio-path`: what plays where, for the picture on Audio Setup. Changes no audio setting."""
+"""`/api/v2/audio-path`: what plays where, for the picture on Audio Path. Changes no audio setting."""
 
 from __future__ import annotations
 
@@ -55,6 +55,6 @@ def get_visibility(request: Request) -> dict:
 
 @router.put("/visibility")
 def set_visibility(body: VisibilityRequest, request: Request) -> dict:
-    """Keep the Audio Setup page in the menu, also without a multi-output interface."""
+    """Keep the Audio Path page in the menu, also without a multi-output interface."""
     _do(_store(request).set_always_show, body.always)
     return get_visibility(request)

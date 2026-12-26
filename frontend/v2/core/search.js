@@ -103,7 +103,7 @@ export function mountSearch(button) {
 /** After a page renders: scroll to the field for `path`, open its Advanced section, flash it. */
 export async function focusField(path, root, { wait = 1500 } = {}) {
   let el = null;
-  // "bus:bus2" is an output's whole panel (from the Audio Setup picture).
+  // "bus:bus2" is an output's whole panel (from the Audio Path picture).
   const target = path.startsWith("bus:") ? `[data-bus="${CSS.escape(path.slice(4))}"]` : `.field[data-path="${CSS.escape(path)}"]`;
   for (let i = 0; i <= wait / 100 && !el; i++) {
     el = root.querySelector(target);

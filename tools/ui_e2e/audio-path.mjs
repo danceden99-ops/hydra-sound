@@ -1,4 +1,4 @@
-// Configure -> Audio Setup -> "What plays": the picture follows the settings, the profile and the
+// Configure -> Audio Path -> "What plays": the picture follows the settings, the profile and the
 // edits, warns about wiring, and changes no audio setting by itself. Needs audio_path_server.py.
 // Usage: node audio-path.mjs <base-url>
 import { chromium } from "playwright-core";
@@ -30,6 +30,27 @@ expect((await p.$$(".ap-wire")).length === 5, "a line to every output");
 await p.click(row("bus1"));
 expect(/High-pass 120 Hz, 24 dB\/oct/.test(await text("#ap-detail")), "the real crossover is shown");
 await shot("1-music");
+
+// The chosen part's controls are on the same page, and editing them marks the picture.
+await p.waitForSelector('#ap-controls [data-bus="bus1"]');
+expect(/Change /.test(await text("#ap-controls-title")), "the controls say what they change");
+await p.click('#ap-outputs [data-output="bus2"]');
+await p.waitForSelector('#ap-controls [data-bus="bus2"]');
+expect(!(await p.$('#ap-controls [data-bus="bus1"]')), "only the chosen output's controls");
+await p.click('#ap-controls [data-bus-muted="bus2"]');
+await until(() => document.querySelectorAll(".ap-changed").length === 1);
+expect((await p.$$(".ap-changed")).length === 1, "an edit below is drawn in the picture as not applied");
+expect(await p.isVisible("#applybar"), "it goes through the Apply bar");
+expect(await p.evaluate(() => Boolean(document.activeElement?.closest("#ap-controls"))), "the focus stays in the control");
+await p.click('#ap-controls [data-bus-muted="bus2"]');
+await until(() => !document.querySelector(".ap-changed"));
+expect((await p.$$(".ap-changed")).length === 0, "undoing the edit clears the mark");
+await p.click('[data-source="input_b"]');
+await p.waitForSelector("#ap-controls #line-input");
+expect(Boolean(await p.$("#ap-controls .mcgrid")), "the routing is under an input");
+await p.click('[data-source="input_a"]');
+await p.click(row("bus1"));
+expect((await config()) === before, "looking and undoing saves nothing");
 
 // The input decides what the HSU subs play.
 await p.click('[data-source="input_b"]');

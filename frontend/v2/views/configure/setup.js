@@ -1,4 +1,4 @@
-// Configure -> Audio Setup. "What plays" draws the real settings (path-view.js). "Cables and ports"
+// Configure -> Audio Path. "What plays" draws the real settings (path-view.js). "Cables and ports"
 // draws a saved layout: boxes, cables and speakers per mode. This file shows and saves layouts only;
 // it calls /api/v2/layouts and the choice of the wiring list, and nothing that changes sound.
 
@@ -47,7 +47,7 @@ let current = "path"; // kept while moving between pages
 let saving = Promise.resolve();
 
 export function mount(el) {
-  const tabs = h("div", { class: "as-seg", role: "group", "aria-label": "Audio Setup view" });
+  const tabs = h("div", { class: "as-seg", role: "group", "aria-label": "Audio Path view" });
   const box = h("div", {});
   let teardown = () => {};
   function open(id) {
@@ -59,7 +59,7 @@ export function mount(el) {
     clear(tabs, VIEWS.map(([v, label]) => h("button", { type: "button", id: `as-view-${v}`, "aria-pressed": String(v === current), onclick: () => v !== current && open(v) }, label)));
     teardown = id === "path" ? mountPath(host, { ready: () => saving, openCables: () => (open("cables"), tabs.querySelector("#as-view-cables").focus()) }) : mountCables(host);
   }
-  clear(el, h("div", { class: "as-page" }, h("div", { class: "as-head" }, h("h2", {}, "Audio Setup"), h("span", { class: "spacer" }), tabs), box));
+  clear(el, h("div", { class: "as-page" }, h("div", { class: "as-head" }, h("h2", {}, "Audio Path"), h("span", { class: "spacer" }), tabs), box));
   open(current);
   return () => teardown();
 }

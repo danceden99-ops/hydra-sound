@@ -20,8 +20,31 @@ def default_log_path() -> Path:
     return Path(__file__).resolve().parents[2] / "data" / "hydrasound.log"
 
 
+# How much log is kept, by the board's RAM. A 1 GB box (Lite, or a follower) keeps 2000 lines in at most
+# 1 MiB of text; a bigger board keeps 10000 lines in at most 4 MiB. The text cap matters because one
+# renderer line can be several thousand characters long.
+SMALL_BOARD_RAM = 1536 * 1024**2
+SMALL_LOG = (2000, 1024**2)
+LARGE_LOG = (10000, 4 * 1024**2)
+
+
+def total_ram_bytes(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    try:
+        for line in meminfo.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def log_limits(ram_bytes: int | None) -> tuple[int, int]:
+    """(lines, characters) to keep. An unknown amount of RAM counts as a small board."""
+    return LARGE_LOG if ram_bytes is not None and ram_bytes > SMALL_BOARD_RAM else SMALL_LOG
+
+
 class Rolling500FileHandler(logging.Handler):
-    """Keeps the last `max_entries` (default 2000) log lines in memory, always (about 0.4 MB).
+    """Keeps the last `max_entries` log lines (and at most `max_chars` of text) in memory, always.
 
     With `persistent` on they are also kept in a file that survives a restart, using batched appends
     and periodic compaction so the SD card is written only a few times a minute. With it off nothing
@@ -36,16 +59,19 @@ class Rolling500FileHandler(logging.Handler):
         flush_batch: int = 25,
         flush_interval: float = 2.0,
         compact_slack: int = 500,
+        max_chars: int = SMALL_LOG[1],
     ) -> None:
         super().__init__()
         self.log_path = log_path or default_log_path()
         self.max_entries = max_entries
+        self.max_chars = max_chars
+        self._chars = 0
         self._flush_batch = max(1, flush_batch)
         self._flush_interval = max(0.1, flush_interval)
         self._compact_slack = max(0, compact_slack)
         self._lock = threading.Lock()
         self._persistent = persistent
-        self._lines: deque[str] = deque(maxlen=max_entries)
+        self._lines: deque[str] = deque()
         self._pending: list[str] = []
         self._written_lines = 0
         self._last_flush = time.monotonic()
@@ -75,15 +101,22 @@ class Rolling500FileHandler(logging.Handler):
             try:
                 existing = self.log_path.read_text(encoding="utf-8").splitlines()
                 self._written_lines = len(existing)
-                self._lines.extend(existing[-self.max_entries :])
+                for line in existing[-self.max_entries :]:
+                    self._keep(line)
             except Exception:
                 pass
+
+    def _keep(self, line: str) -> None:
+        self._lines.append(line)
+        self._chars += len(line)
+        while len(self._lines) > self.max_entries or (self._chars > self.max_chars and len(self._lines) > 1):
+            self._chars -= len(self._lines.popleft())
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             with self._lock:
                 msg = self.format(record)
-                self._lines.append(msg)
+                self._keep(msg)
                 if not self._persistent:
                     return
                 self._pending.append(msg)
@@ -140,6 +173,7 @@ class Rolling500FileHandler(logging.Handler):
     def clear(self) -> None:
         with self._lock:
             self._lines.clear()
+            self._chars = 0
             self._pending.clear()
             if self._persistent:
                 self._write_locked()

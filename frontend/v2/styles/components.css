@@ -274,7 +274,7 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .as-cabletext { flex: 1; line-height: 1.3; }
 .as-cable input { width: 20px; height: 20px; accent-color: var(--accent); }
 .as-seg button:focus-visible, .as-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* Audio Setup, "What plays": inputs, lines, then one row per output. */
+/* Audio Path, "What plays": inputs, lines, then one row per output. */
 .ap-profiles { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; } .ap-profiles .as-seg small { font-weight: 400; opacity: 0.8; }
 .ap-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; flex: 1 1 380px; } .ap-preview span { flex: 1 1 240px; }
 .ap-picture { display: grid; grid-template-columns: 180px 72px minmax(0, 1fr); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; background: var(--bg); }
@@ -329,3 +329,5 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .rm-spot { cursor: pointer; } .rm-still { cursor: crosshair; } .rm-spot circle, .rm-spot rect { fill: var(--panel); stroke: var(--text); } .rm-spot.rm-speaker rect { stroke: var(--accent); fill: var(--bg); } .rm-main circle { stroke: var(--danger); } .rm-spot.rm-on circle, .rm-spot.rm-on rect { fill: var(--accent); stroke: var(--text); } .rm-spot:focus-visible circle, .rm-spot:focus-visible rect { fill: var(--good); }
 .rm-pic .rm-name, .rm-distance { paint-order: stroke; stroke: var(--panel); stroke-width: 3px; vector-effect: non-scaling-stroke; }
 .rm-mic { fill: var(--danger); stroke: var(--danger); pointer-events: none; } .rm-reach { stroke: var(--good); pointer-events: none; } .rm-distance { fill: var(--good); pointer-events: none; }
+.ap-controls { border-top: 1px solid var(--border); padding-top: 12px; } .ap-controls[hidden] { display: none; }
+.ap-controls .mcbus, .ap-controls .line-input { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }

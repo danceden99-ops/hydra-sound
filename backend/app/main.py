@@ -57,7 +57,7 @@ from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.confidence import recover as recover_confidence
 from app.system.health import HealthMonitor
 from app.system.latency_run import restore_after_crash
-from app.system.logger import Rolling500FileHandler
+from app.system.logger import Rolling500FileHandler, log_limits, total_ram_bytes
 from app.system.monitor import (
     get_app_version_info,
     get_cpu_temperature_c,
@@ -112,9 +112,14 @@ async def lifespan(app: FastAPI):
     from app.audio.camilladsp import set_config_provider
 
     set_config_provider(config_store.get)
-    # The last 2000 lines are always kept in memory; "logging_enabled" means: also keep them on disk.
+    # The latest lines are always kept in memory (more on a board with more RAM);
+    # "logging_enabled" means: also keep them on disk.
+    max_lines, max_chars = log_limits(total_ram_bytes())
     log_handler = Rolling500FileHandler(
-        max_entries=2000, persistent=cfg.system.logging_enabled
+        max_entries=max_lines,
+        max_chars=max_chars,
+        compact_slack=max_lines // 4,  # a longer file is rewritten less often, to spare the SD card
+        persistent=cfg.system.logging_enabled,
     )
     log_handler.setFormatter(
         logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")

@@ -1,4 +1,4 @@
-"""Audio Setup, "What plays" (v8.1): the picture says what the settings do, and changes nothing."""
+"""Audio Path, "What plays" (v8.1): the picture says what the settings do, and changes nothing."""
 
 from __future__ import annotations
 

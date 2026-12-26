@@ -328,7 +328,7 @@ function crossoverSection(bus, edit) {
   );
 }
 
-function busEditor(d, bus, edit) {
+function busEditor(d, bus, edit, roomEqNote = "Set in the Room EQ block above (Bus 1).") {
   const set = (k, v) => edit((x) => { x.buses.find((b) => b.id === bus.id)[k] = v; });
   const presets = state.config?.eq_presets || [];
   const isMain = bus.id === "bus1";
@@ -366,7 +366,7 @@ function busEditor(d, bus, edit) {
       field("Goes to", choose([["local", "Channels on the multichannel device"], ["aes67", "Remote Hydra node (AES67)"]], bus.transport, (v) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.transport = v; if (v === "local") b.channel_offset = freePair(x); }), { dataset: { busTransport: bus.id } })),
       ...where,
       isMain
-        ? field("Room EQ", h("span", { class: "muted small" }, "Set in the Room EQ block above (Bus 1)."))
+        ? field("Room EQ", h("span", { class: "muted small" }, roomEqNote))
         : field(
             "Room EQ preset",
             choose([["", "None"], ...presets.map((p) => [p.id, `${p.name}${p.left_impulse_path || p.right_impulse_path ? " (FIR)" : ""}`])], bus.eq_enabled ? bus.eq_preset_id : "", (v) => edit((x) => { const b = x.buses.find((y) => y.id === bus.id); b.eq_preset_id = v || null; b.eq_enabled = Boolean(v); }), { dataset: { busEq: bus.id } }),
@@ -413,7 +413,9 @@ export function setupWarningList(warnings) {
   return (warnings || []).map((w) => h("p", { class: `note ${w.level === "error" ? "bad" : "warn"}` }, w.text));
 }
 
-export function mountMultichannel(host) {
+// `only` draws one part, for the Audio Path page: an output's id, or "routing" (which outputs each
+// input plays to). It is the same draft, the same checks and the same Apply bar.
+export function mountMultichannel(host, { only = "" } = {}) {
   let checkSeq = 0;
   const problemsBox = h("div", { id: "mc-problems" });
   const layoutBox = h("div", { id: "mc-layout", class: "muted small" });
@@ -437,7 +439,7 @@ export function mountMultichannel(host) {
     );
     clear(
       layoutBox,
-      r.summary
+      r.summary && !only
         ? [
             `${r.summary.total_channels} output channels${r.summary.fixed_rate ? ` at ${r.summary.fixed_rate / 1000} kHz` : " (rate follows the playing input)"}. `,
             r.summary.dba_feed?.active ? "The last 2 feed the rear DBA node over the network. " : null,
@@ -476,7 +478,19 @@ export function mountMultichannel(host) {
     clear(host, h("section", { class: "block", id: "block-speaker" }, h("header", {}, h("h3", {}, "Speaker on the output")), h("div", { class: "block-body" }, h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit)))));
   }
 
-  // Audio Setup shows itself with a multi-output interface or Multichannel on. This opens it without.
+  function drawPart(d) {
+    const multi = featureAvailable("multichannel") && d.multichannel.enabled;
+    if (only === "routing") {
+      clear(host, multi ? h("div", { class: "block-body" }, h("h4", {}, "Routing"), h("p", { class: "muted small" }, "Which outputs each input plays to. One input plays at a time."), routingGrid(d, edit), problemsBox) : null);
+    } else {
+      const b = d.buses.find((x) => x.id === only);
+      const body = !b ? null : multi ? busEditor(d, b, edit, "Set on Output & DSP, in the Room EQ block (Bus 1).") : h("div", { class: "mcbus", dataset: { bus: b.id } }, speakerSection(b, edit));
+      clear(host, body, problemsBox);
+    }
+    check(d);
+  }
+
+  // Audio Path shows itself with a multi-output interface or Multichannel on. This opens it without.
   let setupPage = null;
   async function loadSetupPage() {
     try {
@@ -497,11 +511,12 @@ export function mountMultichannel(host) {
       }
       draw();
     }, { id: "mc-show-setup" });
-    return h("div", { class: "fields" }, field("Always show the Audio Setup page", h("span", { class: "switch" }, box, h("span", { class: "slider" })), "The picture of inputs, outputs and cables. It appears by itself when an interface with several outputs is connected or Multichannel is on. This only changes the menu, at once."));
+    return h("div", { class: "fields" }, field("Always show the Audio Path page", h("span", { class: "switch" }, box, h("span", { class: "slider" })), "The picture of inputs, outputs and cables. It appears by itself when an interface with several outputs is connected or Multichannel is on. This only changes the menu, at once."));
   }
 
   function draw() {
     const d = currentDraft();
+    if (only) return drawPart(d);
     // Standard and Lite have one plain output: only the speaker on it is set here.
     if (!featureAvailable("multichannel")) return drawSpeakerOnly(d);
     const mc = d.multichannel;
@@ -565,7 +580,7 @@ export function mountMultichannel(host) {
 
   loadDevices().then(render).catch(() => {});
   render();
-  if (featureAvailable("multichannel")) loadSetupPage();
+  if (!only && featureAvailable("multichannel")) loadSetupPage();
   return render;
 }
 

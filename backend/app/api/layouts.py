@@ -1,4 +1,4 @@
-"""`/api/v2/layouts`: the Audio Setup page. Shows and saves layouts; changes no audio setting."""
+"""`/api/v2/layouts`: the Audio Path page. Shows and saves layouts; changes no audio setting."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 def _offered(request: Request) -> None:
     if not feature_available(request.app.state.config_store.get(), "audio_setup"):
-        raise HTTPException(status_code=404, detail="Audio Setup is not available in this install profile.")
+        raise HTTPException(status_code=404, detail="Audio Path is not available in this install profile.")
 
 
 router = APIRouter(prefix="/api/v2/layouts", tags=["v2-layouts"], dependencies=[Depends(_offered)])

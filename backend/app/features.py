@@ -197,7 +197,7 @@ NAVIGATION: tuple[NavMode, ...] = (
         "configure",
         "Configure",
         (
-            NavPage("configure/setup", "Audio Setup"),
+            NavPage("configure/setup", "Audio Path"),
             NavPage("configure/sources", "Sources"),
             NavPage("configure/output", "Output & DSP"),
             NavPage("configure/network", "Network & DBA"),
@@ -234,7 +234,7 @@ NAVIGATION: tuple[NavMode, ...] = (
 FEATURES: tuple[Feature, ...] = (
     Feature("signal_flow", "Signal Flow", "listen/flow"),
     Feature("now_playing", "Now Playing", "listen/now-playing"),
-    Feature("audio_setup", "Audio Setup", "configure/setup"),
+    Feature("audio_setup", "Audio Path", "configure/setup"),
     Feature("sources", "Sources", "configure/sources"),
     Feature("spotify", "Spotify Connect", "configure/sources", enabled_path="renderers.spotify.enabled"),
     Feature("qobuz", "Qobuz Connect", "configure/sources", enabled_path="renderers.qobuz.enabled"),

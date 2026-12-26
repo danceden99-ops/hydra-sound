@@ -1,4 +1,4 @@
-"""What plays where, in words: the picture on Configure -> Audio Setup.
+"""What plays where, in words: the picture on Configure -> Audio Path.
 
 ``describe`` turns the saved settings (or a draft of them, or another DSP profile) into the path
 from each input to each speaker: output, jack, cable, filters, level. It reads the settings and the
@@ -29,7 +29,7 @@ _COMMON = {"sub", "subs", "subwoofer", "subwoofers", "speaker", "speakers", "lef
 
 
 def visibility(cfg: HydraConfig, always: bool) -> dict:
-    """Whether Audio Setup is offered: ``{"shown", "always", "reason"}``."""
+    """Whether Audio Path is offered: ``{"shown", "always", "reason"}``."""
     if not feature_available(cfg, "audio_setup"):
         return {"shown": False, "always": False, "reason": "Not available in this install profile."}
     if cfg.multichannel.enabled:

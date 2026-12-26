@@ -1,11 +1,13 @@
-// Configure -> Audio Setup -> "What plays": the real settings as a picture, from each input to each
-// speaker. Clicking a part shows its settings below and links to where they are changed.
-// It only reads (/api/v2/audio-path); the one thing it can change is the DSP profile, with its own button.
+// Configure -> Audio Path -> "What plays": the real settings as a picture, from each input to each
+// speaker. Clicking a part lights its path, shows what it does, and opens its controls underneath.
+// The controls are the ones from Output & DSP and Sources: same draft, checks and Apply bar.
 
 import { errText } from "../../core/actions.js";
 import { get, post } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
-import { state, subscribe, refreshConfig } from "../../core/store.js";
+import { featureAvailable, state, subscribe, refreshConfig } from "../../core/store.js";
+import { lineInputControls, pollLineInput } from "./line-input.js";
+import { mountMultichannel } from "./multichannel.js";
 
 const MC_PATH = "multichannel";
 const SVG = "http://www.w3.org/2000/svg";
@@ -23,6 +25,13 @@ export function mountPath(host, { openCables, ready }) {
   let seq = 0;
   let lastKey = "";
   shown.source = ""; // start with what plays now
+  // Two halves: the picture is redrawn freely, the controls below keep their elements (and focus).
+  const upper = h("div", { class: "as-page" });
+  const controls = h("section", { class: "as-section ap-controls", id: "ap-controls", hidden: true });
+  clear(host, upper, controls);
+  let controlsKey = "";
+  let renderControls = () => {};
+  let linePoll = 0;
 
   const draft = () => state.pending.get(MC_PATH)?.value || null;
   const previewing = () => Boolean(view?.profiles.enabled && view.profiles.shown !== view.profiles.active);
@@ -82,15 +91,65 @@ export function mountPath(host, { openCables, ready }) {
   };
 
   function draw() {
-    if (error) return clear(host, h("p", { class: "note warn", id: "ap-error" }, `Could not read the audio path: ${error}`));
-    if (!view) return clear(host, h("p", { class: "muted" }, "Loading\u2026"));
+    if (error) return closeControls(), clear(upper, h("p", { class: "note warn", id: "ap-error" }, `Could not read the audio path: ${error}`));
+    if (!view) return clear(upper, h("p", { class: "muted" }, "Loading\u2026"));
     const src = source();
     const ids = [...view.outputs.map((o) => o.id), ...view.sources.map((s) => s.id)];
     if (!ids.includes(shown.pick)) shown.pick = view.outputs[0]?.id || "";
     const focus = host.contains(document.activeElement) ? document.activeElement.dataset.key : "";
-    clear(host, profileBar(), notes(), warnings("bad"), picture(src), h("div", { class: "as-main" }, detail(src), problems()));
+    clear(upper, profileBar(), notes(), warnings("bad"), picture(src), h("div", { class: "as-main" }, detail(src), problems()));
     wires(src);
+    drawControls();
     if (focus) host.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  }
+
+  // ------------------------------------------------------------------ the controls of the chosen part
+
+  function closeControls() {
+    clearInterval(linePoll);
+    controlsKey = "";
+    renderControls = () => {};
+    controls.hidden = true;
+    clear(controls);
+  }
+
+  /** What can be changed here for the chosen part. A preview and the rear sub change nothing here. */
+  function wanted() {
+    if (previewing() || state.config?.system?.node_role === "slave_dba" || !featureAvailable("output_dsp")) return "";
+    // Without Multichannel there is no routing to set: only the line input has a control then.
+    if (view.sources.some((s) => s.id === shown.pick)) return view.multichannel || shown.pick === "input_b" ? `input:${shown.pick}` : "";
+    const o = view.outputs.find((x) => x.id === shown.pick);
+    return o && o.kind !== "dba" ? `output:${o.id}` : "";
+  }
+
+  function drawControls() {
+    const key = wanted();
+    if (!key) return closeControls();
+    if (key === controlsKey) {
+      // While one of these controls is in use, it redraws itself.
+      if (!controls.contains(document.activeElement)) renderControls();
+      return;
+    }
+    closeControls();
+    controlsKey = key;
+    const [kind, id] = key.split(":");
+    const part = h("div", { class: "ap-part" });
+    const title = h("h3", { id: "ap-controls-title" });
+    let extra = null;
+    if (kind === "input" && id === "input_b") {
+      extra = [lineInputControls(), h("p", { class: "muted small" }, "The line input switches at once, without Apply.")];
+      pollLineInput();
+      linePoll = setInterval(pollLineInput, 4000);
+    }
+    const render = mountMultichannel(part, { only: kind === "input" ? "routing" : id });
+    renderControls = () => {
+      const item = kind === "input" ? view.sources.find((x) => x.id === id) : view.outputs.find((x) => x.id === id);
+      title.textContent = `Change ${item?.name || id}`;
+      render();
+    };
+    controls.hidden = false;
+    clear(controls, title, extra, part, kind === "output" ? h("p", { class: "muted small" }, "Changes wait for Apply at the bottom of the page.") : null);
+    renderControls();
   }
 
   // ------------------------------------------------------------------ above the picture
@@ -248,7 +307,7 @@ export function mountPath(host, { openCables, ready }) {
         { class: "as-section ap-detail", id: "ap-detail" },
         h("h3", {}, s.name),
         h("div", { class: "as-card" }, row("What it is", s.detail), row("Plays on", list.join(", ") || "Nothing")),
-        h("a", { class: "btn", href: "#/configure/sources" }, "Open its settings")
+        h("a", { class: "btn", href: "#/configure/sources" }, "Open in Sources")
       );
     }
     const o = view.outputs.find((x) => x.id === shown.pick);
@@ -268,7 +327,7 @@ export function mountPath(host, { openCables, ready }) {
       h("div", { class: "as-card" }, path.rows.map(([label, text]) => row(label, before(label, text)))),
       previewing()
         ? h("p", { class: "muted small", id: "ap-readonly" }, "This is a preview. To change these settings, switch to this profile first.")
-        : h("a", { class: "btn", id: "ap-open", href: o.kind === "dba" ? "#/configure/network" : `#/configure/output?focus=bus:${encodeURIComponent(o.id)}` }, "Open its settings")
+        : h("a", { class: "btn", id: "ap-open", href: o.kind === "dba" ? "#/configure/network" : `#/configure/output?focus=bus:${encodeURIComponent(o.id)}` }, o.kind === "dba" ? "Open its settings on Network & DBA" : "Open in Output & DSP")
     );
   }
 
@@ -312,6 +371,7 @@ export function mountPath(host, { openCables, ready }) {
   load();
   return () => {
     alive = false;
+    closeControls();
     resize.disconnect();
     off();
   };
