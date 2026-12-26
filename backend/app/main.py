@@ -22,7 +22,12 @@ from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
 from app.api.rew_link import router as rew_link_router
 from app.api.room_plan import router as room_plan_router
-from app.api.routes import get_active_test_tone_file, get_audio_health, router
+from app.api.routes import (
+    camilladsp_log_lines,
+    get_active_test_tone_file,
+    get_audio_health,
+    router,
+)
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
 from app.audio import dac_watch, equipment, rew_link
@@ -57,7 +62,12 @@ from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.confidence import recover as recover_confidence
 from app.system.health import HealthMonitor
 from app.system.latency_run import restore_after_crash
-from app.system.logger import Rolling500FileHandler, log_limits, total_ram_bytes
+from app.system.logger import (
+    Rolling500FileHandler,
+    log_limits,
+    system_is_stopping,
+    total_ram_bytes,
+)
 from app.system.monitor import (
     get_app_version_info,
     get_cpu_temperature_c,
@@ -662,6 +672,12 @@ async def lifespan(app: FastAPI):
     if proc is not None and proc.poll() is None:
         proc.terminate()
     orchestrator.stop_all()
+    # A log that is only in RAM would be gone after a reboot. An app restart or update alone writes nothing.
+    if not log_handler.is_persistent() and (getattr(app.state, "powering_off", False) or await asyncio.to_thread(system_is_stopping)):
+        try:
+            await asyncio.to_thread(log_handler.save_for_restart, camilladsp_log_lines())
+        except Exception as exc:
+            logger.warning("The log could not be saved before the restart: %s", exc)
     root_logger.removeHandler(log_handler)
     log_handler.close()
 

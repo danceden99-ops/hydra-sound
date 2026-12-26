@@ -121,7 +121,7 @@ export function mount(el) {
     if (room?.plan) micMap.draw(room, { mic: view.positions.find((p) => p.id === position)?.place || null });
     if (room?.revision !== view.room) loadRoom(view.room).then((found) => { if (!gone && found !== room) { room = found; draw(); } }).catch(() => {});
     part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
-    part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent], rew);
+    part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent, view.mains, view.mains_old, view.mains_before_sweeps, view.positions.map((p) => p.place?.name), view.profiles], rew);
     meter();
   }
 
@@ -384,9 +384,10 @@ export function mount(el) {
         ? [
             r.profile_id ? h("p", { class: "note" }, "These settings are for a profile that is not in use now.") : null,
             r.warnings.map((w) => h("p", { class: "note warn" }, w)),
+            tunedTo(r),
             h("table", { class: "lt-results", id: "st-settings" }, h("thead", {}, h("tr", {}, ["Output", "Delay", "Level", "Polarity"].map((t) => h("th", {}, t)))), h("tbody", {}, Object.entries(r.settings).map(([id, s]) => setting(id, s)))),
             r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked && r.cuts_possible ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
-            h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness (22\u201355 Hz)", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
+            h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
             h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better. The bass level is the average; taking peaks away lowers it a little."),
             seatTable(r),
             r.loudness_db && Math.abs(r.loudness_db) >= 0.5 ? h("p", { class: `note${r.loudness_db > 1 ? " warn" : ""}`, id: "st-loudness" }, `After Apply everything plays ${louder(r.loudness_db)}, the main speakers too, because the subs\u2019 boost needs ${r.loudness_db > 0 ? "less" : "more"} room. The balance stays right. Check the fixed movie volume again.`) : null,
@@ -403,6 +404,23 @@ export function mount(el) {
         : null,
       view.check ? h("p", { class: view.check.matches ? "note" : "note warn", id: "st-check-result" }, view.check.matches ? `It matches: left within ${view.check.left.difference_db} dB and right within ${view.check.right.difference_db} dB of what was worked out.` : `It does not match (left ${view.check.left.difference_db} dB, right ${view.check.right.difference_db} dB apart). Was the microphone or an amplifier\u2019s level moved? Measure again, or press Undo.`) : null
     );
+  }
+
+  /** Up to where the bass was made even, and what is needed to go further. */
+  function tunedTo(r) {
+    if (!r.tuned_to) return null;
+    const { front_hz: front, lfe_hz: lfe } = r.tuned_to;
+    const missing = (r.mains_missing || []).map((s) => s.name).join(" and ");
+    return h("div", { class: "note", id: "st-tuned-to" },
+      h("p", {}, `Made even from 22 to ${front} Hz${lfe ? ` for the front left and right bass, and to ${lfe} Hz for the LFE` : ""}.`),
+      front < 80 ? h("p", {}, `Above ${front} Hz your woofers play too, and they are not in Hydra\u2019s sweeps. To go up to 80 Hz, Hydra needs three REW sweeps of 15 to 300 Hz at: ${missing}. You take those yourself. `, h("button", { class: "linklike", type: "button", id: "st-show-mains", onclick: showMains }, "Show how")) : null);
+  }
+
+  function showMains() {
+    const box = document.getElementById("st-mains-guide");
+    if (!box) return;
+    box.open = true;
+    box.scrollIntoView({ block: "start" });
   }
 
   /** Before and after at every measured place, also those that do not count. */
@@ -428,9 +446,24 @@ export function mount(el) {
     selects[id] = h("select", { id: `st-rew-${id}`, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
   }
   const rewOut = h("div", { id: "st-rew-out" });
+  let mainsAt = "seat"; // the place whose main speaker sweeps are being added
+  let rewList = [];
+  const atSeat = () => view?.positions.find((p) => p.id === mainsAt);
+  const placeName = (p) => p?.place?.name || (p ? p.label[0].toUpperCase() + p.label.slice(1) : "");
+  /** The label for a sweep at that place, on REW Sweeps as well. */
+  const labelFor = () => {
+    const p = atSeat();
+    if (!p || p.id === "seat") return {};
+    return { position: "other", place: placeName(p), mic: p.place ? { x: p.place.x, y: p.place.y } : null, where: `at: ${placeName(p)}` };
+  };
+  const fillMains = () => {
+    const place = mainsAt === "seat" ? undefined : placeName(atSeat());
+    populateRewSelect(selects.left, rewList, { want: { speaker: ["left_main"], fir: false, place } });
+    populateRewSelect(selects.right, rewList, { want: { speaker: ["right_main"], fir: false, place } });
+  };
   const connector = createRewConnector({ idPrefix: "st-rew", onLoaded: (list) => {
-    populateRewSelect(selects.left, list, { want: { speaker: ["left_main"], fir: false } });
-    populateRewSelect(selects.right, list, { want: { speaker: ["right_main"], fir: false } });
+    rewList = list;
+    fillMains();
     populateRewSelect(selects.cmp, list);
     populateRewSelect(selects.sub, list);
   } });
@@ -442,7 +475,6 @@ export function mount(el) {
     if (!seat.done) return null;
     const subs = (id) => h("select", { id, "aria-label": "Subwoofer" }, seat.sweeps.map((q) => h("option", { value: q.id }, q.label)));
     const which = subs("st-rew-which");
-    const both = subs("st-rew-both");
     const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
     const url = () => connector.getUrl();
     return block(
@@ -455,11 +487,59 @@ export function mount(el) {
         const res = await act("rew/compare", { rew_url: url(), uuid: selects.cmp.value, target: which.value });
         if (res) clear(rewOut, h("p", { class: res.matches ? "note" : "note warn" }, res.matches ? `They match: at most ${fixed(res.worst_db)} dB apart between 20 and 100 Hz.` : `They are up to ${fixed(res.worst_db)} dB apart between 20 and 100 Hz. Same microphone place, and only this sub playing?`));
       }, { id: "st-rew-compare" }))),
-      h("details", {}, h("summary", {}, "Add your main speaker sweeps"), h("p", { class: "muted small" }, "Take three sweeps by hand in REW with the acoustic timing reference and Room EQ off: left main speaker without subs, right main speaker without subs, and one subwoofer alone. 15 to 300 Hz is enough. Keep the level, the microphone and the reference speaker the same for all three. The tweeter amplifier must be on for REW\u2019s timing chirp; turn it off again before Hydra\u2019s sweeps. That sub ties REW\u2019s time and level to Hydra\u2019s, so the search also sees the main speakers."), h("div", { class: "fields" }, sweepField("Left main speaker", selects.left, connector, () => ({ speaker: "left_main", fir: false })), sweepField("Right main speaker", selects.right, connector, () => ({ speaker: "right_main", fir: false })), sweepField("Subwoofer alone", selects.sub, connector, () => ({ speaker: rewId(both.value), fir: false })), field("Which subwoofer that is", both)), h("div", { class: "btnrow" }, button("Add them", async () => {
-        const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value });
-        if (res) toast(res.warnings?.[0] || "The main speakers are included now.");
-      }, { id: "st-rew-mains" })), view.bridge ? h("p", { class: "note" }, "Main speaker sweeps are included.") : null),
+      mainsGuide(url),
       rewOut
+    );
+  }
+
+  /** Which sweeps of the main speakers Hydra needs, how to take them, and where to hand them over. */
+  function mainsGuide(url) {
+    const measured = view.positions.filter((p) => p.done && p.id !== "check");
+    if (!measured.some((p) => p.id === mainsAt)) mainsAt = "seat";
+    const here = atSeat();
+    const both = h("select", { id: "st-rew-both", "aria-label": "Subwoofer" }, here.sweeps.map((q) => h("option", { value: q.id }, q.label)));
+    const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
+    const state = (p) => (!p.done ? "Measure the subs there first" : view.mains_old?.includes(p.id) ? "Take them again: the woofers\u2019 crossover or EQ was changed" : view.mains.includes(p.id) ? (view.mains_before_sweeps?.includes(p.id) ? "Added, but the subs were measured there again later. If the microphone was not at exactly the same place, take these again." : "Added") : "Missing");
+    const seat = view.positions.find((p) => p.id === "seat");
+    const second = view.positions.find((p) => p.id === "second");
+    const others = measured.filter((p) => p.id === "left" || p.id === "right");
+    const row = (use, p) => h("tr", { dataset: { mains: p.id } }, h("td", {}, use), h("td", {}, placeName(p)), h("td", {}, state(p)));
+    const sub = here.sweeps.find((q) => q.id === view.positions[0].sweeps[0]?.id)?.label || "one subwoofer";
+    const sweep = (name, on, off) => h("tr", {}, h("td", {}, h("strong", {}, name)), h("td", {}, on), h("td", {}, off));
+    return h(
+      "details",
+      { id: "st-mains-guide", open: Boolean(document.getElementById("st-mains-guide")?.open) }, // a redraw keeps it as it is
+      h("summary", {}, "Add your main speaker sweeps (tunes the front bass up to 80 Hz)"),
+      h("p", {}, "Hydra never plays your woofers and tweeters, so you take these sweeps by hand in REW. Without them, Hydra makes the front bass even up to 55 Hz only. The LFE in movies does not need them."),
+      h("h4", {}, "Where they are needed"),
+      h("table", { class: "lt-results", id: "st-mains-needed" }, h("thead", {}, h("tr", {}, ["For", "Microphone at", "Status"].map((t) => h("th", {}, t)))), h("tbody", {}, row("Music, and movies for one", seat), row("Movies for two, also here", second), others.map((p) => row("One listener, because you measured here too", p)))),
+      h("h4", {}, "Three sweeps at each place"),
+      h("table", { class: "lt-results", id: "st-mains-sweeps" }, h("thead", {}, h("tr", {}, ["Sweep", "Amplifiers on", "Amplifiers off"].map((t) => h("th", {}, t)))), h("tbody", {},
+        sweep("1. Left main speaker", "Woofers and tweeters", "Every subwoofer, the rear one too"),
+        sweep("2. Right main speaker", "Woofers and tweeters", "Every subwoofer, the rear one too"),
+        sweep(`3. One subwoofer alone, for example ${sub}`, "That subwoofer and the tweeters", "Woofers and all other subwoofers"))),
+      h("p", { class: "muted small" }, "The third sweep ties REW\u2019s time and level to Hydra\u2019s. The tweeters must be on in all three, for REW\u2019s timing chirp."),
+      h("h4", {}, "Settings in REW"),
+      h("ul", { id: "st-mains-settings" }, [
+        "Range 15 to 300 Hz. Full range is not needed.",
+        "Timing: the acoustic timing reference, with the same reference speaker for all three.",
+        "The same level and the same length for all three. Length 512k, or 256k with 2 repetitions.",
+        "Room EQ off in Hydra. Do not change delays, levels or crossovers until the sweeps are added.",
+        "The microphone exactly where it stood for Hydra\u2019s own sweeps of that place. Best: take these right after them, without moving it. Press Resume music first (it switches 48V off), then move only the microphone\u2019s plug.",
+        "Turn the tweeter amplifier off again before the next Hydra sweeps.",
+      ].map((t) => h("li", {}, t))),
+      h("h4", {}, "Hand them over"),
+      h("div", { class: "fields" },
+        field("Microphone was at", h("select", { id: "st-rew-at", onchange: (e) => { mainsAt = e.target.value; for (const id of ["left", "right", "sub"]) { selects[id].dataset.picked = ""; selects[id].value = ""; } fillMains(); delete drawn.rew; draw(); } }, measured.map((p) => h("option", { value: p.id, selected: p.id === mainsAt }, placeName(p))))),
+        sweepField("1. Left main speaker", selects.left, connector, () => ({ speaker: "left_main", fir: false, ...labelFor() })),
+        sweepField("2. Right main speaker", selects.right, connector, () => ({ speaker: "right_main", fir: false, ...labelFor() })),
+        sweepField("3. Subwoofer alone", selects.sub, connector, () => ({ speaker: rewId(both.value), fir: false, ...labelFor() })),
+        field("Which subwoofer that is", both)),
+      view.profiles.length ? h("p", { class: "muted small" }, "Press Add them while the DSP profile is in use in which you took the sweeps.") : null,
+      h("div", { class: "btnrow" }, button("Add them", async () => {
+        const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value, position: mainsAt });
+        if (res) toast(res.warnings?.[0] || `The main speakers at ${placeName(atSeat())} are included now. Press Find the best settings again.`);
+      }, { id: "st-rew-mains" }))
     );
   }
 

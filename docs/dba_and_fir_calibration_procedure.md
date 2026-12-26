@@ -29,6 +29,27 @@ When running both **Rear DBA** and **Front Room EQ (DecayCore FIR)** in Hydra So
 3. Run the analyzer (**DBA wizard step 5, Analyze**) and complete **Live Nulling** (step 6, `0.1 ms` delay / `0.5 dB` trim) following `docs/dba_live_nulling_procedure.md`.
 4. Confirm with a **`Front + Rear DBA Active`** verification sweep that longitudinal modes (`f1`, and `2*f1` with 2 rear subs) and Waterfall decay are tightened.
 
+### Phase 1b — Tune all subwoofers together, with the main speakers (Full build with a Scarlett 16i16)
+**Calibrate → Subwoofer Tuning** measures every subwoofer itself, the rear DBA sub included, and finds their delays, levels, polarity and EQ cuts together. It replaces steps 2 to 4 of Phase 1. Your front left and right main speakers are never played by Hydra, so you add their sweeps by hand. With them the front bass is made even up to `80 Hz`, without them up to `55 Hz`. (The LFE in movies goes up to `80 Hz` without them.)
+
+1. Align tweeters, woofers and the first pair of subs with each other in REW first. Room EQ stays bypassed.
+2. Microphone at the main seat. In **Subwoofer Tuning**: match the levels, then **Measure all subs**.
+3. **Leave the microphone where it is.** Press **Resume music** (it switches 48V off) and move only the microphone's plug to the interface that REW uses.
+4. Take three sweeps in REW, all with **range `15–300 Hz`**, length `512k`, the **Acoustic Timing Reference**, the same reference speaker and the same level. Full range is not needed. Switch amplifiers on and off; do not change anything in Hydra:
+
+   | Sweep | Amplifiers on | Amplifiers off |
+   |---|---|---|
+   | 1. **Left main speaker** | Woofers and tweeters | Every front and rear subwoofer |
+   | 2. **Right main speaker** | Woofers and tweeters | Every front and rear subwoofer |
+   | 3. **One subwoofer alone** (for example the left one of the first pair) | That subwoofer and the tweeters | Woofers and all other subwoofers |
+
+   The third sweep ties REW's time and level to Hydra's. The tweeters stay on in all three for REW's timing chirp.
+5. In step 7 of the page, **Add your main speaker sweeps**, say where the microphone was, choose the three sweeps and press **Add them**.
+6. **Movies for two people:** repeat steps 2 to 5 with the microphone at the other seat, as **Second seat**.
+7. Turn the tweeter amplifier off and all subwoofers on again. **Find the best settings**, **Apply**, **Check with a sweep**. The result says up to which frequency the bass was made even.
+
+All details, the second seat and the check seat: [SUBWOOFER-TUNING.md](SUBWOOFER-TUNING.md).
+
 ### Phase 2 — Measure at MLP for DecayCore FIR (DBA = ON, Room EQ = Bypassed)
 1. Leave **DBA Active** (the **Room EQ wizard**'s Measure step checks the link: `ONLINE · SLAVE_LOCKED · AES67 RX`, also shown on **Configure → Network & DBA**), with your final `rear_delay_ms` and `absorption_trim_db` loaded.
 2. Keep **Room EQ = Off / Bypassed**. *(Never measure for a new FIR while an existing FIR preset is active, or you will double-EQ. Hydra refuses to mark the FIR measurement as taken while Room EQ is on.)*

@@ -133,14 +133,49 @@ If the box restarts during a session, the microphone input, the rear sub and pla
 - **Send Hydra's sweeps to REW** puts them in REW's list. A new set replaces the ones Hydra sent before. Other
   measurements are not touched.
 - **Compare one sub with a REW sweep** shows how far Hydra and REW are apart between 20 and 100 Hz.
-- **Add your main speaker sweeps** lets the search see the main speakers as well. Take three sweeps by hand in REW, with
-  the acoustic timing reference and Room EQ off: left main speaker, right main speaker, and one subwoofer alone. That
-  subwoofer ties REW's time and level to Hydra's.
-  - Range **15 to 300 Hz** is enough. Length 512k, or 256k with 2 repetitions.
-  - The same level, microphone place and reference speaker for all three.
-  - The tweeter amplifier must be **on**: REW's timing chirp is 5 to 20 kHz. Turn it off again before Hydra's sweeps.
-  - Hydra uses the main speakers in the sum but tunes only 22 to 55 Hz. Blending the subwoofers with the main speakers
-    around the crossover stays a manual job in REW.
+- **Add your main speaker sweeps**: see below.
+
+### Sweeps of the main speakers, taken by hand
+
+Hydra never plays the woofers and tweeters. Above about 55 Hz the woofers play along with the subs, so without them in the
+sum Hydra would tune something you never hear.
+
+| Sound | Made even up to |
+|---|---|
+| LFE in movies (never goes to the woofers) | 80 Hz. No extra sweeps needed. With an LFE low-pass below 100 Hz: 55 Hz |
+| Front left and right bass, music and movies | 55 Hz. **80 Hz with your main speaker sweeps** at every seat that counts |
+
+**Where:** at the main seat for music, and for movies with one listener. For movies with two people also at the second
+seat. The check seat does not need them.
+
+**Three sweeps at each place:**
+
+| Sweep | Amplifiers on | Amplifiers off |
+|---|---|---|
+| 1. Left main speaker | Woofers and tweeters | Every subwoofer, the rear one too |
+| 2. Right main speaker | Woofers and tweeters | Every subwoofer, the rear one too |
+| 3. One subwoofer alone, for example the left one of the first pair | That subwoofer and the tweeters | Woofers and all other subwoofers |
+
+The third sweep ties REW's time and level to Hydra's. The tweeters must be on in all three: REW's timing chirp is 5 to
+20 kHz.
+
+**Settings in REW:**
+
+- Range **15 to 300 Hz**. Full range is not needed. Hydra refuses a sweep that starts above 20 Hz or stops below 200 Hz.
+- The acoustic timing reference, with the same reference speaker for all three. The same level for all three.
+- Length 512k, or 256k with 2 repetitions.
+- Room EQ off in Hydra. Do not change delays, levels or crossovers until the sweeps are added.
+- The microphone exactly where it stood for Hydra's own sweeps of that place. Take these right after them, without moving
+  it: press **Resume music** (it switches 48V off), then move only the plug.
+- Turn the tweeter amplifier off again before the next Hydra sweeps.
+
+Then open step 7, choose where the microphone was, choose the three sweeps, and press **Add them** while the DSP profile
+is in use in which you took them. Press **Find the best settings** again. Hydra allows for a delay, level or polarity of
+the woofers that is different in another profile or changed later. After a change of their crossover or EQ, take the
+sweeps again.
+
+Evening out 55 to 80 Hz can cost a little evenness below 55 Hz. Finding the exact blend at the crossover stays a manual
+job in REW.
 
 ## DSP profiles
 

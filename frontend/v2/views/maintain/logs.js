@@ -124,7 +124,7 @@ export function mount(el) {
       id: "logging",
       title: "Program log",
       summary: value("system.logging_enabled") ? "In memory and on disk" : "In memory only",
-      basic: [toggle("@system.logging_enabled", "Keep the log on disk", { hint: "Hydra always keeps the latest lines in memory: up to 10000 (at most 4 MB), or 2000 on a 1 GB board. This page shows the newest 2000; Download has all of them. Turn this on to also keep them in a file that survives a restart or a crash. It writes to the SD card every few seconds, so leave it off unless you are chasing a problem." })],
+      basic: [toggle("@system.logging_enabled", "Keep the log on disk", { hint: "Hydra always keeps the latest lines in memory: up to 10000 (at most 4 MB), or 2000 on a 1 GB board. This page shows the newest 2000; Download has all of them. Turn this on to also keep them in a file that survives a restart or a crash. It writes to the SD card every few seconds, so leave it off unless you are chasing a problem. When it is off, a reboot or shutdown still saves the log once; you find it below as Log before the last restart." })],
     }));
   }
   buildSettings();
@@ -143,17 +143,21 @@ export function mount(el) {
     meta.textContent = `${shown.length} of ${lines.length} lines`;
   }
   filter.addEventListener("input", paintLog);
+  const lastRun = h("a", { class: "btn", id: "log-last-run", hidden: true, href: "/api/system/logs/last-run", download: "hydrasound-last-run.log" }, "Log before the last restart");
   const auto = h("input", { type: "checkbox", id: "log-auto", checked: true });
   stops.push(every(async () => {
     if (!auto.checked) return;
     const res = await get("/api/system/logs");
     lines = res.lines || [];
     paintLog();
+    lastRun.hidden = !res.last_run;
+    if (res.last_run) lastRun.title = `Saved ${new Date(res.last_run * 1000).toLocaleString()}`;
   }, 3000));
   clear(logs, card("log", "Program log", "newest at the bottom",
     h("div", { class: "buttons" }, filter,
       h("label", { class: "inline" }, auto, " Follow"),
       h("a", { class: "btn", id: "log-download", href: "/api/system/logs/download", download: "hydrasound.log" }, "Download (with diagnostics)"),
+      lastRun,
       actionButton("Mark log", async () => {
         const note = window.prompt("Note to write into the log (for example: left sweep, DBA on):", "");
         if (note === null) return;

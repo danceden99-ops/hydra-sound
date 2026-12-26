@@ -249,3 +249,65 @@ def test_the_api_keeps_and_forgets_what_it_should(client) -> None:  # noqa: F811
     assert "bus4" in cfg.profiles.shared_subs
     prof.forget_bus(cfg, "bus4")
     assert "bus4" not in cfg.profiles.shared_subs and all("bus4" not in p.buses | p.subs for p in cfg.profiles.profiles)
+
+
+def _mains(s, *places) -> None:
+    for p in places:
+        ir = s.sweeps[p]["bus2_left"]
+        s.mains[p] = {side: opt.Impulse(ir.data * 0.6, ir.fs, ir.t0 + 0.003) for side in ("left", "right")}
+        s.meta.setdefault("mains_at", {})[p] = s._mains_now(s.cfg)
+
+
+def test_only_sounds_with_nothing_missing_are_scored_up_to_80_hz(world) -> None:  # noqa: F811
+    s = _movies(world, False)
+    cfg = s.cfg
+    assert s._model().wide == [False, False]
+    movies = s._model(["seat", "second"], lfe={"bus4"}, cfg=cfg)
+    assert movies.wide == [False, False, True, False] * 2  # the LFE alone; not together with the front bass
+    low = cfg.model_copy(deep=True)
+    low.outputs[3].lfe_lowpass_hz = 80
+    assert not any(s._model(["seat"], lfe={"bus4"}, cfg=low).wide)
+    _mains(s, "seat")
+    assert s._model().wide == [True, True] and s._model(["seat", "second"]).wide == [True, True, False, False]
+    # What is scored: the same numbers from the whole spectrum and from the part the quick search uses.
+    model, groups = s._model(["seat", "second"]), s._groups(cfg)
+    whole, part = model.sides(groups), model.sides(groups, model.grid.wide_bins)
+    assert np.array_equal(model.grid.wide_bins[: len(model.grid.score_bins)], model.grid.score_bins)
+    assert [model.unevenness(i, a) for i, a in enumerate(whole)] == pytest.approx([model.unevenness(i, b) for i, b in enumerate(part)])
+    notch = opt.cut_response(model.grid.f, [{"freq": 68.0, "gain": -20.0, "q": 4.0}])
+    assert abs(model.unevenness(2, whole[2] * notch) - model.unevenness(2, whole[2])) < 0.5
+    assert model.unevenness(0, whole[0] * notch) > model.unevenness(0, whole[0]) + 0.5
+
+
+def test_two_seats_need_the_main_speakers_at_both(world) -> None:  # noqa: F811
+    s = _movies(world, False)
+    _mains(s, "seat")
+    res = s.optimize(["rear"], False, HT, True, True, "two")
+    assert not res["with_mains"] and res["tuned_to"] == {"front_hz": 55.0, "lfe_hz": 80.0}
+    assert [m["id"] for m in res["mains_missing"]] == ["second"]
+    _mains(s, "second")
+    res = s.optimize(["rear"], False, HT, True, True, "two")
+    assert res["with_mains"] and res["tuned_to"]["front_hz"] == 80.0 and res["mains_missing"] == []
+
+
+def test_the_main_speakers_follow_the_profile_and_go_stale(world) -> None:  # noqa: F811
+    s = _movies(world, False)
+    _mains(s, "seat")
+    then, cfg = s.mains["seat"]["left"], s.cfg.model_copy(deep=True)
+    assert s._mains_row(cfg, "seat")["left"] is then
+    woofers = cfg.outputs[0]
+    woofers.delay_ms, woofers.trim_db, woofers.polarity_inverted = 4.0, -6.0, True
+    now = s._mains_row(cfg, "seat")["left"]
+    assert now.t0 - then.t0 == pytest.approx(0.004) and np.allclose(now.data, -then.data * 10 ** (-6 / 20))
+    assert s.view()["mains_old"] == []
+    cfg = s.cfg
+    cfg.outputs[0].xo_highpass.freq = 80
+    world.state.config_store.save(cfg)
+    assert s.view()["mains_old"] == ["seat"] and s._model().wide == [False, False]
+    res = s.optimize(["rear"], False)
+    assert not res["with_mains"] and any("Take them again" in w for w in res["warnings"])
+
+
+def test_a_hole_that_the_woofers_may_fill_is_called_that() -> None:
+    now = {"unevenness": 3.0, "hole_db": -9.0, "hole_hz": 40.0, "peak_db": 5.0, "peak_hz": 30.0, "level_db": 80.0}
+    assert opt.got_worse(now, {**now, "hole_db": -20.0, "hole_hz": 70.0, "hole_sure": False}) == ["a hole of 20 dB at 70 Hz (now 9 dB) in the subwoofers alone, which the woofers may fill"]

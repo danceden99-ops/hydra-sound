@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 import threading
 import time
 from collections import deque
@@ -43,12 +44,29 @@ def log_limits(ram_bytes: int | None) -> tuple[int, int]:
     return LARGE_LOG if ram_bytes is not None and ram_bytes > SMALL_BOARD_RAM else SMALL_LOG
 
 
+def _to_disk(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def system_is_stopping() -> bool:
+    """The whole box is going down or rebooting, whoever asked for it (also ``sudo reboot``)."""
+    try:
+        res = subprocess.run(["systemctl", "is-system-running"], capture_output=True, text=True, timeout=3, check=False)
+        return str(res.stdout).strip() == "stopping"
+    except Exception:  # asked while Hydra closes: whatever goes wrong here must not disturb that
+        return False
+
+
 class Rolling500FileHandler(logging.Handler):
     """Keeps the last `max_entries` log lines (and at most `max_chars` of text) in memory, always.
 
     With `persistent` on they are also kept in a file that survives a restart, using batched appends
     and periodic compaction so the SD card is written only a few times a minute. With it off nothing
-    is written to disk.
+    is written to disk, except by ``save_for_restart`` when the box reboots or shuts down.
     """
 
     def __init__(
@@ -95,6 +113,37 @@ class Rolling500FileHandler(logging.Handler):
             self._persistent = True
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             self._write_locked()
+
+    @property
+    def last_run_path(self) -> Path:
+        """The log in memory as it was at the last reboot or shutdown from Hydra's own page."""
+        return self.log_path.with_name("hydrasound-last-run.log")
+
+    def save_for_restart(self, extra: list[str] | None = None) -> Path | None:
+        """Put the log in memory on disk and make sure it is really there: the power may go next. ``extra``:
+        lines of other logs in RAM. One file, replaced each time. With ``persistent`` on the normal file is
+        brought up to date instead, and None is returned. Raises OSError when it cannot be written."""
+        with self._lock:
+            persistent, lines = self._persistent, list(self._lines)
+            if persistent:
+                self._flush_locked()
+        if persistent:
+            if self.log_path.exists():
+                _to_disk(self.log_path)
+            return None
+        path, new = self.last_run_path, self.last_run_path.with_suffix(".new")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text("".join(f"{line}\n" for line in [*lines, *(extra or [])]), encoding="utf-8")
+        _to_disk(new)
+        new.replace(path)
+        _to_disk(path.parent)
+        return path
+
+    def last_run_time(self) -> float | None:
+        try:
+            return self.last_run_path.stat().st_mtime
+        except OSError:
+            return None
 
     def _load_existing(self) -> None:
         if self.log_path.exists():

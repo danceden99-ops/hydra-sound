@@ -17,6 +17,7 @@ import numpy as np
 from app.audio.dba_optimizer import BAND_HZ, DECAY_WEIGHT, Impulse, _curve, _Grid
 from app.audio.eq import biquad_magnitude_db
 
+WIDE_HZ = (22.0, 80.0)  # for a sound where nothing is missing up there: see Model.wide
 DELAY_MAX_MS = 45.0
 SUB_TRIM_DB = (-12.0, 0.0)  # relative to the level it was measured at
 REAR_TRIM_DB = (-6.0, 6.0)
@@ -52,11 +53,17 @@ class Group:
     floor_ms: float = 0.0  # the left delay cannot go below this (a part of it is fixed elsewhere)
 
 
+class Grid(_Grid):
+    def __init__(self, fs: float):
+        super().__init__(fs)
+        self.wide_bins, self.wide_smooth = self._smoothing(*WIDE_HZ, per_octave=24)
+
+
 @dataclass
 class Model:
     """Measured spectra and how they add up."""
 
-    grid: _Grid
+    grid: Grid
     spectra: list[dict[str, np.ndarray]]  # per microphone position: target -> spectrum
     shares: dict[str, tuple[float, ...]]  # target -> its part of each sound: left, right, and more if there are any
     owner: dict[str, tuple[str, str]]  # target -> (group, side)
@@ -66,6 +73,20 @@ class Model:
 
     floor_db: float | None = None  # below this bass level a guess costs extra
     filter: np.ndarray | None = None  # room cuts, the same on every sub (the main speakers do not get them)
+
+    # Per sum of ``sides``: scored up to 80 Hz instead of 55. The woofers play up there as well, so that
+    # makes sense only when they are in the sum, or for the LFE channel, which they never play.
+    wide: list[bool] = field(default_factory=list)
+
+    def is_wide(self, i: int) -> bool:
+        return i < len(self.wide) and self.wide[i]
+
+    def unevenness(self, i: int, s: np.ndarray) -> float:
+        """Of sum number ``i``; ``s`` can be the whole spectrum or only ``wide_bins``."""
+        g = self.grid
+        bins, smooth = (g.wide_bins, g.wide_smooth) if self.is_wide(i) else (g.score_bins, g.smooth)
+        part = s[bins] if len(s) == len(g.f) else s[: len(bins)]  # both ranges start at the same bin
+        return float(np.std(10 * np.log10(smooth @ (np.abs(part) ** 2) + 1e-30)))
 
     def with_cuts(self, cuts: list[dict]) -> Model:
         return replace(self, floor_db=None, filter=cut_response(self.grid.f, cuts) if cuts else None)
@@ -102,7 +123,7 @@ class Model:
 
 def build(positions: list[dict[str, Impulse]], shares, owner, measured, mains: list[dict[str, Impulse]] | None = None) -> Model:
     fs = next(iter(positions[0].values())).fs
-    grid = _Grid(fs)
+    grid = Grid(fs)
     return Model(
         grid,
         [{t: grid.spectrum(ir) for t, ir in p.items()} for p in positions],
@@ -120,7 +141,7 @@ def _level(grid: _Grid, s: np.ndarray) -> float:
 def metrics(model: Model, groups: dict[str, Group]) -> dict[str, float]:
     sums = model.sides(groups)
     grid = model.grid
-    uneven = [grid.unevenness(s) for s in sums]
+    uneven = [model.unevenness(i, s) for i, s in enumerate(sums)]
     return {
         "unevenness": float(np.mean(uneven)),
         "worst": float(np.max(uneven)),
@@ -142,9 +163,9 @@ def _boost(groups: dict[str, Group]) -> float:
 def _quick(model: Model, groups: dict[str, Group]) -> float:
     """Unevenness and level only: fast enough for thousands of guesses."""
     grid = model.grid
-    sums = model.sides(groups, grid.score_bins)
-    uneven = [float(np.std(10 * np.log10(grid.smooth @ (np.abs(s) ** 2) + 1e-30))) for s in sums]
-    level = sum(_level(grid, s) for s in sums) / len(sums)
+    sums = model.sides(groups, grid.wide_bins if any(model.wide) else grid.score_bins)
+    uneven = [model.unevenness(i, s) for i, s in enumerate(sums)]
+    level = sum(_level(grid, s[: len(grid.score_bins)]) for s in sums) / len(sums)
     mean = sum(uneven) / len(uneven)
     return mean + _worst(groups) * (max(uneven) - mean) - LEVEL_REWARD * level + _loss(model, groups, level) + _boost(groups)
 
@@ -328,28 +349,29 @@ def other_low_pass(ir: Impulse, measured, lfe_hz: float) -> Impulse:
 
 def seat_view(model: Model, groups: dict[str, Group]) -> dict[str, float]:
     """The bass at one seat (20 to 80 Hz for holes and peaks): the worst of all sounds, against that
-    sound's own average."""
+    sound's own average. ``hole_sure``: False when the woofers play there too and are not in the sum."""
     grid = model.grid
     sums = model.sides(groups)
     bins, smooth = grid._smoothing(20.0, 80.0, per_octave=24)
     centres = 20.0 * 2 ** (np.arange(smooth.shape[0]) / 24)
-    hole, peak = (0.0, 0.0), (0.0, 0.0)
-    for s in sums:
+    hole, peak, sure = (0.0, 0.0), (0.0, 0.0), True
+    for i, s in enumerate(sums):
         line = 10 * np.log10(smooth @ (np.abs(s[bins]) ** 2) + 1e-30)
         line = line - _level(grid, s[bins])
         low, high = int(np.argmin(line)), int(np.argmax(line))
-        hole = min(hole, (float(line[low]), float(centres[low])))
+        if line[low] < hole[0]:
+            hole, sure = (float(line[low]), float(centres[low])), model.is_wide(i) or centres[low] <= BAND_HZ[1]
         peak = max(peak, (float(line[high]), float(centres[high])))
     return _rounded(
         {
-            "unevenness": float(np.mean([grid.unevenness(s) for s in sums])),
+            "unevenness": float(np.mean([model.unevenness(i, s) for i, s in enumerate(sums)])),
             "hole_db": hole[0],
             "hole_hz": hole[1],
             "peak_db": peak[0],
             "peak_hz": peak[1],
             "level_db": float(np.mean([_level(grid, s[grid.score_bins]) for s in sums])),
         }
-    )
+    ) | {"hole_sure": bool(sure)}
 
 
 def got_worse(now: dict[str, float], then: dict[str, float]) -> list[str]:
@@ -357,7 +379,7 @@ def got_worse(now: dict[str, float], then: dict[str, float]) -> list[str]:
     more, hole, peak = SAME_DB
     out = []
     if then["hole_db"] < min(hole, now["hole_db"] - more):
-        out.append(f"a hole of {-then['hole_db']:.0f} dB at {then['hole_hz']:.0f} Hz (now {-now['hole_db']:.0f} dB)")
+        out.append(f"a hole of {-then['hole_db']:.0f} dB at {then['hole_hz']:.0f} Hz (now {-now['hole_db']:.0f} dB)" + ("" if then.get("hole_sure", True) else " in the subwoofers alone, which the woofers may fill"))
     if then["peak_db"] > max(peak, now["peak_db"] + more):
         out.append(f"a peak of {then['peak_db']:.0f} dB at {then['peak_hz']:.0f} Hz (now {now['peak_db']:.0f} dB)")
     if then["unevenness"] > now["unevenness"] + 1.0:

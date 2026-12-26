@@ -59,6 +59,8 @@ NOISE_LIMIT_S = 5 * 60.0  # noise that nobody touches any more
 JOB_LIMIT_S = 15 * 60.0  # all sweeps of one position take about 5 minutes
 PATH_CHECK_S = 5  # how often the routing inside the interface is looked at while something plays
 SUSPICIOUS_DB, IMPOSSIBLE_DB = 6.0, 10.0  # the user's meter against the microphone's own file
+LFE_WIDE_HZ = 100.0  # an LFE low-pass from here up leaves the range to 80 Hz alone
+MAINS_RANGE_HZ = (20.5, 200.0)  # what a REW sweep of a main speaker must cover at least
 QUIETEST_ROOM = 20.0  # dB C; no room and no measurement microphone is quieter
 LOUDER_DB = 1.0  # a change of everything's loudness that the user has to agree to
 KEEP_UNDO = 5
@@ -294,7 +296,7 @@ class Session:
             "room": room_plan.revision(self.folder),
             "saved_at": self.meta.get("saved_at"), "match": self.match_view(),
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
-            "mains": sorted(self.mains), "bridge": self.meta.get("bridge"),
+            "mains": sorted(self.mains), "mains_old": [p for p in self.mains if not self._mains_fit(cfg, p)], "mains_before_sweeps": [p for p in self.mains if self.meta.get("mains_at", {}).get(p, {}).get("older")], "bridge": self.meta.get("bridge"),
             "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
             "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id, "own_subs": p.own_subs} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
@@ -737,6 +739,8 @@ class Session:
             "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
         }
         self.sweeps[position] = row
+        if position in self.mains:
+            self.meta.setdefault("mains_at", {}).setdefault(position, {})["older"] = True
         self.meta.update(
             targets=[{"id": t.id, "label": t.label, "bus_id": t.bus_id, "side": t.side, "left": t.left, "right": t.right} for t in self.plan.targets],
             anchor=self.plan.anchor, sound_id=sound_id, saved_at=_now(),
@@ -986,11 +990,40 @@ class Session:
         else:
             self.sweeps.pop(position, None)
             self.mains.pop(position, None)
+            self.meta.get("mains_at", {}).pop(position, None)
             (self.settings.get("places") or {}).pop(position, None)
             self.meta.get("settings_at", {}).pop(position, None)
             self._save_sweeps()
         self.settings["result"] = None
         self._save()
+
+    # ---------------------------------------------------------------- the main speakers' own settings
+    @staticmethod
+    def _woofers(cfg: HydraConfig):
+        """The output that plays the main speakers' bass."""
+        fronts = [b for b in cfg.outputs if b.crossover_role not in ("subwoofer", "tweeter")]
+        return next((b for b in fronts if b.crossover_role == "woofer"), fronts[0] if fronts else None)
+
+    def _mains_now(self, cfg: HydraConfig) -> dict:
+        b = self._woofers(cfg)
+        if b is None:
+            return {}
+        sound = [b.id, b.mono, b.xo_highpass.model_dump(), b.xo_lowpass.model_dump(), b.speaker_eq.model_dump()]
+        return {"sound": hashlib.sha256(json.dumps(sound, sort_keys=True).encode()).hexdigest()[:16], "delay_ms": b.delay_ms, "trim_db": b.trim_db, "inverted": b.polarity_inverted}
+
+    def _mains_fit(self, cfg: HydraConfig, position: str) -> bool:
+        """False: the woofers' crossover or EQ was changed after the REW sweeps."""
+        then = self.meta.get("mains_at", {}).get(position, {}).get("sound")
+        return then is None or then == self._mains_now(cfg).get("sound")
+
+    def _mains_row(self, cfg: HydraConfig, position: str) -> dict[str, Impulse]:
+        """The main speakers at one place, with the delay, level and polarity they have in ``cfg``."""
+        then, now = self.meta.get("mains_at", {}).get(position, {}), self._mains_now(cfg)
+        if "sound" not in then or not now:
+            return self.mains.get(position, {})
+        a = opt.Group("mains", now["delay_ms"], now["delay_ms"], now["trim_db"], now["inverted"])
+        b = opt.Group("mains", then["delay_ms"], then["delay_ms"], then["trim_db"], then["inverted"])
+        return {side: self._moved(ir, side, a, b) for side, ir in self.mains.get(position, {}).items()}
 
     # ---------------------------------------------------------------- finding the best settings
     def _lfe_buses(self, cfg: HydraConfig, profile_id: str) -> set[str]:
@@ -1036,7 +1069,8 @@ class Session:
         meta, ref = self.meta, self._reference()
         measured = {(key := t["bus_id"] or REAR): self._measured_group(key, ref) for t in meta["targets"]}
         measured.setdefault(REAR, self._measured_group(REAR, ref))
-        with_mains = mains and any(p in self.mains for p in names)
+        cfg = cfg or self.cfg
+        usable = {p for p in names if mains and p in self.mains and self._mains_fit(cfg, p)}
         shares: dict[str, tuple[float, ...]] = {t["id"]: (t["left"], t["right"]) for t in meta["targets"]}
         sweeps = [self._row(p, ref) for p in names]
         if lfe:
@@ -1050,8 +1084,11 @@ class Session:
             shares,
             {t["id"]: (t["bus_id"] or REAR, t["side"]) for t in meta["targets"]},
             measured,
-            [self.mains.get(p, {}) for p in names] if with_mains else None,
+            [self._mains_row(cfg, p) if p in usable else {} for p in names] if usable else None,
         )
+        # The LFE channel alone never reaches the woofers, so nothing is missing from it.
+        lfe_wide = bool(lfe) and all(b.lfe_lowpass_hz >= LFE_WIDE_HZ for b in cfg.outputs if b.id in lfe)
+        model.wide = [p in usable or (lfe_wide and k == 2) for p in names for k in range(model.sounds)]
         if lfe:
             model.main_shares = {"left": (1.0, 0.0, 0.0, 1.0), "right": (0.0, 1.0, 0.0, 1.0)}
         return model
@@ -1108,7 +1145,7 @@ class Session:
         count = max(0, min(opt.MAX_CUTS, *room.values())) if want_cuts else 0
         counted = [p for p in (TWO_SEATS if seats == "two" else AROUND) if p in self.sweeps]
         measured = [p for p in POSITIONS if p in self.sweeps]
-        have_mains = [p for p in counted if p in self.mains]
+        have_mains = [p for p in counted if p in self.mains and self._mains_fit(cfg, p)]
         # With the main speakers at one of two equal seats only, the two could not be compared.
         with_mains = bool(use_mains and have_mains and (seats != "two" or len(have_mains) == len(counted)))
 
@@ -1138,6 +1175,12 @@ class Session:
             result["check_ok"] = not worse
         if use_mains and have_mains and not with_mains:
             result["warnings"].append("The main speaker sweeps are left out, because only one of the two seats has them.")
+        if use_mains and (old := [p for p in counted if p in self.mains and p not in have_mains]):
+            result["warnings"].append(f"The main speaker sweeps at {' and '.join(self.seat_name(p) for p in old)} are left out: the woofers' crossover or EQ was changed after them. Take them again.")
+        whole = with_mains and len(have_mains) == len(counted)
+        wide = model(["seat"]).wide
+        result["tuned_to"] = {"front_hz": opt.WIDE_HZ[1] if whole else opt.BAND_HZ[1], "lfe_hz": (opt.WIDE_HZ[1] if wide[2] else opt.BAND_HZ[1]) if lfe & set(groups) else None}
+        result["mains_missing"] = [] if whole else [{"id": p, "name": self.seat_name(p)} for p in counted if p not in have_mains]
         bad = [q for q in self._bad_sweeps()]
         if bad:
             result["warnings"].insert(0, f"The two sweeps of {bad[0]} differ. Measure again in a quieter room.")
@@ -1533,11 +1576,23 @@ class Session:
         worst = max(abs(d) for d in diff)
         return {**b, "freqs_hz": freqs, "difference_db": diff, "worst_db": round(worst, 2), "matches": worst <= 1.0}
 
+    async def _check_range(self, url: str, wanted: dict[str, str]) -> None:
+        """REW says what a sweep covers. One that stops too early would look like a hole."""
+        from app.audio.rew_link import source
+
+        rows = await source(self.state, url).ranges(list(wanted.values()))
+        low, high = MAINS_RANGE_HZ
+        for name, uuid in wanted.items():
+            start, end = rows.get(uuid, (None, None))
+            if (start is not None and start > low) or (end is not None and end < high):
+                raise Refused(f"The REW sweep of the {name} covers {start or 0:.0f} to {end or 0:.0f} Hz. Sweep from 15 to 300 Hz.")
+
     async def add_mains(self, url: str, left: str, right: str, sub: str, target: str, position: str = "seat") -> dict:
         """Join main speaker sweeps made by hand in REW, through a sub that was measured both ways."""
         if len({left, right, sub}) != 3:
             raise Refused("Choose three different REW sweeps.")
         ours = self._as_played(target, position)
+        await self._check_range(url, {"left main speaker": left, "right main speaker": right})
         rew, warnings = await self._from_rew(url, {"left": left, "right": right, "sub": sub})
         shape = await asyncio.to_thread(self._shape, ours, rew["sub"])
         if shape["worst_db"] > 3.0:
@@ -1546,6 +1601,7 @@ class Session:
             warnings.append(f"The two sweeps of {self.label(target)} differ by up to {shape['worst_db']:.1f} dB, so the join is less exact.")
         join = {k: shape[k] for k in ("level_db", "delay_ms", "inverted")}
         self.mains[position] = {s: await asyncio.to_thread(opt.resample, opt.through_bridge(rew[s], join), ours.fs, ours.t0, len(ours.data)) for s in ("left", "right")}
+        self.meta.setdefault("mains_at", {})[position] = self._mains_now(self.cfg)
         self.meta["bridge"] = {**join, "worst_db": shape["worst_db"], "target": target, "position": position, "at": _now()}
         self.settings["result"] = None
         self._save()

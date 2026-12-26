@@ -683,6 +683,13 @@ class Sweeps:
             raise ValueError(f"This sweep has no data between {f_start:g} and {f_end:g} Hz")
         return {k: [fr[k][i] for i in keep] for k in ("freqs", "spl", "phase")}
 
+    async def ranges(self, uuids: list[str]) -> dict[str, tuple[float | None, float | None]]:
+        """Start and end frequency of these sweeps, as far as they are known."""
+        out = {u: (e.get("start_hz"), e.get("end_hz")) for u, e in (self._link.sweeps.items() if self._link else ()) if u in uuids}
+        if len(out) < len(set(uuids)):
+            out = {str(r.get("uuid")): (_number(r.get("startFreq")), _number(r.get("endFreq"))) for r in await self._rew.list_measurements() if str(r.get("uuid")) in uuids} | out
+        return out
+
     async def noise_rows(self, uuids: list[str]) -> list[dict]:
         """What ``check_noise`` needs about these sweeps. REW is asked only for those Hydra does not keep."""
         own = [{"uuid": u, "signalToNoisedB": e.get("snr_db")} for u, e in (self._link.sweeps.items() if self._link else ()) if u in uuids and e.get("stored")]

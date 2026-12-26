@@ -34,9 +34,10 @@ function optionText(m) {
   return m.speaker || m.position ? `${rewOptionLabel(m)} (${flags.join(", ")})` : rewOptionLabel(m);
 }
 
-/** The newest sweep with the wanted label, at the main seat. ``want``: {speaker, dba, fir}. */
+/** The newest sweep with the wanted label. ``want``: {speaker, dba, fir, place}. ``place``: the name of
+ *  another seat than the main one; then only a sweep that is labelled with that seat will do. */
 function wanted(measurements, want) {
-  const fits = (m) => want.speaker.includes(m.speaker) && (!m.position || m.position === "seat") && ["dba", "fir"].every((k) => want[k] === undefined || m[k] === null || m[k] === undefined || m[k] === want[k]);
+  const fits = (m) => want.speaker.includes(m.speaker) && (want.place ? [m.place, m.position_name].includes(want.place) : !m.position || m.position === "seat") && ["dba", "fir"].every((k) => want[k] === undefined || m[k] === null || m[k] === undefined || m[k] === want[k]);
   return measurements.filter((m) => m.speaker && fits(m)).at(-1); // REW's order: the newest is last
 }
 
@@ -174,7 +175,8 @@ export function sweepField(label, select, connector, next) {
       if (!v.enabled) return clear(out, h("p", { class: "note small warn" }, "Switch on Follow REW first, on ", link, "."));
       if (v.state !== "connected") return clear(out, h("p", { class: "note small warn" }, v.error || "Hydra is still connecting to REW. Try again in a moment."));
       const before = new Set(v.sweeps.map((s) => s.uuid));
-      const plan = { position: "seat", dba: null, fir: null, ...next() };
+      const { where = "at the main seat", ...asked } = next();
+      const plan = { position: "seat", dba: null, fir: null, ...asked };
       v = await put("/api/rew/link/next", plan);
       const name = v.speakers.find((s) => s.id === plan.speaker)?.name || "the speaker";
       const stop = h("button", { class: "linklike", type: "button", onclick: () => { run++; clear(out); } }, "Stop waiting");
@@ -188,7 +190,7 @@ export function sweepField(label, select, connector, next) {
           clear(out, h("p", { class: "note small good" }, `Got it: ${fresh.title}.`), notes(fresh.notes));
           return;
         }
-        clear(out, h("p", { class: "note small" }, h("strong", {}, "Now press Start in REW. "), `Measure: ${name}. Microphone at the main seat. Hydra is waiting. `, stop), notes(v.setup), notes(v.hydra_setup));
+        clear(out, h("p", { class: "note small" }, h("strong", {}, "Now press Start in REW. "), `Measure: ${name}. Microphone ${where}. Hydra is waiting. `, stop), notes(v.setup), notes(v.hydra_setup));
         await new Promise((done) => setTimeout(done, 2000));
         if (alive()) v = await get("/api/rew/link");
       }

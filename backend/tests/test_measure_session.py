@@ -352,6 +352,12 @@ async def test_main_speaker_sweeps_from_rew_are_joined(world, monkeypatch) -> No
     async def fetch(_url, wanted):
         return {k: as_rew(ours if k in ("sub", "rew") else woofer) for k in wanted}, []
 
+    covers = {"a": (15.0, 300.0), "b": (15.0, 300.0)}
+
+    async def ranges(_self, uuids):
+        return {u: covers.get(u, (None, None)) for u in uuids}
+
+    monkeypatch.setattr("app.audio.rew_link.Sweeps.ranges", ranges)
     monkeypatch.setattr(s, "_from_rew", fetch)
     same = await s.compare_rew("x", "u", "bus2_right")
     assert same["matches"] and same["worst_db"] < 0.3 and same["delay_ms"] == pytest.approx(12.3, abs=0.1)
@@ -360,7 +366,7 @@ async def test_main_speaker_sweeps_from_rew_are_joined(world, monkeypatch) -> No
     back = sw.compare(woofer, s.mains["seat"]["left"])
     assert abs(back["level_db"]) < 0.1 and abs(back["delay_ms"]) < 0.1 and back["residual_db"] < -30
     result = await asyncio.to_thread(s.optimize, ["rear"], False)
-    assert result["with_mains"]
+    assert result["with_mains"] and result["tuned_to"] == {"front_hz": 80.0, "lfe_hz": None} and result["mains_missing"] == []
     s.sweeps["left"] = s.sweeps["seat"]  # main speakers were only measured at the seat: still used there
     model = s._model()
     assert [bool(m) for m in model.mains] == [True, True, False]
@@ -372,6 +378,10 @@ async def test_main_speaker_sweeps_from_rew_are_joined(world, monkeypatch) -> No
         return {k: as_rew(s.sweeps["seat"]["rear"]) for k in wanted}, []
 
     monkeypatch.setattr(s, "_from_rew", other)
+    covers["b"] = (15.0, 120.0)
+    with pytest.raises(sessions.Refused, match="right main speaker covers 15 to 120 Hz. Sweep from 15 to 300 Hz"):
+        await s.add_mains("x", "a", "b", "c", "bus2_right")
+    covers["b"] = (15.0, 250.0)
     with pytest.raises(sessions.Refused, match="does not look like"):
         await s.add_mains("x", "a", "b", "c", "bus2_right")
 

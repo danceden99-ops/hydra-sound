@@ -91,16 +91,18 @@ export function mount(root) {
 
   // ---- power
   clear(power, card("power", "Power", "",
-    h("p", { class: "muted small" }, "Playback stops. After a shutdown the box must be powered on by hand."),
+    h("p", { class: "muted small" }, "Playback stops. The program log is saved to disk first, also when it is kept in memory only. After a shutdown the box must be powered on by hand."),
     h("div", { class: "buttons" },
       actionButton("Reboot", async () => {
         if (!window.confirm("Reboot this box now?")) return;
-        await post("/api/system/power", { action: "reboot" });
+        const res = await post("/api/system/power", { action: "reboot" });
+        if (res.log_saved === false) toast("The log could not be saved to disk. The box reboots anyway.", "warn");
         toast("Rebooting\u2026 this page reconnects when the box is back");
       }, { id: "power-reboot" }),
       actionButton("Shut down", async () => {
         if (!window.confirm("Shut this box down now? You will have to switch it back on by hand.")) return;
-        await post("/api/system/power", { action: "shutdown" });
+        const res = await post("/api/system/power", { action: "shutdown" });
+        if (res.log_saved === false) toast("The log could not be saved to disk. The box shuts down anyway.", "warn");
         toast("Shutting down\u2026");
       }, { id: "power-shutdown", kind: "btn-danger" }))));
 

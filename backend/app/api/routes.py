@@ -128,7 +128,7 @@ from app.system.speedtest import (
     start_speed_test,
 )
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api")
@@ -1111,6 +1111,10 @@ def _read_camilladsp_log_lines(limit: int = 100) -> list[str]:
         return []
 
 
+def camilladsp_log_lines() -> list[str]:
+    return _read_camilladsp_log_lines(limit=250)
+
+
 @router.get("/system/logs")
 async def get_system_logs(request: Request, limit: int = Query(2000, ge=1, le=20000)) -> dict:
     """The newest lines for the log page, which asks every few seconds. The download has them all."""
@@ -1131,7 +1135,17 @@ async def get_system_logs(request: Request, limit: int = Query(2000, ge=1, le=20
         "max_entries": handler.max_entries,
         "path": str(handler.log_path),
         "persistent": handler.is_persistent(),
+        # The log in memory as it was at the last reboot or shutdown (seconds since 1970), if it was saved.
+        "last_run": handler.last_run_time(),
     }
+
+
+@router.get("/system/logs/last-run")
+async def download_last_run(request: Request) -> FileResponse:
+    handler = getattr(request.app.state, "log_handler", None)
+    if handler is None or handler.last_run_time() is None:
+        raise HTTPException(status_code=404, detail="No log was saved at the last reboot or shutdown.")
+    return FileResponse(handler.last_run_path, media_type="text/plain", filename="hydrasound-last-run.log")
 
 
 class LogMarkRequest(BaseModel):
@@ -1555,7 +1569,7 @@ async def restore_uploaded_system_backup(
 
 
 @router.post("/system/power")
-async def system_power_action(payload: SystemPowerRequest) -> dict:
+async def system_power_action(payload: SystemPowerRequest, request: Request) -> dict:
     import asyncio
     import subprocess
 
@@ -1564,15 +1578,27 @@ async def system_power_action(payload: SystemPowerRequest) -> dict:
 
     cmd = ["systemctl", "reboot"] if payload.action == "reboot" else ["systemctl", "poweroff"]
 
+    # A log that is only in RAM goes to disk now, and once more when Hydra closes, with the last lines.
+    # A full or broken card must not stop the reboot: the user is told instead.
+    log_saved, handler = True, getattr(request.app.state, "log_handler", None)
+    logger.info("The user asked for a %s.", payload.action)
+    if handler is not None:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(handler.save_for_restart, camilladsp_log_lines()), timeout=10)
+        except (OSError, TimeoutError) as exc:
+            log_saved = False
+            logger.warning("The log could not be saved before the %s: %s", payload.action, exc)
+    request.app.state.powering_off = True
+
     async def _delayed_power() -> None:
         await asyncio.sleep(0.5)
         try:
             await asyncio.to_thread(subprocess.Popen, cmd)
         except Exception:
-            pass
+            request.app.state.powering_off = False
 
     asyncio.create_task(_delayed_power())
-    return {"ok": True, "action": payload.action}
+    return {"ok": True, "action": payload.action, "log_saved": log_saved}
 
 
 @router.get("/modules/updates")
