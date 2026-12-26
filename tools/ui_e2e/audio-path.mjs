@@ -53,8 +53,12 @@ await shot("2-wiring");
 
 // To the settings of one output, and an edit that is not applied.
 await p.click(row("bus1"));
+// A slow box: the page draws itself again after the jump, and the highlight must survive that.
+await p.route("**/api/v2/audio-path/visibility", async (r) => { await new Promise((done) => setTimeout(done, 700)); await r.continue(); });
 await p.click("#ap-open");
 await p.waitForSelector('#block-multichannel [data-bus="bus1"].flash');
+await p.waitForTimeout(1200);  // past the delayed redraw, well inside the 2.5 s highlight
+expect(Boolean(await p.$('#block-multichannel [data-bus="bus1"].flash')), "the highlight is still there after the page draws itself again");
 expect(await p.evaluate(() => { const r = document.querySelector('[data-bus="bus1"]').getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }), "the output's settings are in view");
 await p.selectOption('[data-bus-channels="bus1"]', "4");
 await p.selectOption('[data-bus-channels="bus3"]', "0");
