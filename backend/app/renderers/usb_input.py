@@ -640,6 +640,8 @@ class USBInputRenderer(RendererAdapter):
     ) -> dict[str, object]:
         """Force-preempt streaming renderers and route Line/S/PDIF/USB input to output and/or AES67."""
         uc = cfg.renderers.usb_input
+        if locked := getattr(orchestrator, "locked_by", ""):
+            return {"ok": False, "error": locked}
         if not self.is_enabled(cfg):
             return {"ok": False, "error": "Line / S/PDIF / USB input is disabled in Services."}
         if not uc.route_to_output and not uc.forward_aes67:

@@ -71,6 +71,8 @@ class Room:
         self.leak = None  # (channel, value): something plays where it must not
         self.drop = 0  # lose this many frames once, in the middle of a signal
         self.break_mic = False
+        self.blind = None  # a channel whose playback is not recorded
+        self.freeze = False  # the recorder is there but sends nothing
 
     def response(self, channel: int) -> np.ndarray:
         return self.irs[channel]
@@ -101,14 +103,24 @@ class _Recorder:
 
 def launcher(room: Room):
     def launch(plan, path):
+        if path is None:  # the check of the guard: samples go straight from the player to the interface
+            width = plan.device_channels
+            player = subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        else:
+            player, width = camilla(path)
+        return record(plan, player, width)
+
+    def camilla(path):
         conf = yaml.safe_load(path.read_text(encoding="utf-8"))
         conf["devices"]["playback"] = {"type": "Stdout", "channels": conf["devices"]["playback"]["channels"], "format": "S32_LE"}
         path.write_text(yaml.safe_dump(conf), encoding="utf-8")
         player = subprocess.Popen([CAMILLA, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return player, conf["devices"]["playback"]["channels"]
+
+    def record(plan, player, width):
         r, w = os.pipe()
         recorder = _Recorder(os.fdopen(r, "rb"))
         out = os.fdopen(w, "wb", buffering=0)
-        width = conf["devices"]["playback"]["channels"]
 
         def work() -> None:
             size = 1 << math.ceil(math.log2(RATE * 0.9 + HOP))
@@ -147,6 +159,10 @@ def launcher(room: Room):
                             rec[:, i] = x[:, int(src[4:]) - 1]
                             if room.leak and room.leak[0] == int(src[4:]) - 1:
                                 rec[100, i] = room.leak[1]
+                            if room.blind == int(src[4:]) - 1:
+                                rec[:, i] = 0
+                    if room.freeze:
+                        continue
                     if room.drop and rec[: HOP // 4, 1].any() and rec[-HOP // 4 :, 1].any():  # in the middle of a signal
                         rec, room.drop = np.concatenate([rec[: HOP // 2], rec[HOP // 2 + room.drop :]]), 0
                     out.write(rec.tobytes())

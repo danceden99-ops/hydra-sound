@@ -29,6 +29,7 @@ from types import SimpleNamespace
 import httpx
 from app.audio import equipment
 from app.system import ptp_test
+from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
 
@@ -209,9 +210,10 @@ def run_loop(stats: LoopStats, seconds: float, stop: threading.Event) -> None:
 class AudioHold:
     """Stops playback for a test and puts it back. Settings are not touched."""
 
-    def __init__(self, state, what: str = "a confidence test") -> None:
+    def __init__(self, state, what: str = "a confidence test", lock: str = "") -> None:
         self.state = state
         self.what = what
+        self.lock = lock  # not only stopped once: nothing may start again until the release. The text says why.
         self.held = False
 
     def file(self) -> Path:
@@ -229,13 +231,16 @@ class AudioHold:
         line_on = bool(line is not None and getattr(line, "active_routing", False))
         # On disk before anything changes, for a crash or power cut. An older file that was never
         # put back holds the good state, so it is not overwritten.
-        if not self.file().is_file():
+        if read_dict(self.file()) is None:
             profile = cfg.profiles.active_id if cfg.profiles.enabled else ""
-            self.file().write_text(json.dumps({"line_on": line_on, "profile": profile, "follower_url": follower_url}), encoding="utf-8")
+            write_safely(self.file(), json.dumps({"line_on": line_on, "profile": profile, "follower_url": follower_url}))
         self.held = True
         if line_on:
             with followers_left_alone(self.state):
                 await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=False), self._request())
+        if self.lock:
+            self.state.orchestrator.locked_by = self.lock
+            routes._stop_test_tone(self.state)
         await asyncio.to_thread(self.state.orchestrator.stop_all)
 
     async def put_back(self) -> None:
@@ -243,11 +248,14 @@ class AudioHold:
         from app.api import routes
         from app.audio.profile_switch import followers_left_alone
 
-        saved = json.loads(self.file().read_text(encoding="utf-8"))
-        if saved["line_on"]:
+        saved = read_dict(self.file())
+        if saved is None:
+            set_aside(self.file())
+            return
+        if saved.get("line_on"):
             with followers_left_alone(self.state):
                 await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=True), self._request())
-        if saved["profile"] and self.state.config_store.get().profiles.active_id != saved["profile"]:
+        if saved.get("profile") and self.state.config_store.get().profiles.active_id != saved["profile"]:
             await self.state.profile_switcher.activate(saved["profile"], f"after {self.what}")
         self.file().unlink()
 
@@ -257,6 +265,8 @@ class AudioHold:
         from app.main import sync_multichannel_runtime
 
         self.held = False
+        if self.lock:
+            self.state.orchestrator.locked_by = ""
         try:
             cfg = self.state.config_store.get()
             self.state.orchestrator.start_enabled_renderers(cfg)
@@ -424,7 +434,7 @@ async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
                 async with equipment.MONITOR.lock:
                     await asyncio.to_thread(AdatEcho(state).restore_routing)
             if held.file().is_file():
-                url = json.loads(held.file().read_text(encoding="utf-8")).get("follower_url")
+                url = (read_dict(held.file()) or {}).get("follower_url")
                 if url:  # best effort: it also lets go by itself
                     try:
                         async with httpx.AsyncClient(timeout=5.0) as client:

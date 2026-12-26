@@ -244,6 +244,8 @@ class ProfileSwitcher:
             return {"ok": False, "error": f"Unknown DSP profile '{target_id}'."}
         if cfg.profiles.active_id == target_id:
             return {"ok": True, "active_id": target_id, "changed": False}
+        if locked := getattr(self.state.orchestrator, "locked_by", ""):
+            return {"ok": False, "error": locked}
         usb_in = self._usb_in()
         live_input = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
         async with self._lock:

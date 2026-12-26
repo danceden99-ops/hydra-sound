@@ -23,7 +23,13 @@ import yaml
 
 from app.measure import sweep as sw
 from app.measure.mic import level_db
-from app.measure.plan import CEILING_DB, REAR, Plan, common_gain_db, test_config
+from app.measure.plan import (
+    REAR,
+    Plan,
+    common_gain_db,
+    max_drive_db,
+    test_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +37,7 @@ BLOCK = 1024
 FULL = 2147483647.0
 CLIP = 0.985
 LOUD_S = 0.125  # like a meter on Fast
-MAX_DRIVE_DB = -12.0
+STALL_S = 0.5  # the buffers in between hold about 0.35 s, so a busy moment does not trip it
 LEAD_S = 0.05
 MARK = 1024  # step of the marker in the reference channel (see set_noise)
 F_SETPIPE_SZ = 1031  # Linux
@@ -41,60 +47,43 @@ class Halted(RuntimeError):
     """The guard or the user ended the sound."""
 
 
-class Rig:
-    def __init__(self, plan: Plan, cfg, folder: Path, as_set: bool = False, launch=None) -> None:
-        self.plan, self.folder = plan, folder
-        self.config = test_config(cfg, plan, as_set)
-        self.common_db = common_gain_db(self.config, plan)
+class _Pair:
+    """A player and a recorder that end together."""
+
+    def __init__(self, plan: Plan, launch=None) -> None:
+        self.plan = plan
         self._launch = launch or launch_real
         self._player = self._recorder = None
-        self._lock = threading.Lock()
-        self._queue: deque = deque()  # blocks still to play, each (frames, inputs) int32
-        self._loop: list | None = None
-        self._loop_gain = 0.0
-        self._loop_now = 0.0
-        self._mark = self._mark_heard = 0
-        self._kept: list | None = None
-        self._kept_frames = 0
-        self._ref_since: int | None = None
-        self._recent: deque = deque(maxlen=max(1, math.ceil(plan.rate / BLOCK)))
         self._dead = threading.Event()
         self._news = threading.Condition()
         self.reason = ""
-        self.peak = self.level = -200.0
-        self.limit_dbfs = 0.0  # microphone level (Fast) at which the sound is stopped; set by the session
-        self.blocks = 0
 
-    # ---------------------------------------------------------------- running
     @property
     def alive(self) -> bool:
         return self._player is not None and not self._dead.is_set()
 
-    def open(self) -> None:
-        path = self.folder / "measure_camilladsp.yml"
-        path.write_text(yaml.safe_dump(self.config, sort_keys=False), encoding="utf-8")
+    def _start(self, path: Path | None) -> None:
+        self._check()
         self._player, self._recorder = self._launch(self.plan, path)
-        for work in (self._feed, self._listen):
-            threading.Thread(target=work, daemon=True, name=f"measure{work.__name__}").start()
-        end = time.monotonic() + 8
-        while self.blocks < 20:
-            if self._dead.is_set() or time.monotonic() > end:
-                why = self.reason or "The 16i16 did not start recording."
-                self.kill(why)
-                raise Halted(why)
-            time.sleep(0.02)
+        if self._dead.is_set():  # STOP while the programs were starting
+            self.kill()
+            self._check()
+
+    def _check(self) -> None:
+        if self._dead.is_set():
+            raise Halted(self.reason or "Stopped.")
 
     def kill(self, reason: str = "") -> None:
         """Silence now. Safe to call from any thread, and more than once."""
         first = not self._dead.is_set()
+        if first:
+            self.reason = reason
         self._dead.set()
         for proc in (self._player, self._recorder):
             if proc is not None and proc.poll() is None:
                 proc.kill()
-        if first:
-            self.reason = reason
-            if reason:
-                logger.warning("Subwoofer tuning: sound stopped: %s", reason)
+        if first and reason:
+            logger.warning("Subwoofer tuning: sound stopped: %s", reason)
         with self._news:
             self._news.notify_all()
 
@@ -113,6 +102,119 @@ class Rig:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 logger.warning("Subwoofer tuning: a helper program did not end")
+
+    def _read(self, size: int) -> bytes:
+        data = b""
+        while len(data) < size:
+            part = self._recorder.stdout.read(size - len(data))
+            if not part:
+                return b""
+            data += part
+        return data
+
+
+class Watch(_Pair):
+    """Proves that the guard sees the woofer and tweeter channels, before anything can be heard.
+
+    A few samples of -126 dBFS, far below the noise of any amplifier, go to each of those channels in
+    turn. Each has to come back on its own recording channel, and only there. No other setup of this
+    module can reach these channels, and this one cannot play anything but these fixed samples.
+    """
+
+    LEVEL = 1024  # of 2147483647
+    STEP = 4096
+
+    def run(self) -> None:
+        names = list(self.plan.protected.values())
+        if not names:
+            return
+        width, rate = self.plan.device_channels, self.plan.rate
+        lead = math.ceil(0.4 * rate / self.STEP)
+        out = np.zeros(((lead + len(names) + 1) * self.STEP, width), "<i4")
+        for i, channel in enumerate(self.plan.protected):
+            at = (lead + i) * self.STEP
+            out[at : at + self.STEP // 2, channel] = np.where(np.arange(self.STEP // 2) // 48 % 2, -self.LEVEL, self.LEVEL)
+        self._start(None)
+        end = threading.Timer(12.0, self.kill, ("The 16i16 did not record its own channels.",))
+        end.daemon = True
+        end.start()
+        threading.Thread(target=self._feed, args=(out.tobytes(), bytes(self.STEP * width * 4)), daemon=True).start()
+        seen: list[int | None] = [None] * len(names)
+        frames = 0
+        try:
+            while None in seen and frames < len(out) + 4 * rate:
+                raw = self._read(BLOCK * width * 4)
+                if not raw:
+                    self._check()
+                    raise Halted("The 16i16 did not record its own channels.")
+                block = np.frombuffer(raw, "<i4").reshape(BLOCK, width)[:, 2 : 2 + len(names)]
+                for i in np.flatnonzero(block.any(axis=0)):
+                    if np.abs(block[:, i].astype(np.int64)).max() > 2 * self.LEVEL:
+                        raise Halted(f"Something played on {names[i]}. Only the subwoofers may play.")
+                    if seen[i] is None:
+                        seen[i] = frames + int(np.flatnonzero(block[:, i])[0])
+                frames += BLOCK
+        except (OSError, ValueError) as exc:
+            self._check()
+            raise Halted("The 16i16 did not record its own channels.") from exc
+        finally:
+            end.cancel()
+        for i, at in enumerate(seen):
+            if at is None or abs(at - seen[0] - i * self.STEP) > self.STEP // 4:
+                raise Halted(f"The guard does not see what plays on {names[i]}, so nothing is played. Set the interface up again on Output & DSP.")
+
+    def _feed(self, data: bytes, silence: bytes) -> None:
+        try:
+            self._player.stdin.write(data)
+            while not self._dead.is_set():
+                self._player.stdin.write(silence)
+        except (OSError, ValueError):
+            pass
+
+
+class Rig(_Pair):
+    def __init__(self, plan: Plan, cfg, folder: Path, as_set: bool = False, launch=None) -> None:
+        super().__init__(plan, launch)
+        self.folder = folder
+        self.config = test_config(cfg, plan, as_set)
+        self.common_db = common_gain_db(self.config, plan)
+        self.max_drive_db = max_drive_db(cfg)
+        self.ceiling_db = self.config["filters"]["measure_ceiling"]["parameters"]["clip_limit"]
+        self._lock = threading.Lock()
+        self._queue: deque = deque()  # blocks still to play, each (frames, inputs) int32
+        self._loop: list | None = None
+        self._loop_gain = 0.0
+        self._loop_now = 0.0
+        self._mark = self._mark_heard = 0
+        self._kept: list | None = None
+        self._kept_frames = 0
+        self._ref_since: int | None = None
+        self._recent: deque = deque(maxlen=max(1, math.ceil(plan.rate / BLOCK)))
+        self._last_block = 0.0
+        self.peak = self.level = -200.0
+        self.limit_dbfs = 0.0  # microphone level (Fast) at which the sound is stopped; set by the session
+        self.blocks = 0
+
+    # ---------------------------------------------------------------- running
+    def open(self) -> None:
+        path = self.folder / "measure_camilladsp.yml"
+        path.write_text(yaml.safe_dump(self.config, sort_keys=False), encoding="utf-8")
+        self._start(path)
+        for work in (self._feed, self._listen):
+            threading.Thread(target=work, daemon=True, name=f"measure{work.__name__}").start()
+        end = time.monotonic() + 8
+        while self.blocks < 20:
+            if self._dead.is_set() or time.monotonic() > end:
+                self.kill("The 16i16 did not start recording.")
+                self._check()
+            time.sleep(0.02)
+        threading.Thread(target=self._watchdog, daemon=True, name="measure_watchdog").start()
+
+    def _watchdog(self) -> None:
+        """Without recordings the guard and the loudness stop are blind, so nothing may play."""
+        while not self._dead.wait(0.05):
+            if time.monotonic() - self._last_block > STALL_S:
+                self.kill("The recording froze, so Hydra could not hear or guard anything. Check the 16i16's USB cable.")
 
     # ---------------------------------------------------------------- playing
     def _next(self) -> np.ndarray:
@@ -138,8 +240,9 @@ class Rig:
         try:
             while not self._dead.is_set():
                 self._player.stdin.write(self._next().tobytes())
-        except (OSError, ValueError):
+        except Exception:  # whatever it is: this thread must never end while the sound goes on
             if not self._dead.is_set():
+                logger.debug("the test player ended", exc_info=True)
                 self.kill("The test player ended by itself. See the log.")
 
     def set_noise(self, target_id: str | None, level: float = -200.0, data: np.ndarray | None = None) -> None:
@@ -156,7 +259,7 @@ class Rig:
             if data is not None or self._loop is None:
                 self._loop, self._loop_now = [data, 0, self.plan.input_of(target_id)], 0.0
             peak = float(np.abs(self._loop[0]).max())
-            self._loop_gain = min(sw.amplitude(level - level_db(self._loop[0])), sw.amplitude(MAX_DRIVE_DB) / peak)
+            self._loop_gain = min(sw.amplitude(level - level_db(self._loop[0])), sw.amplitude(self.max_drive_db) / peak)
 
     def _enqueue(self, signals: dict[int, np.ndarray]) -> None:
         n = max(len(s) for s in signals.values())
@@ -167,27 +270,19 @@ class Rig:
             self._queue.extend(out[i : i + BLOCK] for i in range(0, len(out), BLOCK))
 
     # ---------------------------------------------------------------- listening
-    def _read(self, size: int) -> bytes:
-        data = b""
-        while len(data) < size:
-            part = self._recorder.stdout.read(size - len(data))
-            if not part:
-                return b""
-            data += part
-        return data
-
     def _listen(self) -> None:
         width = self.plan.device_channels
         fast: deque = deque(maxlen=max(1, math.ceil(LOUD_S * self.plan.rate / BLOCK)))
         guards = slice(2, 2 + len(self.plan.protected))
         names = list(self.plan.protected.values())
         subs = slice(2 + len(names), sum(1 for r in self.plan.record if r != "Off"))
-        ceiling = sw.amplitude(CEILING_DB + 0.5) * FULL
+        ceiling = sw.amplitude(self.ceiling_db + 0.5) * FULL
         try:
             while not self._dead.is_set():
                 raw = self._read(BLOCK * width * 4)
                 if not raw:
                     return self.kill("The recording stopped. Check the 16i16's USB cable.") if not self._dead.is_set() else None
+                self._last_block = time.monotonic()
                 block = np.frombuffer(raw, "<i4").reshape(BLOCK, width)
                 loud = block[:, guards].any(axis=0)
                 if loud.any():
@@ -215,18 +310,15 @@ class Rig:
                             self._ref_since = self._kept_frames
                         self._kept_frames += BLOCK
                     self._news.notify_all()
-        except (OSError, ValueError):
+        except Exception:  # without this thread there is no guard
             if not self._dead.is_set():
+                logger.debug("the recorder ended", exc_info=True)
                 self.kill("The recording stopped. Check the 16i16's USB cable.")
 
     def recent(self) -> np.ndarray:
         """The last second at the microphone."""
         with self._news:
             return np.concatenate(self._recent) if self._recent else np.zeros(BLOCK)
-
-    def _check(self) -> None:
-        if self._dead.is_set():
-            raise Halted(self.reason or "Stopped.")
 
     def quiet(self, seconds: float) -> None:
         """Let this much silence play."""
@@ -274,7 +366,7 @@ class Rig:
         self.settled(0.0)
         columns = {0: signal * sw.amplitude(sw.REF_DB)}
         for target, gain in (drive or {}).items():
-            columns[self.plan.input_of(target)] = signal * max(-sw.amplitude(MAX_DRIVE_DB), min(sw.amplitude(MAX_DRIVE_DB), gain))
+            columns[self.plan.input_of(target)] = signal * max(-sw.amplitude(self.max_drive_db), min(sw.amplitude(self.max_drive_db), gain))
         need = len(signal) + round((tail_s + LEAD_S) * self.plan.rate) + BLOCK
         with self._news:
             self._kept, self._kept_frames, self._ref_since = [], 0, None
@@ -317,21 +409,24 @@ class Rig:
                     raise Halted(self.reason)
 
 
-def launch_real(plan: Plan, config: Path):
-    """The real thing: CamillaDSP to the interface, and arecord from it."""
+def launch_real(plan: Plan, config: Path | None):
+    """The real thing: CamillaDSP to the interface, and arecord from it. Without a config: aplay, for ``Watch``."""
     camilla = shutil.which("camilladsp") or "/usr/local/bin/camilladsp"
-    log = (config.parent / "measure_player.log").open("wb")
+    log = (config.parent / "measure_player.log").open("wb") if config else subprocess.DEVNULL
+    stream = ["-q", "-D", plan.device, "-t", "raw", "-f", "S32_LE", "-c", str(plan.device_channels), "-r", str(plan.rate), "--period-size=1024", "--buffer-size=16384"]
+    play = [camilla, str(config)] if config else ["aplay", *stream]
     recorder = subprocess.Popen(
-        ["arecord", "-q", "-D", plan.device, "-t", "raw", "-f", "S32_LE", "-c", str(plan.device_channels), "-r", str(plan.rate), "--period-size=1024", "--buffer-size=16384"],
+        ["arecord", *stream],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log,
     )  # fmt: skip
     try:
-        player = subprocess.Popen([camilla, str(config)], stdin=subprocess.PIPE, stdout=log, stderr=log)
+        player = subprocess.Popen(play, stdin=subprocess.PIPE, stdout=log, stderr=log)
     except OSError:
         recorder.kill()
         raise
     finally:
-        log.close()
+        if config:
+            log.close()
     for pipe, size in ((player.stdin, 1 << 19), (recorder.stdout, 1 << 20)):
         try:  # room for a moment in which Python is busy; the default holds only 12 ms
             fcntl.fcntl(pipe, F_SETPIPE_SZ, size)

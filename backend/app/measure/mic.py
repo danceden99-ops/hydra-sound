@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +18,9 @@ import numpy as np
 
 from app.audio import focusrite as fr
 from app.audio import interfaces
+from app.audio.alsa import find_device_by_identity, get_usb_device_identity
+from app.measure.plan import MIC_INTERFACES
+from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +41,18 @@ PLAIN = {
 MAX_INPUT_DBV = 13.8  # +16 dBu, the 16i16's largest microphone signal at 0 dB gain
 TYPICAL_SENSITIVITY_DB = -40.0  # dB re 1 V/Pa, when there is no calibration file
 
-NOISE_DBFS = -60.0
+SENSITIVITY_RANGE = (-60.0, -20.0)  # measurement microphones; anything else is a slip, such as a lost minus sign
+_PCM_RE = re.compile(r"^PCM 0*(\d+) Capture Enum$")
 
 
 class Microphone:
     def __init__(self, device: str, folder: Path) -> None:
+        self.device = device
         self.card = interfaces.card_number(device)
         self.path = folder / RESTORE
         self.gain = 0
+        self._lock = threading.Lock()  # the gain is never compared while it is being set
+        self._unread = 0
 
     def _read(self) -> dict[str, str]:
         values = {c["name"]: c["value"] for c in interfaces._simple_controls(self.card)}
@@ -57,25 +65,37 @@ class Microphone:
         if not res.get("ok"):
             raise RuntimeError(f"The 16i16 did not accept '{name}' = {value}: {res.get('error')}")
 
+    def _sources(self, now: dict[str, str], record: list[str]) -> dict[str, str]:
+        numbered = {m.group(1): n for n in now if (m := _PCM_RE.match(n))}
+        return {numbered[str(i + 1)]: src for i, src in enumerate(record) if str(i + 1) in numbered}
+
     def set_up(self, record: list[str]) -> None:
         """Record these sources on channels 1, 2, ... and make input 1 a microphone input."""
         now = self._read()
-        numbered = {m.group(1): n for n in now if (m := re.match(r"^PCM 0*(\d+) Capture Enum$", n))}
-        want = {numbered[str(i + 1)]: src for i, src in enumerate(record) if str(i + 1) in numbered}
+        want = self._sources(now, record)
         if len(want) < len(record):
             raise RuntimeError("The 16i16 does not show all its recording channels.")
         want |= {k: v for k, v in PLAIN.items() if k in now}
+        if self.path.is_file() and not _usable(read_dict(self.path)):
+            put_back(self.path, self.device)  # damaged: safe values first, which then count as the old ones
+            now = self._read()
         if not self.path.is_file():  # an older file holds the good values
             old = {k: now[k] for k in (*want, GAIN, PHANTOM) if k in now}
-            self.path.write_text(json.dumps({"card": self.card, "controls": old}), encoding="utf-8")
+            card_id, serial = get_usb_device_identity(self.card)
+            write_safely(self.path, json.dumps({"device": self.device, "card_id": card_id, "serial": serial, "controls": old}))
         self._write(GAIN, "0")
         for name, value in want.items():
             if now[name] != value:
                 self._write(name, value)
-        after = self._read()
-        wrong = [k for k, v in want.items() if after.get(k) != v]
-        if wrong:
-            raise RuntimeError(f"The 16i16 did not keep '{wrong[0]}' = {want[wrong[0]]}.")
+        if wrong := self.moved(record):
+            raise RuntimeError(wrong)
+
+    def moved(self, record: list[str]) -> str:
+        """Does each recording channel still carry what the guard expects? What is wrong, or ""."""
+        now = self._read()
+        want = self._sources(now, record) | {k: v for k, v in PLAIN.items() if k in now}
+        wrong = [k for k, v in want.items() if now.get(k) != v]
+        return f"The 16i16's setting '{wrong[0]}' is '{now[wrong[0]]}', not '{want[wrong[0]]}'. Something else changed it." if wrong else ""
 
     def power(self) -> None:
         self._write(PHANTOM, "on")
@@ -83,25 +103,61 @@ class Microphone:
 
     def set_gain(self, gain: int) -> None:
         gain = max(GAIN_RANGE[0], min(GAIN_RANGE[1], int(gain)))
-        self._write(GAIN, str(gain))
-        self.gain = gain
+        with self._lock:
+            self._write(GAIN, str(gain))
+            self.gain = gain
 
     def check(self) -> None:
         """The knob on the front of the interface changes the same gain."""
-        now = self._read()
-        if now[GAIN] != str(self.gain) or now.get(PHANTOM) != "on":
-            raise RuntimeError("The gain or 48V of input 1 was changed at the 16i16 during the sweeps. Press Start again; Hydra sets it back.")
+        with self._lock:
+            now = interfaces.read_controls(self.card, (GAIN, PHANTOM))
+            if len(now) < 2:
+                self._unread += 1
+                if self._unread < 3:
+                    return
+                raise RuntimeError("The gain and 48V of input 1 cannot be read any more. Check the 16i16's USB cable.")
+            self._unread = 0
+            if now[GAIN] != str(self.gain) or now[PHANTOM] != "on":
+                raise RuntimeError("The gain or 48V of input 1 was changed at the 16i16 while it was measuring. Press Start again; Hydra sets it back.")
 
-    def restore(self) -> None:
-        put_back(self.path)
+    def restore(self) -> str:
+        return put_back(self.path, self.device)
 
 
-def put_back(path: Path) -> None:
-    """Every control as it was. Gain goes down before 48 V goes off, so nothing thumps."""
+def _usable(saved: dict | None) -> bool:
+    return bool(saved) and isinstance(saved.get("controls"), dict) and PHANTOM in saved["controls"]
+
+
+def _find_card(saved: dict, device: str) -> int:
+    """The 16i16 the values belong to. Card numbers can change with every restart, so they are not used."""
+    found = None
+    if saved.get("serial") or saved.get("card_id"):
+        found = find_device_by_identity(str(saved.get("card_id") or ""), str(saved.get("serial") or ""))
+    found = found or device or str(saved.get("device") or "")
+    itf, card = interfaces.identify(found), interfaces.card_number(found)
+    if itf is None or itf.id not in MIC_INTERFACES or card is None:
+        raise RuntimeError("The 16i16 is not connected.")
+    return card
+
+
+def _usual(card: int) -> dict[str, str]:
+    """For a damaged file: everything off, and each input on its usual recording channel."""
+    now = {c["name"]: c["value"] for c in interfaces._simple_controls(card)}
+    itf = next(i for i in interfaces.CATALOG if i.id in MIC_INTERFACES)
+    ports = {j.channel + i + 1: p for j in itf.inputs for i, p in enumerate((*j.ports, j.lfe) if j.lfe else j.ports)}
+    old = {n: ports[int(m.group(1))] for n in now if (m := _PCM_RE.match(n)) and int(m.group(1)) in ports}
+    return {**old, PHANTOM: "off", GAIN: "0"}
+
+
+def put_back(path: Path, device: str = "") -> str:
+    """Every control as it was. Gain goes down before 48 V goes off, so nothing thumps. Returns what the
+    user should know, or ""."""
     if not path.is_file():
-        return
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    card, old = saved["card"], saved["controls"]
+        return ""
+    saved = read_dict(path)
+    damaged = not _usable(saved)
+    card = _find_card({} if damaged else saved, device)
+    old = _usual(card) if damaged else saved["controls"]
     failed = []
     fr.set_focusrite_control(card, GAIN, "0", quiet=True)
     for name in (PHANTOM, *(n for n in old if n not in (PHANTOM, GAIN)), GAIN):
@@ -109,8 +165,12 @@ def put_back(path: Path) -> None:
             failed.append(name)
     if failed:
         raise RuntimeError(f"The 16i16 did not take back {len(failed)} setting(s), such as '{failed[0]}'.")
+    if damaged:
+        set_aside(path)
+        return "The old settings of the 16i16's inputs were lost. 48V is off, the gain of input 1 is 0 and the inputs are on their usual channels. Check them if you use input 1."
     path.unlink()
     logger.info("Subwoofer tuning: the 16i16's microphone input and recording channels are as before")
+    return ""
 
 
 # ------------------------------------------------------------------ calibration file
@@ -135,6 +195,11 @@ class Calibration:
         rows = sorted(r for r in rows if r[0] > 0 and all(map(math.isfinite, r)))
         if text and (len(rows) < 5 or max(abs(r[1]) for r in rows) > 30):
             raise ValueError("This is not a microphone calibration file (lines with a frequency and a dB value).")
+        lo, hi = SENSITIVITY_RANGE
+        if self.sensitivity is not None and not lo <= self.sensitivity <= hi:
+            raise ValueError(f"The file gives a sensitivity of {self.sensitivity:g} dB at 1000 Hz. A measurement microphone has between {lo:g} and {hi:g} dB. Is a minus sign missing?")
+        if any(abs(g) > 12 for f, g in rows if 20 <= f <= 200):
+            raise ValueError("The file corrects the bass by more than 12 dB. That is not right for a measurement microphone.")
         self.freqs, self.gains = [r[0] for r in rows], [r[1] for r in rows]
 
     def __call__(self, freqs: np.ndarray) -> np.ndarray:

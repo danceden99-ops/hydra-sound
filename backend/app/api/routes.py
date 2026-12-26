@@ -484,6 +484,8 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
         logger.info("test tone: stopped (%s)", get_active_test_tone_file(state) or "tone")
         _stop_test_tone(state)
         return {"ok": True, "playing": False, "file": None, "volume": cfg.volume.model_dump()}
+    if locked := state.orchestrator.locked_by:
+        raise HTTPException(status_code=409, detail=locked)
 
     tone_path: Path | None = None
     tone_name: str | None = None
@@ -1453,6 +1455,10 @@ async def _apply_restored_config(state, restored_cfg: HydraConfig) -> None:
         await asyncio.to_thread(state.ptp_manager.sync, restored_cfg)
     state.orchestrator.start_enabled_renderers(restored_cfg)
     await state.volume_controller.apply(restored_cfg.audio, restored_cfg.volume)
+    if restored_cfg.multichannel.enabled:  # the senders of remote outputs, which used to wait for a restart
+        from app.main import sync_multichannel_runtime
+
+        await sync_multichannel_runtime(state, restored_cfg)
 
 
 @router.get("/system/backups")
@@ -1717,7 +1723,7 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
 
     def _finish_renderer(_ok: bool) -> None:
         cur_cfg: HydraConfig = state.config_store.get()
-        if adapter.is_enabled(cur_cfg):
+        if adapter.is_enabled(cur_cfg) and not state.orchestrator.locked_by:
             adapter.start(cur_cfg, state.orchestrator._current_alsa_device)
 
     return start_module_update(

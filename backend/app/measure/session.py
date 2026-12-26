@@ -3,6 +3,9 @@
 Hydra's saved settings are only changed by Apply and Undo. Everything else a session touches (the
 16i16's microphone input and recording channels, what was playing, the rear sub's running
 settings) is put back at the end, by STOP plus "Resume music", or at the next start after a crash.
+
+While a session is open no player, line input or profile switch can start sound
+(``orchestrator.locked_by``), and only the session talks to the rear box (``dba_discovery.hold_rear``).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from app.audio import interfaces
+from app.audio import multichannel as mc_mod
 from app.audio import profiles as dsp_profiles
 from app.audio.dba_optimizer import Impulse, check_timing, decode_impulse
 from app.config import EQBand, HydraConfig
@@ -31,8 +35,10 @@ from app.measure import plan as plans
 from app.measure import sweep as sw
 from app.measure.mic import Calibration, Microphone
 from app.measure.plan import REAR
-from app.measure.rig import Halted, Rig
+from app.measure.rig import Halted, Rig, Watch
+from app.network import dba_discovery
 from app.system.confidence import AudioHold
+from app.system.safe_file import write_safely
 
 logger = logging.getLogger(__name__)
 
@@ -47,10 +53,19 @@ START_DRIVE, STEP_DB, LAST_DRIVE = -60.0, 6.0, -24.0
 PAGE_GONE_S = 15.0
 IDLE_S = 30 * 60.0
 REAR_SETTLE_S = 5.0
-SUSPICIOUS_DB = 6.0
+NOISE_LIMIT_S = 5 * 60.0  # noise that nobody touches any more
+JOB_LIMIT_S = 15 * 60.0  # all sweeps of one position take about 5 minutes
+PATH_CHECK_S = 5  # how often the routing inside the interface is looked at while something plays
+SUSPICIOUS_DB, IMPOSSIBLE_DB = 6.0, 10.0  # the user's meter against the microphone's own file
+QUIETEST_ROOM = 20.0  # dB C; no room and no measurement microphone is quieter
+LOUDER_DB = 1.0  # a change of everything's loudness that the user has to agree to
+KEEP_UNDO = 5
 PAIR_DB = 1.0  # left and right of a pair should be this close
 ROOM_ABOVE_DB, FAR_ABOVE_DB = 3.0, 15.0  # how much louder than the anchor another sub should be able to play
 FLASH = "Subwoofer tuning"
+OPEN = "Subwoofer Tuning is open. Press Resume music there first."
+SHARED = ("polarity_inverted", "enabled", "left_delay_ms", "right_delay_ms", "low_cut", "bands")  # the same in every profile
+REAR_FIELDS = ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "peq_bands")
 
 
 class Refused(ValueError):
@@ -76,6 +91,7 @@ class Session:
         self.progress: list[dict] = []
         self.plan: plans.Plan | None = None
         self.rig: Rig | None = None
+        self._rigs: list = []  # everything opened and not yet closed, so that STOP can never miss one
         self.mic: Microphone | None = None
         self.hold: AudioHold | None = None
         self.noise: dict | None = None
@@ -83,17 +99,23 @@ class Session:
         self._task: asyncio.Task | None = None
         self._watch: asyncio.Task | None = None
         self._seen = self._used = time.monotonic()
-        self._stopping = False
+        self._turn = self._job_turn = 0  # every stop is a new turn; a step of an older turn may not go on
+        self._job = ""
+        self._job_began = 0.0
+        self.page = ""  # the page that started the sound; when it is gone, the sound ends
+        self._rear_lock = asyncio.Lock()
+        self._path_seen = 0.0
         self._rig_changed = False  # the rig (or the rear box) has other settings than a sweep needs
         saved = self._load_json(SETTINGS)
         self.settings: dict[str, Any] = {
             "calibration": "", "calibration_name": "", "gain": mics.START_GAIN, "meter_delta_db": None, "target_spl": TARGET_SPL,
-            "rew_url": "", "own_cuts": [], "undo": None, "applied": None, "rew_uuids": [], "check": None, "result": None, "levels": {}, **saved,
+            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], **saved,
         }  # fmt: skip
         try:
             self.cal = Calibration(self.settings["calibration"])
         except ValueError:
             self.cal = Calibration()
+            self.settings.update(calibration="", calibration_name="", meter_delta_db=None)
         self.sweeps: dict[str, dict[str, Impulse]] = {}
         self.mains: dict[str, dict[str, Impulse]] = {}
         self.meta: dict[str, Any] = {}
@@ -108,9 +130,7 @@ class Session:
         return data if isinstance(data, dict) else {}
 
     def _save(self) -> None:
-        tmp = self.folder / (SETTINGS + ".tmp")
-        tmp.write_text(json.dumps(self.settings), encoding="utf-8")
-        tmp.replace(self.folder / SETTINGS)
+        write_safely(self.folder / SETTINGS, json.dumps(self.settings))
 
     def _save_sweeps(self) -> None:
         arrays: dict[str, Any] = {"meta": np.array(json.dumps(self.meta))}
@@ -121,9 +141,7 @@ class Session:
                     arrays[f"time|{kind}|{pos}|{name}"] = np.array([ir.fs, ir.t0])
         buf = io.BytesIO()
         np.savez_compressed(buf, **arrays)
-        tmp = self.folder / (SWEEPS + ".tmp")
-        tmp.write_bytes(buf.getvalue())
-        tmp.replace(self.folder / SWEEPS)
+        write_safely(self.folder / SWEEPS, buf.getvalue())
 
     def _load_sweeps(self) -> None:
         try:
@@ -186,11 +204,9 @@ class Session:
     # ---------------------------------------------------------------- the rear box
     async def _push_rear(self, **changes) -> dict:
         """Give the rear box settings without saving them here."""
-        from app.network.dba_discovery import push_slave_command
-
         cfg = self.cfg
         data = {**cfg.dba.model_dump(), **changes}
-        res = await push_slave_command(cfg.dba.paired_slave_ip, 8000, "PUT", "/api/dba/profile", data)
+        res = await dba_discovery.push_slave_command(cfg.dba.paired_slave_ip, 8000, "PUT", dba_discovery.REAR_PROFILE, data, own=True)
         echoed = res.get("dba") if isinstance(res, dict) else None
         if changes.get("rear_muted") and isinstance(echoed, dict) and not echoed.get("rear_muted"):
             raise RuntimeError("the rear box cannot mute; update it")
@@ -198,16 +214,31 @@ class Session:
 
     async def _rear_bare(self, cfg: HydraConfig) -> None:
         bare = self._without_own_cuts(cfg)
-        await self._push_rear(rear_muted=False, peq_bands=[b.model_dump() for b in bare.dba.peq_bands])
+        async with self._rear_lock:
+            await self._push_rear(rear_muted=False, peq_bands=[b.model_dump() for b in bare.dba.peq_bands])
+
+    async def _mute_rear(self) -> None:
+        async with self._rear_lock:  # never after the settings were given back
+            if self.stage != "stopped" or not self._has_rear:
+                return
+            try:
+                await self._push_rear(rear_muted=True)
+            except Exception as exc:
+                self.rear_note = f"The rear sub gets no more sound, but it could not be muted ({exc})."
+                logger.warning("%s: %s", FLASH, self.rear_note)
 
     @property
     def _has_rear(self) -> bool:
         return self.plan is not None and any(t.id == REAR for t in self.plan.targets)
 
     async def _rear_back(self) -> None:
-        if not (self.folder / REAR_FILE).is_file():
+        """The saved settings, also when somebody changed them while the session was open."""
+        cfg = self.cfg
+        missed = dba_discovery.rear_missed and cfg.dba.paired_slave_ip and cfg.system.node_role == "master"
+        if not ((self.folder / REAR_FILE).is_file() or missed):
             return
-        await self._push_rear()
+        async with self._rear_lock:
+            await self._push_rear()
         (self.folder / REAR_FILE).unlink(missing_ok=True)
 
     # ---------------------------------------------------------------- what the page shows
@@ -217,8 +248,9 @@ class Session:
             labels |= {t.id: t.label for t in self.plan.targets}
         return labels.get(target, target)
 
-    def view(self, page: bool = True) -> dict[str, Any]:
-        if page:
+    def view(self, page: bool | str = True) -> dict[str, Any]:
+        """``page``: which open page asks. Only the one that started the sound keeps it going."""
+        if page is True or page == self.page:
             self._seen = time.monotonic()
         cfg = self.cfg
         rig = self.rig if self.rig is not None and self.rig.alive else None
@@ -228,6 +260,8 @@ class Session:
             "problems": plans.problems(cfg) if self.stage == "idle" else [],
             "running": self.stage in ("starting", "sweeping", "noise", "ending"),
             "holding": self.hold is not None,
+            "wiring_heard": self.settings["wiring"] == plans.wiring_id(cfg), "no_low_cut": plans.without_low_cut(cfg) if self.stage == "idle" else [],
+            "max_drive_db": round(plans.max_drive_db(cfg), 1),
             "rear_note": self.rear_note,
             "microphone": {
                 "gain": gain, "min": mics.GAIN_RANGE[0], "max": mics.GAIN_RANGE[1], "file": self.settings["calibration_name"], "sensitivity": self.cal.sensitivity,
@@ -240,9 +274,9 @@ class Session:
             "saved_at": self.meta.get("saved_at"), "match": self.match_view(),
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
             "mains": sorted(self.mains), "bridge": self.meta.get("bridge"),
-            "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": self.settings["undo"] is not None, "check": self.settings["check"],
+            "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
-            "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
+            "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
             "main_speakers": [b.name for b in cfg.outputs if b.crossover_role not in ("subwoofer",)],
         }  # fmt: skip
         if rig is not None:
@@ -277,67 +311,89 @@ class Session:
     def _busy(self) -> bool:
         return self._task is not None and not self._task.done()
 
-    def _run(self, stage: str, job) -> None:
+    def _run(self, stage: str, job, name: str = "") -> None:
         if self._busy():
+            job.close()
             raise Refused("Something is still running. Press STOP first.")
-        self.stage, self.error = stage, ""
-        self._used = self._seen = time.monotonic()
+        self.stage, self.error, self._job = stage, "", name or stage
+        self._used = self._seen = self._job_began = time.monotonic()
+        self._job_turn = self._turn
         self._task = asyncio.create_task(self._guarded(job))
+
+    def _go_on(self) -> None:
+        """Called before every step that could make a sound."""
+        if self._turn != self._job_turn:
+            raise Halted("Stopped by you.")
 
     async def _guarded(self, job) -> None:
         try:
             await job
-            if self.stage not in ("stopped", "idle"):
+            if self._turn == self._job_turn and self.stage not in ("stopped", "idle"):
                 self.stage = "ready"
         except Halted as exc:
-            why = str(exc)
-            if self.stage == "sweeping" and "too loud" in why and self.settings["target_spl"] > LOWEST_SPL:
-                self.settings["target_spl"] = max(LOWEST_SPL, self.settings["target_spl"] - 5)
-                self._save()
-                why += f" A room resonance probably did that. The next sweeps are quieter ({self.settings['target_spl']:.0f} dB): press Start again."
-            if not self._stopping:
-                await self._stopped(why)
+            if self._turn == self._job_turn:  # else whoever stopped it does the rest
+                await self._stopped(self._too_loud(str(exc)))
         except Exception as exc:
-            logger.exception("%s failed", FLASH)
-            await self._stopped(str(exc) or type(exc).__name__)
+            if self._turn == self._job_turn:
+                logger.exception("%s failed", FLASH)
+                await self._stopped(str(exc) or type(exc).__name__)
+            else:
+                logger.info("%s: the step that was stopped ended with: %s", FLASH, exc)
+
+    def _too_loud(self, why: str) -> str:
+        """After the loudness stop the next try is quieter."""
+        if "too loud" not in why:
+            return why
+        if self._job == "check":
+            self.settings["check_softer_db"] += 5.0
+            why += " All subs add up at some frequency. The next check is 5 dB quieter: press Start again."
+        elif self._job == "sweeping" and self.settings["target_spl"] > LOWEST_SPL:
+            self.settings["target_spl"] = max(LOWEST_SPL, self.settings["target_spl"] - 5)
+            why += f" A room resonance probably did that. The next sweeps are quieter ({self.settings['target_spl']:.0f} dB): press Start again."
+        else:
+            return why
+        try:
+            self._save()
+        except OSError:
+            logger.warning("%s: the settings could not be saved", FLASH, exc_info=True)
+        return why
+
+    def _halt(self, why: str = "") -> None:
+        """Every sound of this session ends now, and no step that is under way can start another."""
+        self._turn += 1
+        for rig in list(self._rigs):
+            rig.kill(why)
+
+    async def _close_rigs(self) -> None:
+        self.rig = None
+        for rig in list(self._rigs):
+            await asyncio.to_thread(rig.close)
+            if rig in self._rigs:
+                self._rigs.remove(rig)
 
     async def _stopped(self, why: str) -> None:
         """Silence, everywhere. The music stays off until the user asks for it."""
-        if self.rig is not None:
-            self.rig.kill(why)
+        self._halt(why)
+        self.rig = None
         self.noise, self.error = None, why
         if self.hold is None:
             self.stage = "idle"
             return
         self.stage = "stopped"
-        if self._has_rear:
-            try:
-                await self._push_rear(rear_muted=True)
-            except Exception as exc:
-                self.rear_note = f"The rear sub gets no more sound, but it could not be muted ({exc})."
-                logger.warning("%s: %s", FLASH, self.rear_note)
-        if self.rig is not None:
-            await asyncio.to_thread(self.rig.close)
-            self.rig = None
+        await self._mute_rear()
+        await self._close_rigs()
 
     async def stop(self, why: str = "Stopped by you.") -> None:
         """The STOP button. The sound ends before anything else is done."""
-        if self.rig is not None:
-            self.rig.kill(why)
+        self._halt(why)
         if self.stage in ("idle", "stopped", "ending"):
             return
-        self._stopping = True
-        try:
-            await self._stopped(why)
-            if self._busy() and self._task is not asyncio.current_task():
-                await asyncio.wait([self._task], timeout=15)
-            if self.rig is not None:  # opened while the button was pressed
-                await asyncio.to_thread(self.rig.close)
-                self.rig = None
-            if self.hold is not None:
-                self.stage, self.error, self.noise = "stopped", why, None
-        finally:
-            self._stopping = False
+        await self._stopped(why)
+        if self._busy() and self._task is not asyncio.current_task():
+            await asyncio.wait([self._task], timeout=15)
+        await self._close_rigs()
+        if self.hold is not None and self.stage != "ending":
+            self.stage, self.error, self.noise = "stopped", why, None
         logger.info("%s: %s", FLASH, why)
 
     # ---------------------------------------------------------------- start and end
@@ -348,7 +404,8 @@ class Session:
                 return "Another test is running. Wait for it, or stop it."
         return ""
 
-    def start(self) -> None:
+    def start(self, heard: bool = False) -> None:
+        """``heard``: the user says that every output plays on its own speaker."""
         cfg = self.cfg
         if self.hold is not None and self.stage != "stopped":
             raise Refused("The session is already open.")
@@ -358,27 +415,36 @@ class Session:
             raise Refused("The rear sub's settings are temporarily changed. Put them back on the Calibration Plan page first.")
         if why := self._other_test() or next(iter(plans.problems(cfg)), ""):
             raise Refused(why)
+        wiring = plans.wiring_id(cfg)
+        if self.settings["wiring"] != wiring:
+            if not heard:
+                raise Refused("First listen to every output with Calibrate, Test Signals, one amplifier at a time. Hydra cannot see a swapped cable, and would send the sweeps to a woofer or tweeter.")
+            self.settings["wiring"] = wiring
+            self._save()
         self._run("starting", self._begin())
 
     async def _begin(self) -> None:
         self.progress, self.rear_note = [], ""
-        cfg = self.cfg
-        self.plan = plans.make(cfg)
         self.message = "Checking the interface"
+        self.plan = plans.make(self.cfg)
         if wrong := await asyncio.to_thread(plans.check_wiring, self.plan):
             raise RuntimeError(wrong[0])
-        if self._has_rear and not cfg.dba.paired_slave_ip:
-            self._drop_rear("The rear box is not paired, so only the other subs are measured.")
+        self._go_on()
         if self.hold is None:
             self.message = "Pausing the music"
-            hold = AudioHold(self.state, "subwoofer tuning")
-            self.hold = hold
-            await hold.hold()
+            self.hold = AudioHold(self.state, "subwoofer tuning", lock=OPEN)
+            dba_discovery.hold_rear(OPEN)
+            await self.hold.hold()
         if self._watch is None or self._watch.done():
             self._watch = asyncio.create_task(self._watcher())
+        self._go_on()
+        cfg = self.cfg  # leaving a line input can have switched the profile
+        self.plan = plans.make(cfg)
+        if self._has_rear and not cfg.dba.paired_slave_ip:
+            self._drop_rear("The rear box is not paired, so only the other subs are measured.")
         if self._has_rear:
             self.message = "Asking the rear sub"
-            (self.folder / REAR_FILE).write_text("{}", encoding="utf-8")
+            write_safely(self.folder / REAR_FILE, "{}")
             try:
                 await self._rear_bare(cfg)
             except Exception as exc:
@@ -388,6 +454,10 @@ class Session:
         self.message = "Setting up the microphone input"
         self.mic = Microphone(self.plan.device, self.folder)
         await asyncio.to_thread(self.mic.set_up, self.plan.record)
+        self._go_on()
+        self.message = "Checking the guard of the main speakers"
+        await self._with_rig(Watch(self.plan, self._launch), lambda w: w.run(), keep=False)
+        self.message = "Setting up the microphone input"
         await asyncio.to_thread(self.mic.power)
         await asyncio.to_thread(self.mic.set_gain, self.settings["gain"])
         await self._open_rig()
@@ -398,21 +468,53 @@ class Session:
         self.rear_note = note
         self.plan.targets = [t for t in self.plan.targets if t.id != REAR]
 
-    def _go_on(self) -> None:
-        if self._stopping or self.stage == "stopped":
-            raise Halted("Stopped by you.")
+    async def _with_rig(self, rig, work, keep: bool = True):
+        """Open one player and recorder. It is on the list before it can make a sound, and leaves the
+        list only when it is closed."""
+        self._go_on()
+        self._rigs.append(rig)
+        done = False
+        try:
+            await asyncio.to_thread(work, rig)
+            self._go_on()
+            done = True
+        finally:
+            if not (done and keep):
+                rig.kill()
+                await asyncio.to_thread(rig.close)
+                if rig in self._rigs:
+                    self._rigs.remove(rig)
+                if self.rig is rig:
+                    self.rig = None
+
+    def _same_outputs(self) -> bool:
+        """The plan was made at Start. An output that got other channels since then must not be played."""
+        now = plans.make(self.cfg)
+        ids = {t.id for t in self.plan.targets}
+        now.targets = [t for t in now.targets if t.id in ids]
+        return now == self.plan
 
     async def _open_rig(self, as_set: bool = False) -> None:
         self._go_on()
-        if self.rig is not None:
-            await asyncio.to_thread(self.rig.close)
+        old, self.rig = self.rig, None
+        if old is not None:
+            old.kill()
+        await self._close_rigs()
+        self._go_on()
+        if not await asyncio.to_thread(self._same_outputs):
+            raise RuntimeError("The outputs were changed after Start. Press Start again.")
         self.message = "Silent check of every output"
         cfg = self.cfg if as_set else self._without_own_cuts(self.cfg)
+        self._go_on()
         rig = self.rig = Rig(self.plan, cfg, self.folder, as_set, self._launch)
         self._set_limit()
-        await asyncio.to_thread(rig.open)
-        await asyncio.to_thread(rig.quiet, REAR_SETTLE_S if self._has_rear else 0.5)
-        await asyncio.to_thread(rig.self_test)
+
+        def work(r: Rig) -> None:
+            r.open()
+            r.quiet(REAR_SETTLE_S if self._has_rear else 0.5)
+            r.self_test()
+
+        await self._with_rig(rig, work)
 
     async def end(self) -> None:
         """Resume music: microphone input off, rear sub and playback as before."""
@@ -421,20 +523,15 @@ class Session:
         if self._busy():
             await self.stop()
         self.stage, self.message, self.error = "ending", "Putting everything back", ""
-        problems = []
-        if self.rig is not None:
-            await asyncio.to_thread(self.rig.close)
-            self.rig = None
-        if self.mic is not None:
-            try:
-                await asyncio.to_thread(self.mic.restore)
-            except Exception as exc:
-                problems.append(str(exc))
-            self.mic = None
+        self._halt()
+        if self._busy():  # it still has the controls in its hands
+            await asyncio.wait([self._task], timeout=15)
+        problems = await self._controls_back()
         try:
             await self._rear_back()
         except Exception as exc:
             problems.append(f"The rear box did not take its settings back ({exc}). Press Unmute on the DBA page.")
+        dba_discovery.hold_rear("")
         if self.hold is not None:
             await self.hold.release()
             self.hold = None
@@ -445,22 +542,68 @@ class Session:
             logger.warning("%s: %s", FLASH, p)
         logger.info("%s: session ended", FLASH)
 
+    async def _controls_back(self) -> list[str]:
+        problems = []
+        await self._close_rigs()
+        if self.mic is not None:
+            try:
+                if note := await asyncio.to_thread(self.mic.restore):
+                    problems.append(note)
+            except Exception as exc:
+                problems.append(str(exc))
+            self.mic = None
+        return problems
+
     async def _watcher(self) -> None:
-        """Nobody at the page while something plays: stop. Forgotten session: give the music back."""
         while self.hold is not None:
             await asyncio.sleep(1)
-            now = time.monotonic()
-            if self.stage in ("noise", "sweeping") and now - self._seen > PAGE_GONE_S:
-                await self.stop("Stopped, because the page was closed or lost its connection.")
-            if self.stage == "noise" and self.rig is not None and not self.rig.alive and not self._stopping:
-                await self._stopped(self.rig.reason or "The sound stopped.")
-            if self.stage in ("ready", "stopped") and now - self._used > IDLE_S:
-                logger.info("%s: not used for 30 minutes", FLASH)
-                await self.end()
+            try:
+                await self._look()
+            except Exception:
+                logger.exception("%s: the watcher failed once", FLASH)
+
+    async def _look(self) -> None:
+        """Once a second: is somebody there, and is everything still as it was when the sound started?"""
+        now = time.monotonic()
+        playing = self.stage in ("noise", "sweeping")
+        if playing and now - self._seen > PAGE_GONE_S:
+            await self.stop("Stopped, because the page was closed or lost its connection.")
+        elif self.stage == "noise" and self.rig is not None and not self.rig.alive:
+            await self._stopped(self._too_loud(self.rig.reason or "The sound stopped."))
+        elif self.stage == "noise" and now - self._used > NOISE_LIMIT_S:
+            self.set_noise(None)
+            self.message = "The noise was switched off after 5 minutes. Nothing is playing."
+        elif self.stage == "sweeping" and now - self._job_began > JOB_LIMIT_S:
+            await self.stop("Stopped, because this step took far too long.")
+        elif playing and self.mic is not None:
+            turn, full = self._turn, now - self._path_seen > PATH_CHECK_S
+            why = await asyncio.to_thread(self._path_problem, full)
+            if why and turn == self._turn and self.stage in ("noise", "sweeping"):
+                await self.stop(why)
+        elif self.stage in ("ready", "stopped") and self.mic is not None and now - self._used > IDLE_S:
+            logger.info("%s: not used for 30 minutes", FLASH)
+            await self.stop("Not used for 30 minutes.")
+            problems = await self._controls_back()
+            self.error = " ".join(["Not used for 30 minutes, so the microphone input was switched off. The music stays off until you press Resume music.", *problems])
+
+    def _path_problem(self, full: bool = True) -> str:
+        """Is the gain as set, and does each jack and each recording channel still carry its own signal?"""
+        mic, plan = self.mic, self.plan
+        try:
+            mic.check()
+            if full:
+                self._path_seen = time.monotonic()
+                return mic.moved(plan.record) or next(iter(plans.check_wiring(plan)), "")
+        except RuntimeError as exc:
+            return str(exc)
+        return ""
+
+    def _check_path(self) -> None:
+        if why := self._path_problem():
+            raise Halted(why)
 
     async def shutdown(self) -> None:
-        if self.rig is not None:
-            self.rig.kill("Hydra Sound is closing.")
+        self._halt("Hydra Sound is closing.")
         if self.hold is not None:
             await self.end()
 
@@ -498,19 +641,29 @@ class Session:
         level = drive_db if drive_db is not None else (self.noise["drive_db"] if same else -42.0)
         if same and level > self.noise["drive_db"] + STEP_DB + 0.01:
             level = self.noise["drive_db"] + STEP_DB  # never a big jump
-        level = max(-70.0, min(LAST_DRIVE, level if same else min(level, -42.0)))
+        last = self._last_drive()
+        level = max(-70.0, min(last, level if same else min(level, -42.0)))
         self.rig.set_noise(target, level, None if same else sw.noise(self.plan.rate))
+        self._seen = time.monotonic()
         self.stage, self.error = "noise", ""
-        self.noise = {"target": target, "drive_db": round(level, 1), "at_limit": level >= LAST_DRIVE}
+        self.noise = {"target": target, "drive_db": round(level, 1), "at_limit": level >= last}
         self.message = f"Noise on {self.label(target)}"
+
+    def _last_drive(self) -> float:
+        """The strongest noise: its peaks stay below what the maximum volume allows."""
+        return min(LAST_DRIVE, self.rig.max_drive_db + mics.level_db(sw.noise(self.plan.rate)))
 
     def set_meter(self, value: float, sure: bool = False) -> dict:
         """The user read ``value`` dB (C, Slow) next to the microphone."""
         self._need("noise")
         heard = mics.meter_c(self.rig.recent(), self.plan.rate, self.cal)
         delta = value - heard - self.cal.full_scale_spl(self.mic.gain)
-        if self.cal.sensitivity is not None and abs(delta) > SUSPICIOUS_DB and not sure:
-            return {"ok": False, "estimate": round(value - delta, 1), "text": f"The microphone's own file says about {value - delta:.0f} dB. Check that the meter is on C and Slow and next to the microphone, and read it again."}
+        known = self.cal.sensitivity is not None
+        if abs(delta) > (IMPOSSIBLE_DB if known else 2 * IMPOSSIBLE_DB):
+            raise Refused(f"That cannot be right: the microphone hears about {value - delta:.0f} dB. With a wrong value the loudness stop would not protect you. Is the meter on C and Slow, next to the microphone, and is the right calibration file loaded?")
+        if abs(delta) > SUSPICIOUS_DB and not sure:
+            source = "The microphone's own file says" if known else "With a usual measurement microphone it would be"
+            return {"ok": False, "estimate": round(value - delta, 1), "text": f"{source} about {value - delta:.0f} dB. Check that the meter is on C and Slow and next to the microphone, and read it again."}
         self.settings.update(meter_delta_db=round(delta, 2), target_spl=TARGET_SPL)
         self._set_limit()
         self._save()
@@ -542,11 +695,13 @@ class Session:
         row: dict[str, Impulse] = {}
         quality: dict[str, dict] = {}
         drives = {}
-        for step, t in zip(self.progress, self.plan.targets, strict=True):
+        for step, t in zip(self.progress, list(self.plan.targets), strict=True):
+            self._go_on()
             step["state"] = "running"
             row[t.id], quality[f"{position}|{t.id}"] = await asyncio.to_thread(self._measure, t.id, position)
             drives[t.id] = quality[f"{position}|{t.id}"]["level_db"]
             step.update(state="done", **quality[f"{position}|{t.id}"])
+        self._go_on()
         self.sweeps[position] = row
         self.meta.update(
             targets=[{"id": t.id, "label": t.label, "bus_id": t.bus_id, "side": t.side, "left": t.left, "right": t.right} for t in self.plan.targets],
@@ -555,7 +710,7 @@ class Session:
         )  # fmt: skip
         self.meta.setdefault("quality", {}).update(quality)
         self.meta["level_db"] = {**self.meta.get("level_db", {}), **drives}
-        self.settings["result"] = None
+        self.settings.update(result=None, check_softer_db=0.0)
         self._save()
         await asyncio.to_thread(self._save_sweeps)
         self.message = f"All subs are measured at the {POSITION_NAMES[position]}." if position == "seat" else f"Measured: {POSITION_NAMES[position]}."
@@ -572,7 +727,7 @@ class Session:
             raise Refused("Choose one of the subwoofers.")
         if self.noise is not None:
             self.set_noise(None)
-        self._run("sweeping", self._match_all(chosen))
+        self._run("sweeping", self._match_all(chosen), "match")
 
     async def _match_all(self, chosen: list[str]) -> None:
         cfg = self.cfg
@@ -586,6 +741,7 @@ class Session:
         levels = {k: v for k, v in self.settings["levels"].items() if k in known}
         for step in self.progress:
             step["state"] = "running"
+            self._go_on()
             self.message = f"Noise on {step['label']}"
             await asyncio.to_thread(self._find_drive, step["id"], levels)
             bus = next(t.bus_id for t in self.plan.targets if t.id == step["id"])
@@ -629,22 +785,33 @@ class Session:
                 advice.append(f"{name} is far louder than needed. Turn {'both of its gains' if len(pair) == 2 else 'its gain'} down by about {most - 9:.0f} dB.")
         return {"rows": rows, "advice": advice, "complete": len(rows) == len(targets)}
 
+    def _rig_now(self) -> Rig:
+        """For the steps that run in a thread: STOP can take the rig away at any time."""
+        self._go_on()
+        rig = self.rig
+        if rig is None:
+            raise Halted("Stopped by you.")
+        return rig
+
     def _find_drive(self, target: str, levels: dict | None = None) -> tuple[float, float]:
         """How strong the sweep must be for the wanted loudness. Raises when nothing is heard.
         ``levels``: also note exactly how loud this sub is for the same signal."""
-        rig, rate = self.rig, self.plan.rate
-        want = self.settings["target_spl"]
+        rig, rate = self._rig_now(), self.plan.rate
+        want, last = self.settings["target_spl"], self._last_drive()
+        self._check_path()
         rig.settled(2.0)  # the last sub's sound has to die away, and one second is listened to
         room = mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()
-        data, drive = sw.noise(rate), START_DRIVE
+        if room < QUIETEST_ROOM:
+            raise Halted(f"The microphone reads {room:.0f} dB in the quiet room, less than any room has. The loudness setting, the calibration file or the gain is wrong, or the microphone is not connected.")
+        data, drive = sw.noise(rate), min(START_DRIVE, last)
         rig.set_noise(target, drive, data)
         spl = room
         while True:
             rig.settled(1.5)
             spl = mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()
-            if spl >= want - STEP_DB or drive >= LAST_DRIVE:
+            if spl >= want - STEP_DB or drive >= last:
                 break
-            drive = min(LAST_DRIVE, drive + STEP_DB)
+            drive = min(last, drive + STEP_DB)
             rig.set_noise(target, drive)
         if levels is not None and spl >= room + 6:  # the noise repeats after 4 s, so all of it counts
             heard = mics.meter_c(rig.listen(len(data) / rate), rate, self.cal) + self.full_scale()
@@ -656,10 +823,10 @@ class Session:
             text = f"No sound from {self.label(target)}. Is its amplifier on, and the microphone in place?"
             rig.kill(text)
             raise Halted(text)
-        return max(-60.0, min(-12.0, drive + want - spl)), room
+        return min(rig.max_drive_db, max(-60.0, drive + want - spl)), room
 
     def _measure(self, target: str, position: str) -> tuple[Impulse, dict]:
-        rate, rig = self.plan.rate, self.rig
+        rate, rig = self.plan.rate, self._rig_now()
         self.message = f"{self.label(target)}: finding the level"
         drive, room = self._find_drive(target)
         x = sw.ess(rate)
@@ -688,7 +855,7 @@ class Session:
             takes.append(ir)
             if best is not None and best[0] <= 1:
                 break
-        self.mic.check()
+        self._check_path()
         _worst, diff, ir = best
         quality = {
             "drive_db": round(drive, 1), "level_db": round(drive + rig.common_db, 1), "sweeps": tries, "level_diff_db": diff["level_db"], "delay_diff_ms": diff["delay_ms"], "residual_db": diff["residual_db"],
@@ -718,7 +885,18 @@ class Session:
             return set()
         return {b.id for b in cfg.outputs if b.lfe and b.crossover_role == "subwoofer"}
 
-    def _groups(self, cfg: HydraConfig, tune: set[str] = frozenset(), other_profile: bool = False) -> dict[str, opt.Group]:
+    @staticmethod
+    def _target_profile(cfg: HydraConfig, profile_id: str = "") -> str:
+        """The profile whose own settings are meant, or "" with profiles off."""
+        return (profile_id or cfg.profiles.active_id) if cfg.profiles.enabled else ""
+
+    def _keep_shared(self, cfg: HydraConfig, profile_id: str = "") -> bool:
+        """Polarity, left and right delays and EQ cuts belong to the speakers, so all profiles share them.
+        They are set for the music profile only; tuning another one, in use or not, leaves them alone."""
+        target = self._target_profile(cfg, profile_id)
+        return bool(target) and target != cfg.profiles.default_id
+
+    def _groups(self, cfg: HydraConfig, tune: set[str] = frozenset(), keep_shared: bool = False) -> dict[str, opt.Group]:
         """The settings in use, and which of them may be searched."""
         ids = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
         out = {}
@@ -729,10 +907,10 @@ class Session:
             left, right = (eq.left_delay_ms, eq.right_delay_ms) if eq.enabled else (0.0, 0.0)
             free = b.id in tune and b.id != self.meta["anchor"]
             top = 0.0 if not free else min(0.0, float(self.meta["measured_trims"].get(b.id, 0.0)) + 12)
-            out[b.id] = opt.Group(b.id, b.delay_ms + left, b.delay_ms + right, b.trim_db, b.polarity_inverted, free, not other_profile, not other_profile, (max(-40.0, min(b.trim_db, top) - 12), top))
+            out[b.id] = opt.Group(b.id, b.delay_ms + left, b.delay_ms + right, b.trim_db, b.polarity_inverted, free, not keep_shared, not keep_shared, (max(-40.0, min(b.trim_db, top) - 12), top), left if keep_shared else 0.0)
         if any(t["id"] == REAR for t in self.meta["targets"]) and cfg.dba.rear_output_enabled:
             d = cfg.dba
-            out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, other_profile, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
+            out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, keep_shared, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
         return out
 
     def _model(self, positions: list[str] | None = None, mains: bool = True, lfe: set[str] = frozenset(), cfg: HydraConfig | None = None) -> opt.Model:
@@ -783,27 +961,39 @@ class Session:
         bare = self._without_own_cuts(cfg)
         if self._sound_id(cfg) != self.meta.get("sound_id"):
             raise Refused("A subwoofer's crossover, speaker EQ or filter was changed after the sweeps. Measure again.")
-        groups = self._groups(cfg, set(tune), other)
+        keep = self._keep_shared(cfg, profile_id)
+        groups = self._groups(cfg, set(tune), keep)
+        if self.meta["anchor"] not in groups:
+            raise Refused("The subwoofers that are lined up with the main speakers are muted in this profile. Unmute them first.")
         if not any(g.free for g in groups.values()):
             raise Refused("Choose at least one subwoofer to tune.")
-        room = [10 - len(b.speaker_eq.bands) for b in bare.outputs if b.id in groups]
+        names = {b.id: b.name for b in cfg.outputs} | {REAR: "Rear DBA sub"}
+        room = {b.name: 10 - len(b.speaker_eq.bands) for b in bare.outputs if b.id in groups}
         if REAR in groups:
-            room.append(3 - len(bare.dba.peq_bands))
+            room[names[REAR]] = 3 - len(bare.dba.peq_bands)
+        want_cuts = cuts and not keep
         lfe = self._lfe_buses(cfg, profile_id)
         for gid in lfe & set(groups):  # its loudness is set with the receiver's test tone, not here
             groups[gid] = replace(groups[gid], trim_range=(groups[gid].trim_db, groups[gid].trim_db))
-        count = max(0, min(opt.MAX_CUTS, *room)) if cuts and not other else 0
-        result = opt.optimize(self._model(mains=use_mains, lfe=lfe & set(groups), cfg=cfg), groups, self.meta["anchor"], count, any_rear_polarity=other)
-        names = {b.id: b.name for b in cfg.outputs} | {REAR: "Rear DBA sub"}
+        count = max(0, min(opt.MAX_CUTS, *room.values())) if want_cuts else 0
+        result = opt.optimize(self._model(mains=use_mains, lfe=lfe & set(groups), cfg=cfg), groups, self.meta["anchor"], count, any_rear_polarity=keep)
         result["warnings"] = [w.format_map(names) for w in result["warnings"]]
         bad = [q for q in self._bad_sweeps()]
         if bad:
             result["warnings"].insert(0, f"The two sweeps of {bad[0]} differ. Measure again in a quieter room.")
         if lfe & set(groups):
             result["warnings"].append(f"In this profile {' and '.join(names[b] for b in sorted(lfe & set(groups)))} plays only the LFE channel, so its level is left alone. Set that with the receiver's test tone.")
-        if cuts and other:
-            result["warnings"].append("EQ cuts belong to the speakers, not to a profile, so none are proposed here.")
-        result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=[p for p in POSITIONS if p in self.sweeps], cuts_asked=bool(cuts and not other), made_at=_now(), with_mains=bool(use_mains and any(p in self.mains for p in self.sweeps)))
+        if keep:
+            result["warnings"].append("Polarity, the difference between left and right delays, and EQ cuts belong to the speakers, so Music uses the same ones. They stay as they are here.")
+        full = [n for n, places in room.items() if places <= 0]
+        if want_cuts and full:
+            result["warnings"].append(f"No EQ cuts can be proposed: {' and '.join(full)} already has all of its filters in use, and every sub needs the same cuts.")
+        elif want_cuts and count < opt.MAX_CUTS:
+            result["warnings"].append(f"Only {count} EQ cut(s) could be proposed: the other filter places are in use.")
+        result.update(cuts_possible=not full, for_profile=self._target_profile(cfg, profile_id), sound_id=self.meta.get("sound_id"), saved_at=self.meta.get("saved_at"))
+        result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=[p for p in POSITIONS if p in self.sweeps], cuts_asked=bool(want_cuts), made_at=_now(), with_mains=bool(use_mains and any(p in self.mains for p in self.sweeps)))
+        now = self.cfg
+        result["loudness_db"] = round(self._mains_db(self._applied(now, result), result["for_profile"]) - self._mains_db(now, result["for_profile"]), 1)
         self.settings["result"] = result
         self._save()
         logger.info("%s: found %s, cuts %s; unevenness %s", FLASH, result["settings"], result["cuts"], {k: v["unevenness"] for k, v in result["metrics"].items()})
@@ -813,31 +1003,121 @@ class Session:
         return [f"{self.label(k.split('|')[1])} ({POSITION_NAMES[k.split('|')[0]]})" for k, q in self.meta.get("quality", {}).items() if not q.get("good") and k.split("|")[0] in self.sweeps]
 
     # ---------------------------------------------------------------- apply and undo
-    def _snapshot(self, cfg: HydraConfig, profile_id: str) -> dict:
-        subs = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
-        prof = next((p for p in cfg.profiles.profiles if p.id == profile_id), None) if profile_id else None
-        return {
-            "outputs": {b.id: {"delay_ms": b.delay_ms, "trim_db": b.trim_db, "polarity_inverted": b.polarity_inverted, "speaker_eq": b.speaker_eq.model_dump()} for b in cfg.outputs if b.id in subs},
-            "dba": {k: v for k, v in cfg.dba.model_dump().items() if k in ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "peq_bands")},
-            "profile": prof.model_dump() if prof else None, "own_cuts": self.settings["own_cuts"], "applied": self.settings["applied"], "active_profile": cfg.profiles.active_id if cfg.profiles.enabled else "",
-        }  # fmt: skip
+    @staticmethod
+    def _stored(cfg: HydraConfig, profile: str):
+        """Where a profile's own values are: None for the live settings, else its stored copy."""
+        if not profile or not cfg.profiles.enabled or profile == cfg.profiles.active_id:
+            return None
+        return next((p for p in cfg.profiles.profiles if p.id == profile), False)
 
-    async def apply(self) -> dict:
+    def _values(self, cfg: HydraConfig, profile: str, subs: set[str] | None = None) -> dict[str, Any]:
+        """Everything that Apply may change, one entry each."""
+        if subs is None:
+            subs = {t["bus_id"] for t in self.meta.get("targets", []) if t["bus_id"]}
+        stored, out = self._stored(cfg, profile), {}
+        for b in cfg.outputs:
+            if b.id not in subs:
+                continue
+            own = b if stored is None else stored.buses.get(b.id) if stored else None
+            if own is not None:
+                out |= {f"own|{b.id}|{k}": getattr(own, k) for k in ("delay_ms", "trim_db")}
+            eq = b.speaker_eq.model_dump()
+            out |= {f"shared|{b.id}|{k}": b.polarity_inverted if k == "polarity_inverted" else eq[k] for k in SHARED}
+        rear = cfg.dba if stored is None else stored.dba_rear if stored else None
+        if rear is not None:
+            data = rear.model_dump()
+            out |= {f"rear||{k}": data[k] for k in REAR_FIELDS}
+        return out
+
+    def _put(self, cfg: HydraConfig, profile: str, key: str, value) -> None:
+        kind, bus_id, name = key.split("|")
+        stored = self._stored(cfg, profile)
+        if kind == "rear":
+            target = cfg.dba if stored is None else stored.dba_rear
+        else:
+            bus = next(b for b in cfg.outputs if b.id == bus_id)
+            target = bus if name == "polarity_inverted" or (kind == "own" and stored is None) else stored.buses[bus_id] if kind == "own" else bus.speaker_eq
+        if name.endswith("bands"):
+            value = [EQBand.model_validate(b) for b in value]
+        elif name == "low_cut":
+            value = type(target.low_cut).model_validate(value)
+        setattr(target, name, value)
+
+    def _applied(self, cfg: HydraConfig, res: dict) -> HydraConfig:
+        """The settings with a result in them. ``cfg`` stays as it is."""
+        new = cfg.model_copy(deep=True)
+        if res["profile_id"]:
+            self._apply_to_profile(new, res)
+        else:
+            self._apply_live(new, res)
+        return HydraConfig.model_validate(new.model_dump())
+
+    def _mains_db(self, cfg: HydraConfig, profile: str = "") -> float:
+        """How much the outputs are turned down together so that no EQ boost can clip. It is the same for
+        every output, the main speakers included, and depends on the subs' level and EQ."""
+        c = cfg.model_copy(deep=True)
+        if stored := self._stored(c, profile):
+            dsp_profiles.apply(c, stored)
+        built = mc_mod.build_multichannel_camilladsp_config(c, "input_a", capture_rate=int(mc_mod.fixed_rate(c) or 96000))["filters"]
+        routed = mc_mod.routed_bus_ids(c, "input_a")
+        bus = next((b.id for b in c.outputs if b.id in routed), "")
+        return sum(float(built[f]["parameters"]["gain"]) for n in ("dsp_headroom", "eq_headroom", "spk_headroom", "balance") if (f := f"{bus}_{n}") in built)
+
+    @staticmethod
+    def _louder(change: float, what: str) -> dict:
+        return {"ok": False, "louder_db": change, "text": f"{what} makes everything {change:.1f} dB louder, the main speakers and movies too. Turn the volume down first."}
+
+    def apply_problem(self) -> str:
+        """Why the result on the page may not be applied (any more), or ""."""
+        res = self.settings["result"]
+        if not res:
+            return ""
+        cfg = self.cfg
+        if "for_profile" not in res:
+            return "This result is from an older version. Press Find the best settings again."
+        if not res["profile_id"] and res["for_profile"] != self._target_profile(cfg):
+            return f"This result was found for the profile {self._profile_name(cfg, res['for_profile'])}, and another one is in use now. Switch back, or press Find the best settings again."
+        if res["profile_id"] and res["profile_id"] == self._target_profile(cfg):
+            return "The profile was changed after this result was found. Press Find the best settings again."
+        try:
+            now = self._profile_cfg(res["profile_id"])[0]
+        except Refused as exc:
+            return str(exc)
+        if not self.sweeps or res["saved_at"] != self.meta.get("saved_at") or self._sound_id(now) != res["sound_id"]:
+            return "The sweeps or a subwoofer's filters changed after this result was found. Measure again, or press Find the best settings again."
+        return ""
+
+    @staticmethod
+    def _profile_name(cfg: HydraConfig, profile_id: str) -> str:
+        return next((p.name for p in cfg.profiles.profiles if p.id == profile_id), profile_id or "without profiles")
+
+    async def apply(self, sure: bool = False) -> dict:
+        """``sure``: the user knows that everything gets louder."""
         res = self.settings["result"]
         if not res:
             raise Refused("There is no result to apply.")
         if self.stage in ("sweeping", "noise", "starting", "ending"):
             raise Refused("Wait until the current step is finished, or press STOP.")
-        cfg = self.cfg.model_copy(deep=True)
-        undo = self._snapshot(cfg, res["profile_id"])
-        if res["profile_id"]:
-            self._apply_to_profile(cfg, res)
-        else:
-            self._apply_live(cfg, res)
-        cfg = HydraConfig.model_validate(cfg.model_dump())
-        if REAR in res["settings"] and not res["profile_id"]:
-            self._mark_plan(cfg)
-        self.settings.update(undo=undo, applied={"at": _now(), "settings": res["settings"], "cuts": res["cuts"], "profile_id": res["profile_id"]}, check=None)
+        if why := self.apply_problem():
+            raise Refused(why)
+        old, profile = self.cfg, res["for_profile"]
+        cfg = self._applied(old, res)
+        louder = round(self._mains_db(cfg, profile) - self._mains_db(old, profile), 1)
+        if louder > LOUDER_DB and not sure:
+            return self._louder(louder, "Apply")
+        before, after = self._values(old, profile), self._values(cfg, profile)
+        changes = {k: [v, after[k]] for k, v in before.items() if after.get(k) != v}
+        notes = []
+        if not res["profile_id"]:
+            if REAR in res["settings"] and not self._keep_shared(cfg):
+                self._mark_plan(cfg)
+            others = [p.name for p in cfg.profiles.profiles if p.captured and p.id != profile] if cfg.profiles.enabled else []
+            if others and any(k.startswith("shared|") and not k.endswith(("|bands", "|low_cut", "|enabled")) for k in changes):
+                notes.append(f"{' and '.join(others)} uses the same polarity and left/right delays. Tune it again after this one.")
+        if changes:  # pressed twice: the settings from before the first time stay in the list
+            entry = {"at": _now(), "profile": profile, "changes": changes, "own_cuts": self.settings["own_cuts"], "applied": self.settings["applied"], "loudness_db": louder}
+            self.settings["history"] = [*self.settings["history"], entry][-KEEP_UNDO:]
+        self.settings.update(applied={"at": _now(), "settings": res["settings"], "cuts": res["cuts"], "profile_id": res["profile_id"], "loudness_db": louder, "notes": notes}, check=None)
         if not res["profile_id"] and res["cuts_asked"]:
             self.settings["own_cuts"] = [EQBand(type="Peaking", **c).model_dump() for c in res["cuts"]]
         return await self._take_effect(cfg, "applied")
@@ -850,14 +1130,20 @@ class Session:
 
     def _apply_live(self, cfg: HydraConfig, res: dict) -> None:
         subs = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
+        keep = self._keep_shared(cfg)
         for b in cfg.outputs:
             s = res["settings"].get(b.id)
             if b.id not in subs:
                 continue
             eq = b.speaker_eq
+            if s and b.id != self.meta["anchor"] and keep:
+                b.delay_ms, b.trim_db = round(max(0.0, s["left_ms"] - (eq.left_delay_ms if eq.enabled else 0.0)), 2), s["trim_db"]
+                continue
             if not eq.enabled and (res["cuts"] or (s and s["left_ms"] != s["right_ms"])):
                 # Switched off with old values in it: those must not come alive now.
-                eq.enabled, eq.bands, eq.left_delay_ms, eq.right_delay_ms, eq.low_cut.enabled = True, [], 0.0, 0.0, False
+                eq.enabled, eq.left_delay_ms, eq.right_delay_ms, eq.low_cut.enabled = True, 0.0, 0.0, False
+                for band in eq.bands:
+                    band.enabled = False
             if s and b.id != self.meta["anchor"]:
                 base = min(s["left_ms"], s["right_ms"])
                 b.delay_ms, b.trim_db, b.polarity_inverted = round(base, 2), s["trim_db"], s["inverted"]
@@ -882,32 +1168,46 @@ class Session:
                 own = b.speaker_eq.left_delay_ms if b.speaker_eq.enabled else 0.0
                 prof.buses[b.id].delay_ms, prof.buses[b.id].trim_db = round(max(0.0, s["left_ms"] - own), 2), s["trim_db"]
         if REAR in res["settings"] and prof.dba_rear is not None:
-            s, r = res["settings"][REAR], prof.dba_rear
-            r.rear_delay_ms, r.absorption_trim_db, r.polarity_inverted = s["left_ms"], s["trim_db"], s["inverted"]
+            s, rear = res["settings"][REAR], prof.dba_rear
+            rear.rear_delay_ms, rear.absorption_trim_db, rear.polarity_inverted = s["left_ms"], s["trim_db"], s["inverted"]
 
-    async def undo(self) -> dict:
-        old = self.settings["undo"]
-        if not old:
+    def _undone(self, cfg: HydraConfig, entry: dict) -> tuple[HydraConfig, int]:
+        """The settings without one Apply, and how many values were left alone because the user changed
+        them since. The values are put back where they are now: live, or in the profile's stored copy."""
+        new = cfg.model_copy(deep=True)
+        subs = {k.split("|")[1] for k in entry["changes"]}  # the sweeps may be deleted by now
+        now, kept = self._values(new, entry["profile"], subs), 0
+        for key, (old, applied) in entry["changes"].items():
+            if key not in now:
+                kept += 1
+            elif now[key] == applied:
+                self._put(new, entry["profile"], key, old)
+            elif key.endswith("bands"):  # filters added by hand since then stay
+                added = [b for b in applied if b not in old]
+                bands = [b for b in now[key] if b not in added]
+                self._put(new, entry["profile"], key, [*bands, *(b for b in old if b not in applied and b not in bands)])
+            elif now[key] != old:
+                kept += 1
+        return HydraConfig.model_validate(new.model_dump()), kept
+
+    async def undo(self, sure: bool = False) -> dict:
+        if not self.settings["history"]:
             raise Refused("There is nothing to undo.")
         if self.stage in ("sweeping", "noise", "starting", "ending"):
             raise Refused("Wait until the current step is finished, or press STOP.")
-        data = self.cfg.model_dump()
-        if old["active_profile"] and data["profiles"]["active_id"] != old["active_profile"] and not old["profile"]:
-            raise Refused("Switch to the profile that was tuned first; its settings are the ones to put back.")
-        if old["profile"]:
-            data["profiles"]["profiles"] = [old["profile"] if p["id"] == old["profile"]["id"] else p for p in data["profiles"]["profiles"]]
-        else:
-            for b in data["outputs"]:
-                b.update(old["outputs"].get(b["id"], {}))
-            data["dba"].update(old["dba"])
-        cfg = HydraConfig.model_validate(data)
-        self.settings.update(undo=None, own_cuts=old["own_cuts"], applied=old["applied"], check=None)
-        return await self._take_effect(cfg, "undone")
+        entry, old = self.settings["history"][-1], self.cfg
+        cfg, kept = self._undone(old, entry)
+        louder = round(self._mains_db(cfg, entry["profile"]) - self._mains_db(old, entry["profile"]), 1)
+        if louder > LOUDER_DB and not sure:
+            return self._louder(louder, "Undo")
+        self.settings.update(history=self.settings["history"][:-1], own_cuts=entry["own_cuts"], applied=entry["applied"], check=None)
+        res = await self._take_effect(cfg, "undone")
+        if kept and not res["warning"]:
+            res["warning"] = f"The old settings are back, except {kept} that you changed after Apply. Those stay as you set them."
+        return res
 
     async def _take_effect(self, cfg: HydraConfig, word: str) -> dict:
-        from app.audio import multichannel as mc
-
-        if found := mc.problems(cfg):
+        if found := mc_mod.problems(cfg):
             raise Refused(found[0])
         self.state.config_store.save(cfg)
         self._save()
@@ -921,7 +1221,8 @@ class Session:
             self._rig_changed = True  # built from the old settings; opened again for the next step
         if cfg.dba.enabled and cfg.dba.paired_slave_ip and cfg.system.node_role == "master":
             try:
-                took = await self._push_rear(**({"rear_muted": True} if self.stage == "stopped" else {}))
+                async with self._rear_lock:
+                    took = await self._push_rear(**({"rear_muted": True} if self.stage == "stopped" else {}))
                 if abs(took.get("absorption_trim_db", cfg.dba.absorption_trim_db) - cfg.dba.absorption_trim_db) > 0.05:
                     warning = f"The rear box has its own level limit and plays at {took['absorption_trim_db']:+.1f} dB, not {cfg.dba.absorption_trim_db:+.1f} dB. Raise its amplifier instead, then measure again."
             except Exception as exc:
@@ -937,13 +1238,15 @@ class Session:
             raise Refused("Measure at the main seat first.")
         if self._sound_id(self.cfg) != self.meta.get("sound_id"):
             raise Refused("A subwoofer's filters were changed after the sweeps. Measure again.")
-        self._run("sweeping", self._check_all())
+        self._run("sweeping", self._check_all(), "check")
 
     async def _check_all(self) -> None:
         cfg = self.cfg
         self.progress = [{"id": s, "label": f"All subs, {s} sound", "state": "waiting"} for s in ("left", "right")]
         if self._has_rear:
-            await self._push_rear(rear_muted=False)
+            async with self._rear_lock:
+                self._go_on()
+                await self._push_rear(rear_muted=False)
         self._rig_changed = True
         await self._open_rig(as_set=True)
         model = self._model(["seat"], mains=False)
@@ -951,7 +1254,8 @@ class Session:
         if not self._has_rear:
             groups.pop(REAR, None)
         cuts = [{k: b[k] for k in ("freq", "gain", "q")} for b in self.settings["own_cuts"]]
-        drive = min(-12.0, *(self.meta["level_db"][t.id] - self.rig.common_db for t in self.plan.targets)) - 6
+        rig = self._rig_now()
+        drive = min(rig.max_drive_db, *(self.meta["level_db"][t.id] - rig.common_db for t in self.plan.targets)) - 6 - self.settings["check_softer_db"]
         x = sw.ess(self.plan.rate)
         unit = sw.amplitude(self.full_scale() - 94.0)
         out: dict[str, Any] = {"at": _now()}
@@ -959,15 +1263,17 @@ class Session:
             side = step["id"]
             step["state"], self.message = "running", step["label"]
             feed = {t.id: sw.amplitude(drive) * (t.left if side == "left" else t.right) for t in self.plan.targets if (t.bus_id or REAR) in groups}
+            await asyncio.to_thread(self._check_path)
             for _try in range(3):
+                self._go_on()
                 try:
-                    rec, start = await asyncio.to_thread(self.rig.play, feed, x)
+                    rec, start = await asyncio.to_thread(rig.play, feed, x)
                     break
                 except ValueError as exc:
                     logger.warning("%s: check sweep: %s", FLASH, exc)
             else:
                 raise RuntimeError("Samples keep getting lost. Check the 16i16's USB cable.")
-            ir = sw.response(rec[:, 0] / 2147483647.0 * unit, rec[start : start + len(x), 1] / 2147483647.0, start, self.plan.rate, drive + self.rig.common_db, self.cal)
+            ir = sw.response(rec[:, 0] / 2147483647.0 * unit, rec[start : start + len(x), 1] / 2147483647.0, start, self.plan.rate, drive + rig.common_db, self.cal)
             out[side] = await asyncio.to_thread(opt.check, model, opt.predict(model, groups, cuts, side), ir)
             step.update(state="done", good=out[side]["matches"])
         out["matches"] = out["left"]["matches"] and out["right"]["matches"]
@@ -1065,15 +1371,27 @@ async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
         return
     logger.warning("%s: a session was interrupted; putting the microphone input and the rear sub back", FLASH)
     session = get(state)
+
+    async def mic_back() -> None:
+        if note := await asyncio.to_thread(mics.put_back, mic, session.cfg.multichannel.device_id):
+            session.error = note
+            logger.warning("%s: %s", FLASH, note)
+
+    # Each by itself: one that fails must not keep the other from being put back.
+    waiting = {"the microphone input": mic_back, "the rear sub": session._rear_back}
     for attempt in range(tries):
         await asyncio.sleep(pause)
-        try:
-            await asyncio.to_thread(mics.put_back, mic)
-            await session._rear_back()
+        if session.hold is not None:
+            return  # a new session is open, and puts everything back at its end
+        for name, work in list(waiting.items()):
+            try:
+                await work()
+                del waiting[name]
+            except Exception as exc:
+                logger.log(logging.WARNING if attempt % 10 == 0 else logging.DEBUG, "%s: %s: not restored yet: %s", FLASH, name, exc)
+        if not waiting:
             return
-        except Exception as exc:
-            logger.log(logging.WARNING if attempt % 10 == 0 else logging.DEBUG, "%s: not restored yet: %s", FLASH, exc)
-    logger.error("%s: the microphone input or the rear sub could not be put back. Check the 16i16 and the rear box, then restart Hydra Sound.", FLASH)
+    logger.error("%s: %s could not be put back. Check the 16i16 and the rear box, then restart Hydra Sound.", FLASH, " and ".join(waiting))
 
 
 def get(state) -> Session:

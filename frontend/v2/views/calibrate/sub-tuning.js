@@ -8,6 +8,8 @@ import { createRewConnector, populateRewSelect } from "../../core/rew-api.js";
 
 const COLORS = ["#58a6ff", "#39c5cf", "#d29922", "#e3b341", "#bc8cff", "#3fb950"];
 const BASE = "/api/measure";
+const PAGE = Math.random().toString(36).slice(2, 12); // the sound ends when the page that started it is gone
+const at = (path = "") => `${BASE}${path ? `/${path}` : ""}?page=${PAGE}`;
 const fixed = (v, n = 1) => (v === null || v === undefined ? "\u2013" : Number(v).toFixed(n));
 
 export function mount(el) {
@@ -19,6 +21,7 @@ export function mount(el) {
   let useMains = true;
   let profile = "";
   let sending = false;
+  let heard = false;
   let gone = false;
   let failed = 0;
   const drawn = {}; // block -> what it was drawn from, so typing is never interrupted
@@ -41,7 +44,7 @@ export function mount(el) {
   async function stop() {
     stopText.textContent = "Stopping\u2026";
     try {
-      const res = await post(`${BASE}/stop`, {});
+      const res = await post(at("stop"), {});
       if (res.view) view = res.view;
     } catch (err) {
       toast(`STOP did not reach Hydra (${err.message}). Turn the subwoofer amplifiers off.`, "error");
@@ -54,7 +57,7 @@ export function mount(el) {
     draw();
     let res = null;
     try {
-      res = await post(`${BASE}/${path}`, body);
+      res = await post(at(path), body);
       if (res.view) view = res.view;
     } catch (err) {
       toast(err.message || String(err), "error");
@@ -66,7 +69,7 @@ export function mount(el) {
 
   async function poll() {
     try {
-      view = await get(BASE);
+      view = await get(at());
       failed = 0;
     } catch (err) {
       failed += 1;
@@ -99,18 +102,17 @@ export function mount(el) {
     if (!view) return;
     const s = view.stage;
     stopBar.hidden = !view.holding && s === "idle";
-    stopButton.disabled = s === "stopped" || s === "ending";
-    stopText.textContent = s === "stopped" ? "Stopped. The music stays off until you press Resume music." : view.message;
+    stopText.textContent = s === "stopped" ? "Stopped. No music, line input or profile switch until you press Resume music." : view.message;
     part("error", [view.error, view.rear_note], () => [
       view.error ? h("p", { class: "note bad", id: "st-error-text" }, view.error) : null,
       view.rear_note ? h("p", { class: "note warn" }, view.rear_note) : null,
     ]);
-    part("ready", [s, view.problems], ready);
-    part("mic", [s, view.microphone.file, view.microphone.gain, view.targets, view.noise], microphone);
+    part("ready", [s, view.problems, view.wiring_heard, view.no_low_cut, heard], ready);
+    part("mic", [s, view.microphone.file, view.microphone.gain, view.targets, view.noise, view.max_drive_db], microphone);
     part("loud", [s, view.noise, view.microphone.meter_delta_db, view.microphone.loudness_known], loudness);
     part("match", [s === "sweeping", free(), view.match, view.progress, view.microphone.loudness_known, view.positions[0].done], match);
     part("sweeps", [s === "sweeping", free(), view.progress, view.positions, view.stale, curves?.key, view.microphone.loudness_known], sweeps);
-    part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.can_undo, view.profiles, view.stale, view.mains], result);
+    part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
     part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent], rew);
     meter();
   }
@@ -119,6 +121,7 @@ export function mount(el) {
   function ready() {
     const s = view.stage;
     const start = s === "idle" || s === "stopped";
+    const sure = view.wiring_heard || heard;
     return block(
       "1. Get ready",
       { idle: "Not started", starting: "Starting", stopped: "Stopped", ending: "Ending" }[s] || "Open, music paused",
@@ -136,11 +139,19 @@ export function mount(el) {
             h("li", {}, "The music stops when you press Start, and comes back with Resume music.")
           )
         : null,
+      start && !view.wiring_heard
+        ? h("div", { class: "note warn", id: "st-wiring" },
+            h("p", {}, "Hydra cannot see a swapped cable. With one, a sweep would go to a woofer or tweeter. So listen first: ", h("a", { href: "#/calibrate/test-signals" }, "Test Signals"), ", volume low, one amplifier on at a time."),
+            h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-heard", checked: heard, onchange: (e) => { heard = e.target.checked; draw(); } }), " I have heard every output play on its own speaker."))
+        : null,
+      start && view.no_low_cut.length
+        ? h("p", { class: "note", id: "st-no-low-cut" }, `${view.no_low_cut.join(" and ")}: no low cut in Hydra, so the sweep starts at 15 Hz. That is fine for a subwoofer with its own amplifier and protection. A subwoofer with a separate amplifier needs one (Output & DSP, Speaker EQ).`)
+        : null,
       start ? knobs() : null,
       h(
         "div",
         { class: "btnrow" },
-        start ? button(s === "stopped" ? "Start again" : "Start", () => act("start"), { primary: s === "idle", id: "st-start", off: s === "idle" && view.problems.length > 0 }) : null,
+        start ? button(s === "stopped" ? "Start again" : "Start", () => act("start", { heard: sure }), { primary: s === "idle", id: "st-start", off: !sure || (s === "idle" && view.problems.length > 0) }) : null,
         view.holding ? button("Resume music", () => act("end"), { primary: s === "stopped", id: "st-end", off: s === "ending" }) : null
       )
     );
@@ -206,7 +217,7 @@ export function mount(el) {
       h("p", { class: "muted small" }, m.file ? `In use: ${m.file}${m.sensitivity !== null ? `, sensitivity ${m.sensitivity} dB` : ""}.` : "Your EMM-6 has its own file from the maker\u2019s site, named after its serial number."),
       h("p", {}, "Play the noise and press Louder until it is about 75 dB. Then move the gain until the bar ends between the green marks."),
       h("div", { class: "btnrow" }, noiseSelect(), noiseButton(), button("Quieter", () => act("noise", { target: n.target, drive_db: n.drive_db - 3 }), { id: "st-quieter", off: !n }), button("Louder", () => act("noise", { target: n.target, drive_db: n.drive_db + 3 }), { id: "st-louder", off: !n || n.at_limit })),
-      n?.at_limit ? h("p", { class: "note warn" }, "This is the loudest the test may play. Turn up the sub\u2019s amplifier if it is still too quiet.") : null,
+      n?.at_limit ? h("p", { class: "note warn" }, view.max_drive_db < -12 ? "This is the loudest your maximum volume allows. If it is still too quiet, raise the maximum volume on Output & DSP, or turn up the sub\u2019s amplifier." : "This is the loudest the test may play. Turn up the sub\u2019s amplifier if it is still too quiet.") : null,
       h("label", { class: "field st-gain" }, h("span", { class: "field-label" }, "Gain of input 1"), slider, shown),
       meterBox
     );
@@ -311,7 +322,23 @@ export function mount(el) {
       const two = s.left_ms !== s.right_ms;
       return h("tr", { dataset: { output: id } }, h("td", {}, r.names[id] || id), h("td", {}, two ? `left ${fixed(s.left_ms, 2)} ms, right ${fixed(s.right_ms, 2)} ms` : `${fixed(s.left_ms, 2)} ms`), h("td", {}, `${s.trim_db > 0 ? "+" : ""}${fixed(s.trim_db)} dB`), h("td", {}, s.inverted ? "Inverted" : "Normal"));
     };
-    const metric = (name, m) => (m ? h("tr", {}, h("td", {}, name), h("td", {}, fixed(m.unevenness, 2)), h("td", {}, fixed(m.late_db))) : null);
+    const louder = (db) => `${Math.abs(db).toFixed(1)} dB ${db > 0 ? "louder" : "quieter"}`;
+    const metric = (name, m) => {
+      if (!m) return null;
+      const change = m.level_db - r.metrics.now.level_db;
+      return h("tr", {}, h("td", {}, name), h("td", {}, fixed(m.unevenness, 2)), h("td", {}, fixed(m.late_db)), h("td", {}, m === r.metrics.now ? "\u2013" : `${change > 0 ? "+" : ""}${fixed(change)} dB`));
+    };
+    // Apply and Undo ask first when the main speakers would get louder as well.
+    const change = async (path) => {
+      let res = await act(path);
+      if (res && res.ok === false) {
+        if (!window.confirm(`${res.text}\n\nGo on?`)) return null;
+        res = await act(path, { sure: true });
+      }
+      return res;
+    };
+    const active = view.profiles.find((p) => p.active);
+    const movies = profile || (active && !active.music);
     return block(
       "6. Result",
       view.applied ? "Applied" : r ? "Found, not applied" : "",
@@ -322,7 +349,7 @@ export function mount(el) {
           h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-cuts", checked: cuts, onchange: (e) => { cuts = e.target.checked; } }), " Also propose EQ cuts (3 at most, never boosts)"),
           view.mains.length ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-use-mains", checked: useMains, onchange: (e) => { useMains = e.target.checked; } }), " Include the main speakers\u2019 REW sweeps") : null),
         view.profiles.length ? h("label", { class: "field" }, h("span", { class: "field-label" }, "For DSP profile"), h("select", { id: "st-profile", onchange: (e) => { profile = e.target.value; delete drawn.result; draw(); } }, view.profiles.map((p) => h("option", { value: p.active ? "" : p.id, selected: (p.active ? "" : p.id) === profile }, `${p.name}${p.active ? " (in use)" : ""}`)))) : null,
-        profile ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra then sets delays and the rear sub. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
+        movies ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra then sets delays and the rear sub. Polarity, EQ cuts and the difference between left and right delays stay as Music needs them. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
         h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
       ],
       r
@@ -330,16 +357,20 @@ export function mount(el) {
             r.profile_id ? h("p", { class: "note" }, "These settings are for a profile that is not in use now.") : null,
             r.warnings.map((w) => h("p", { class: "note warn" }, w)),
             h("table", { class: "lt-results", id: "st-settings" }, h("thead", {}, h("tr", {}, ["Output", "Delay", "Level", "Polarity"].map((t) => h("th", {}, t)))), h("tbody", {}, Object.entries(r.settings).map(([id, s]) => setting(id, s)))),
-            r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
-            h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness (22\u201355 Hz)", "Late bass (dB)"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
-            h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better."),
+            r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked && r.cuts_possible ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
+            h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness (22\u201355 Hz)", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
+            h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better. The bass level is the average; taking peaks away lowers it a little."),
+            r.loudness_db && Math.abs(r.loudness_db) >= 0.5 ? h("p", { class: `note${r.loudness_db > 1 ? " warn" : ""}`, id: "st-loudness" }, `After Apply everything plays ${louder(r.loudness_db)}, the main speakers too, because the subs\u2019 boost needs ${r.loudness_db > 0 ? "less" : "more"} room. The balance stays right. Check the fixed movie volume again.`) : null,
             bassChart(r.curves.freqs_hz, [[r.curves.now, "#8b949e", "Now"], [r.curves.predicted, "#39c5cf", "With these settings"]], "Bass at the seat now and with the settings that were found"),
             r.alternative_rear ? h("p", { class: "note" }, `The rear sub would also score well with normal polarity (${r.alternative_rear.left_ms} ms, ${r.alternative_rear.trim_db} dB), but then it is no longer a bass array. It is not applied from here.`) : null,
-            h("div", { class: "btnrow" }, button("Apply", async () => { const res = await act("apply"); if (res) toast(res.warning || "Applied. Undo brings the old settings back.", res.warning ? "error" : "info"); }, { primary: true, id: "st-apply", off: !idle })),
+            view.apply_problem ? h("p", { class: "note warn", id: "st-apply-problem" }, view.apply_problem) : null,
+            h("div", { class: "btnrow" }, button("Apply", async () => { const res = await change("apply"); if (res) toast(res.warning || "Applied. Undo brings the old settings back.", res.warning ? "error" : "info"); }, { primary: true, id: "st-apply", off: !idle || Boolean(view.apply_problem) })),
           ]
         : null,
+      (view.applied?.notes || []).map((n) => h("p", { class: "note warn" }, n)),
+      view.can_undo && Math.abs(view.applied?.loudness_db || 0) > 1 ? h("p", { class: "note" }, `Undo makes everything ${louder(-view.applied.loudness_db)} again.`) : null,
       view.applied || view.can_undo
-        ? h("div", { class: "btnrow st-after" }, button("Undo", async () => { const res = await act("undo"); if (res) toast(res.warning || "The old settings are back."); }, { id: "st-undo", off: !view.can_undo || !idle }), button("Check with a sweep", () => act("check"), { id: "st-check", off: view.stage !== "ready" || Boolean(view.applied?.profile_id) }), h("span", { class: "muted small" }, "The check plays all subs together. The session must be open."))
+        ? h("div", { class: "btnrow st-after" }, button(view.undo_steps > 1 ? `Undo (${view.undo_steps} steps)` : "Undo", async () => { const res = await change("undo"); if (res) toast(res.warning || "The old settings are back."); }, { id: "st-undo", off: !view.can_undo || !idle }), button("Check with a sweep", () => act("check"), { id: "st-check", off: view.stage !== "ready" || Boolean(view.applied?.profile_id) }), h("span", { class: "muted small" }, "The check plays all subs together. The session must be open."))
         : null,
       view.check ? h("p", { class: view.check.matches ? "note" : "note warn", id: "st-check-result" }, view.check.matches ? `It matches: left within ${view.check.left.difference_db} dB and right within ${view.check.right.difference_db} dB of what was worked out.` : `It does not match (left ${view.check.left.difference_db} dB, right ${view.check.right.difference_db} dB apart). Was the microphone or an amplifier\u2019s level moved? Measure again, or press Undo.`) : null
     );
@@ -380,7 +411,7 @@ export function mount(el) {
   }
 
   const onKey = (e) => {
-    if (e.key === "Escape" && view?.holding && view.stage !== "stopped") {
+    if (e.key === "Escape" && (view?.holding || view?.running)) {
       e.preventDefault();
       stop();
     }
@@ -398,6 +429,6 @@ export function mount(el) {
     clearTimeout(timer);
     document.removeEventListener("keydown", onKey);
     // Leaving the page while something plays: stop now, not after the 15 seconds.
-    if (view && ["noise", "sweeping", "starting"].includes(view.stage)) api(`${BASE}/stop`, { method: "POST", body: {} }).catch(() => {});
+    if (view && ["noise", "sweeping", "starting"].includes(view.stage)) api(at("stop"), { method: "POST", body: {} }).catch(() => {});
   };
 }

@@ -72,6 +72,7 @@ class StreamOrchestrator:
         }
         self.stream = StreamInfo()
         self.input_priority_locked: bool = False
+        self.locked_by: str = ""  # why nothing may play now (Subwoofer Tuning is open), or ""
         self._pause_task: asyncio.Task | None = None
         self._current_alsa_device: str = "hw:0,0"
         self._active_capture_rate: int = 44100
@@ -94,7 +95,11 @@ class StreamOrchestrator:
         Pass ``previous_renderers`` (the renderer settings before this change, with audio
         settings unchanged) to leave running renderers whose own settings did not change
         alone, so saving one renderer's options does not interrupt the others' playback.
+        While ``locked_by`` is set nothing is started; whoever set it calls this again at the end.
         """
+        if self.locked_by:
+            logger.info("Players stay off: %s", self.locked_by)
+            return
         old_device = self._current_alsa_device
         usb_in = self.renderers.get("usb_input")
         input_owns_pipeline = bool(usb_in is not None and getattr(usb_in, "active_routing", False))
@@ -180,6 +185,8 @@ class StreamOrchestrator:
         """Process play/pause/stop/metadata events from renderer hook scripts."""
         if source not in self.renderers:
             return {"accepted": False, "reason": "unknown_source"}
+        if self.locked_by and event in ("play", "playing", "start", "metadata"):
+            return {"accepted": False, "reason": "locked", "detail": self.locked_by}
 
         # Exclusive external input override lock (Line / S/PDIF / USB Input).
         # Once activated by user or IR, block all other streaming renderers until

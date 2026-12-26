@@ -33,7 +33,7 @@ async def _do(work):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"REW did not answer ({exc or type(exc).__name__}). Is REW open, with its API started (Preferences, API)?") from exc
-    except (ValueError, KeyError) as exc:
+    except (ValueError, KeyError, OverflowError, httpx.InvalidURL) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -47,12 +47,29 @@ async def _call(request: Request, fn, *args, **kwargs) -> dict:
         return await res if asyncio.iscoroutine(res) else res
 
     out = await _do(step())
-    return {**(out if isinstance(out, dict) else {}), "view": s.view()}
+    return {**(out if isinstance(out, dict) else {}), "view": s.view(_page(request))}
+
+
+def _page(request: Request) -> str:
+    """Each open page gives itself a name."""
+    return request.query_params.get("page", "")[:40]
+
+
+async def _sound(request: Request, fn, *args) -> dict:
+    """A step that plays something. The sound ends when the page that asked for it is gone."""
+    s, page = _session(request), _page(request)
+    before, s.page = s.page, page
+    try:
+        out = await _call(request, fn, *args)
+    except HTTPException:  # refused: whoever plays something now goes on
+        s.page = before
+        raise
+    return {**out, "view": s.view(page)}
 
 
 @router.get("")
 async def get_view(request: Request) -> dict:
-    return _session(request).view()
+    return _session(request).view(_page(request))
 
 
 @router.get("/curves")
@@ -60,9 +77,13 @@ async def get_curves(request: Request) -> dict:
     return await asyncio.to_thread(_session(request).curves)
 
 
+class Start(BaseModel):
+    heard: bool = False  # the user has heard every output on its own speaker
+
+
 @router.post("/start")
-async def start(request: Request) -> dict:
-    return await _call(request, sessions.Session.start)
+async def start(request: Request, body: Start | None = None) -> dict:
+    return await _call(request, sessions.Session.start, bool(body and body.heard))
 
 
 @router.post("/stop")
@@ -71,7 +92,7 @@ async def stop(request: Request) -> dict:
     s = getattr(request.app.state, "measure_session", None)
     if s is not None:
         await s.stop()
-    return {"ok": True, "view": s.view() if s is not None else None}
+    return {"ok": True, "view": s.view(_page(request)) if s is not None else None}
 
 
 @router.post("/end")
@@ -105,7 +126,7 @@ class Noise(BaseModel):
 
 @router.post("/noise")
 async def noise(body: Noise, request: Request) -> dict:
-    return await _call(request, sessions.Session.set_noise, body.target, body.drive_db)
+    return await _sound(request, sessions.Session.set_noise, body.target, body.drive_db)
 
 
 class Meter(BaseModel):
@@ -124,7 +145,7 @@ class Match(BaseModel):
 
 @router.post("/match")
 async def match(body: Match, request: Request) -> dict:
-    return await _call(request, sessions.Session.match, body.targets)
+    return await _sound(request, sessions.Session.match, body.targets)
 
 
 class Sweep(BaseModel):
@@ -133,7 +154,7 @@ class Sweep(BaseModel):
 
 @router.post("/sweep")
 async def sweep(body: Sweep, request: Request) -> dict:
-    return await _call(request, sessions.Session.sweep, body.position)
+    return await _sound(request, sessions.Session.sweep, body.position)
 
 
 class Forget(BaseModel):
@@ -156,22 +177,26 @@ class Optimize(BaseModel):
 async def optimize(body: Optimize, request: Request) -> dict:
     s = _session(request)
     result = await _do(asyncio.to_thread(s.optimize, body.tune, body.cuts, body.profile_id, body.use_mains))
-    return {"result": result, "view": s.view()}
+    return {"result": result, "view": s.view(_page(request))}
+
+
+class Sure(BaseModel):
+    sure: bool = False  # everything gets louder, and the user knows it
 
 
 @router.post("/apply")
-async def apply(request: Request) -> dict:
-    return await _call(request, sessions.Session.apply)
+async def apply(request: Request, body: Sure | None = None) -> dict:
+    return await _call(request, sessions.Session.apply, bool(body and body.sure))
 
 
 @router.post("/undo")
-async def undo(request: Request) -> dict:
-    return await _call(request, sessions.Session.undo)
+async def undo(request: Request, body: Sure | None = None) -> dict:
+    return await _call(request, sessions.Session.undo, bool(body and body.sure))
 
 
 @router.post("/check")
 async def check(request: Request) -> dict:
-    return await _call(request, sessions.Session.check)
+    return await _sound(request, sessions.Session.check)
 
 
 class Rew(BaseModel):
@@ -183,7 +208,11 @@ async def rew_list(body: Rew, request: Request) -> dict:
     from app.audio.rew_client import REWClient
 
     _session(request)
-    rows = await _do(REWClient(body.rew_url).list_measurements())
+
+    async def fetch():
+        return await REWClient(body.rew_url).list_measurements()
+
+    rows = await _do(fetch())
     return {"measurements": [{"uuid": str(m.get("uuid")), "title": str(m.get("title") or "")} for m in rows]}
 
 

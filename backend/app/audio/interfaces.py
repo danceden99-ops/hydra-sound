@@ -279,6 +279,20 @@ def _simple_controls(card: int) -> list[dict]:
     return parse_controls(text)
 
 
+def read_controls(card: int, names: tuple[str, ...]) -> dict[str, str]:
+    """A few controls only: quick enough to look every second. What cannot be read is left out."""
+    import subprocess
+
+    out: dict[str, str] = {}
+    for name in names:
+        try:
+            res = subprocess.run(["amixer", "-c", str(card), "cget", f"name='{name}'"], capture_output=True, text=True, timeout=2, check=False)
+        except Exception:
+            continue
+        out.update({c["name"]: c["value"] for c in parse_controls(res.stdout or "") if c["name"] == name})
+    return out
+
+
 def parse_controls(text: str) -> list[dict]:
     out: list[dict] = []
     name, items = "", {}

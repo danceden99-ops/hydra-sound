@@ -24,6 +24,7 @@ from app.measure import session as sessions
 
 cfg = sim.settings()
 cfg.volume.mode = "software"
+cfg.profiles.enabled = True
 (FOLDER / "config.json").write_text(cfg.storage_json(), encoding="utf-8")
 room = sim.planned_room()
 controls = {f"PCM {i} Capture Enum": f"S/PDIF {i}" for i in range(1, 19)} | {mic.GAIN: "0", mic.PHANTOM: "off"} | dict.fromkeys(mic.PLAIN, "off")
@@ -47,6 +48,7 @@ async def nothing(*_a, **_k):
 
 focusrite.set_focusrite_control = write
 interfaces._simple_controls = lambda _c: [{"name": k, "value": v} for k, v in controls.items()]
+interfaces.read_controls = lambda _c, names: {n: controls[n] for n in names}
 interfaces.identify = lambda dev: interfaces.CATALOG[0] if dev == sim.DEV else None
 interfaces.card_number = lambda _d: 4
 sessions.plans.check_wiring = lambda _p: []

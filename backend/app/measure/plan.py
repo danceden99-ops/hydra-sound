@@ -11,13 +11,19 @@ from dataclasses import dataclass, field
 
 from app.audio import interfaces, speaker
 from app.audio import multichannel as mc_mod
-from app.audio.camilladsp import usb_safety_mute_needed
+from app.audio.camilladsp import (
+    get_effective_max_volume,
+    percent_to_db,
+    usb_safety_mute_needed,
+)
 from app.config import HydraConfig, OutputBusConfig
 
 REAR = "rear"
 MIC_INTERFACES = ("16i16-4g",)  # a mic input Hydra can set by itself, and playback it can record back
 _DROP = ("master_volume", "dsp_dither", "safety_mute")
+MAX_DRIVE_DB = -12.0
 CEILING_DB = -10.0  # nothing louder leaves the test setup, whatever is asked
+LOWEST_MAX_DB = -45.0  # with a lower maximum volume no sub could be heard
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,25 @@ class Plan:
         return list(dict.fromkeys(t.bus_id for t in self.targets if t.bus_id))
 
 
+def max_drive_db(cfg: HydraConfig) -> float:
+    """The strongest test signal: never above what the user's maximum volume lets music play."""
+    v = cfg.volume
+    if v.mode != "software":
+        return MAX_DRIVE_DB
+    return min(MAX_DRIVE_DB, percent_to_db(get_effective_max_volume(v), v.curve))
+
+
+def wiring_id(cfg: HydraConfig) -> str:
+    """Which speaker is on which channel. When it changes, the user has to listen to each output again."""
+    rows = [f"{b.id}:{b.name}:{b.crossover_role}:{b.channel_offset}" for b in cfg.outputs if b.transport == "local"]
+    return "|".join([str(cfg.multichannel.device_channels), *sorted(rows)])
+
+
+def without_low_cut(cfg: HydraConfig) -> list[str]:
+    """Subs that would get the whole sweep, down to 15 Hz."""
+    return [b.name for b in _sub_buses(cfg) if not (b.speaker_eq.enabled and b.speaker_eq.low_cut.enabled) and not b.xo_highpass.enabled]
+
+
 def _sub_buses(cfg: HydraConfig) -> list[OutputBusConfig]:
     return [b for b in cfg.outputs if b.crossover_role == "subwoofer" and b.transport == "local"]
 
@@ -79,6 +104,10 @@ def problems(cfg: HydraConfig) -> list[str]:
             out.append(f"{b.name} is not connected to Input A in the routing grid.")
         if b.id in unsafe:
             out.append(f"{b.name} is muted by its speaker protection: {unsafe[b.id]}.")
+        elif b.muted:
+            out.append(f"{b.name} is muted. Listen to it with Calibrate, Test Signals first, then unmute it on Output & DSP.")
+    if max_drive_db(cfg) < LOWEST_MAX_DB:
+        out.append("The maximum volume is too low to hear a test signal. Raise it on Output & DSP.")
     if mc_mod.fixed_rate(cfg) is None:
         out.append("The outputs follow the music's rate. Set the clock source to Input A at 96 kHz.")
     if usb_safety_mute_needed(cfg.audio, cfg.volume):
@@ -158,7 +187,7 @@ def neutral(cfg: HydraConfig, plan: Plan) -> HydraConfig:
     for b in c.outputs:
         b.eq_enabled = False
         if b.id in plan.buses():
-            b.muted, b.delay_ms, b.polarity_inverted = False, 0.0, False
+            b.delay_ms, b.polarity_inverted = 0.0, False
             b.speaker_eq.left_delay_ms = b.speaker_eq.right_delay_ms = 0.0
     return c
 
@@ -202,7 +231,7 @@ def test_config(cfg: HydraConfig, plan: Plan, as_set: bool = False) -> dict:
                 continue
             step = {**step, "names": names}
         steps.append(step)
-    built["filters"]["measure_ceiling"] = {"type": "Limiter", "parameters": {"soft_clip": False, "clip_limit": CEILING_DB}}
+    built["filters"]["measure_ceiling"] = {"type": "Limiter", "parameters": {"soft_clip": False, "clip_limit": round(min(CEILING_DB, max_drive_db(cfg) + 2), 2)}}
     steps.append({"type": "Filter", "channels": [ch for t in plan.targets for ch in t.channels], "names": ["measure_ceiling"]})
     built["pipeline"] = steps
     devices = built["devices"]

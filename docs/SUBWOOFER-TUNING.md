@@ -11,6 +11,8 @@ changed until you press **Apply**, and **Undo** brings the old settings back.
 - One free channel on the interface. Hydra uses it for exact timing; nothing has to be connected.
 - A measurement microphone with an XLR plug, and its calibration file. Hydra switches 48V on and off by itself.
 - Optional: a sound level meter with C weighting.
+- Every output heard on its own speaker first (**Calibrate → Test Signals**, one amplifier at a time). Hydra cannot see a
+  swapped cable. It asks once, and again when the channels change. A muted subwoofer output is not played: unmute it first.
 
 ## What is tuned, and what is not
 
@@ -21,7 +23,8 @@ changed until you press **Apply**, and **Undo** brings the old settings back.
 | Rear DBA sub | Delay, level, polarity, EQ cuts |
 | Woofers, tweeters | Nothing. They get no test sound. |
 
-Crossovers, low cuts, limiters and the maximum volume are never changed.
+Crossovers, low cuts, limiters and the maximum volume are never changed. No test signal is stronger than the maximum
+volume lets music play. If the noise stays too quiet, raise the maximum volume.
 
 ## Before you start: the knobs on the subwoofers
 
@@ -47,9 +50,9 @@ hears. Set them first, then leave them alone.
 1. **Get ready.** Microphone at the main seat, ear height, pointing up, XLR cable to input 1 on the front of the 16i16.
    Knobs as in the table above. Tweeter amplifier off, subwoofer amplifiers on. Press **Start**. The music stops.
 2. **Microphone.** Choose the calibration file. Play the noise, press **Louder** until it is about 75 dB, then move the
-   gain until the bar ends between the green marks.
+   gain until the bar ends between the green marks. Do not touch the gain knob on the 16i16 after that: Hydra stops.
 3. **Loudness.** Type what your meter shows (C, Slow), next to the microphone. You can skip this if the calibration
-   file has a sensitivity line.
+   file has a sensitivity line. A value more than 10 dB off is refused, because the loudness stop depends on it.
 4. **Match the sub levels.** Press **Compare all subs**. Hydra plays noise on each sub and says which gain knob to turn.
    Turn it, press **Again** for that sub, and repeat until the page says the levels fit:
    - both subs of a pair within 1 dB,
@@ -60,7 +63,9 @@ hears. Set them first, then leave them alone.
 5. **Sweeps.** Press **Measure all subs**. Each sub plays twice. If you like, repeat with the microphone about 30 cm to
    the left and to the right. The main seat counts double.
 6. **Result.** Press **Find the best settings**, look at the table and the graph, then **Apply**. **Check with a sweep**
-   plays all subs together and compares the bass with what was worked out.
+   plays all subs together and compares the bass with what was worked out. The boost of a sub needs room that all
+   outputs share, so Apply or Undo can make everything a little louder or quieter. Hydra says so, and asks before it
+   gets louder.
 7. Press **Resume music**.
 
 Do this before you measure for Room EQ. If you change a sub's crossover or speaker EQ later, measure again.
@@ -69,15 +74,24 @@ Do the same after you turned a knob or swapped a wire: Hydra cannot notice that 
 ## STOP
 
 The red **STOP** button stays at the top of the page while a session is open. The **Esc** key does the same. The sound
-ends at once, the rear sub is muted, and the music stays off until you press **Resume music**.
+ends at once, the rear sub is muted, and the music stays off until you press **Resume music**. Until then no player, line
+input, remote control or profile switch can start sound.
 
 Hydra also stops by itself when:
 
-- anything but zeros is seen on a woofer or tweeter channel,
+- anything but zeros is seen on a woofer or tweeter channel. At Start Hydra proves that it can see them: a few samples of
+  -126 dBFS, far below hearing, go to each of those channels,
 - it gets louder than 90 dB at the microphone,
 - the microphone input is overloaded, or no sound is heard from a sub,
-- the page is closed or loses its connection while something plays (after 15 seconds),
-- the interface stops recording.
+- the page that started the sound is closed or loses its connection (after 15 seconds), also when another page is open,
+- the interface stops recording, or the recording freezes (after half a second),
+- the gain, 48V or the routing inside the 16i16 is changed,
+- the noise has played for 5 minutes without a press of a button.
+
+After 30 minutes without use the microphone input is switched off and put back. The music stays off until you press
+**Resume music**.
+
+**Undo** goes back one Apply at a time, up to five. Settings you changed yourself after Apply stay as you set them.
 
 If the box restarts during a session, the microphone input, the rear sub and playback are put back at the next start.
 
@@ -97,9 +111,11 @@ If the box restarts during a session, the microphone input, the rear sub and pla
 
 ## DSP profiles
 
-Settings are found for the profile in use. You can choose another one, such as Home Theater. Then only delays, levels
-and the rear sub are set, because EQ cuts and polarity belong to the speakers and are shared by all profiles. Use that
-profile once before you tune it.
+Settings are found for the profile in use. You can choose another one, such as Home Theater. For every profile except the
+one for music (the one streaming sources use), only delays, levels and the rear sub are set, whether that profile is in
+use or not. EQ cuts, polarity and the difference between left and right delays belong to the speakers and are shared by
+all profiles. So tune music first, then movies, and movies again after you changed music. Use a profile once before you
+tune it. A result can only be applied to the profile it was found for.
 
 **Subs that play the LFE in movies** (output option **Plays the LFE in movies**, with the LFE on the line input): in the
 movie profile they get only the LFE channel, not the front left and right bass. The search knows this. It sets their

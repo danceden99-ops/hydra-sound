@@ -51,7 +51,7 @@ class World:
             self.room.gain = 10 ** ((float(self.controls[mics.GAIN]) - 45) / 20) * 0.05
             return {"ok": True}
 
-        async def push(_ip, _port, _method, _path, data):
+        async def push(_ip, _port, _method, _path, data, **_k):
             if not self.rear_online:
                 raise httpx.ConnectError("no route")
             self.rear_pushes.append(data)
@@ -60,6 +60,9 @@ class World:
 
         monkeypatch.setattr(focusrite, "set_focusrite_control", write)
         monkeypatch.setattr(interfaces, "_simple_controls", lambda _c: [{"name": k, "value": v} for k, v in self.controls.items()])
+        monkeypatch.setattr(interfaces, "read_controls", lambda _c, names: {n: self.controls[n] for n in names if n in self.controls})
+        monkeypatch.setattr("app.network.dba_discovery.rear_held_by", "")
+        monkeypatch.setattr("app.network.dba_discovery.rear_missed", False)
         monkeypatch.setattr(interfaces, "identify", lambda dev: interfaces.CATALOG[0] if dev == sim.DEV else None)
         monkeypatch.setattr(interfaces, "card_number", lambda _d: 4)
         monkeypatch.setattr(sessions.plans, "check_wiring", lambda _p: self.wiring)
@@ -72,6 +75,7 @@ class World:
         monkeypatch.setattr(sw, "ess", lambda rate, seconds=2.5: ess(rate, seconds))
         self.s = sessions.Session(self.state, sim.launcher(self.room))
         self.s.set_calibration(CAL, "2832.txt")
+        self.s.settings["wiring"] = sessions.plans.wiring_id(sim.settings())  # every output was heard
 
     async def done(self) -> None:
         while self.s._busy():
@@ -104,7 +108,9 @@ async def test_the_whole_way(world) -> None:
     view = s.view()
     assert view["meter"]["advice"]["state"] in ("good", "warn") and 30 < view["meter"]["spl_c"] < 90
     spl = view["meter"]["spl_c"]
-    assert s.set_meter(spl + 20)["ok"] is False  # a slip of the pen, or a meter on A
+    assert s.set_meter(spl + 8)["ok"] is False  # a slip of the pen
+    with pytest.raises(sessions.Refused, match="cannot be right"):
+        s.set_meter(spl + 20, sure=True)
     assert s.set_meter(spl + 2)["ok"] and s.view()["meter"]["spl_c"] == pytest.approx(spl + 2, abs=0.7)
     s.set_noise(None)
 
@@ -120,7 +126,9 @@ async def test_the_whole_way(world) -> None:
     assert set(result["settings"]) == {"bus4", "rear"}  # the SVS pair is lined up with the main speakers and stays
     m = result["metrics"]
     assert m["predicted"]["unevenness"] < m["now"]["unevenness"] - 0.5
-    await s.apply()
+    if result["loudness_db"] > 1:
+        assert (await s.apply())["ok"] is False and world.state.config_store.path.read_text(encoding="utf-8") == saved
+    await s.apply(sure=True)
     cfg = world.state.config_store.get()
     hsu, svs = cfg.outputs[3], cfg.outputs[1]
     want = result["settings"]["bus4"]
@@ -136,7 +144,7 @@ async def test_the_whole_way(world) -> None:
     assert s.stage == "ready", s.error
     assert s.settings["check"]["matches"], s.settings["check"]
 
-    await s.undo()
+    await s.undo(sure=True)
     assert json.loads(world.state.config_store.path.read_text(encoding="utf-8")) == json.loads(saved)
     assert world.room.rear["rear_delay_ms"] == 15.08
     await s.end()
@@ -258,6 +266,13 @@ async def test_after_a_crash_everything_comes_back(world) -> None:
     assert world.controls == world.before and not world.rear_pushes[-1]["rear_muted"]
 
 
+def _found(s, **over) -> dict:
+    """A result as ``optimize`` leaves it."""
+    res = {"profile_id": "", "settings": {}, "cuts": [], "cuts_asked": True, "for_profile": s._target_profile(s.cfg), "sound_id": s.meta["sound_id"], "saved_at": s.meta.get("saved_at"), **over}
+    s.settings["result"] = res
+    return res
+
+
 def _measured(world, positions=("seat",)) -> sessions.Session:
     """Sweeps straight from the simulated room, without playing them."""
     s = world.s
@@ -281,11 +296,11 @@ def _measured(world, positions=("seat",)) -> sessions.Session:
 @pytest.mark.asyncio
 async def test_a_second_tuning_replaces_the_first_ones_cuts(world, monkeypatch) -> None:
     s = _measured(world)
-    s.settings["result"] = {"profile_id": "", "settings": {}, "cuts": [{"freq": 41.0, "gain": -5.0, "q": 4.0}], "cuts_asked": True}
+    _found(s, cuts=[{"freq": 41.0, "gain": -5.0, "q": 4.0}])
     await s.apply()
     assert all(41.0 in [b.freq for b in o.speaker_eq.bands] for o in s.cfg.outputs if o.crossover_role == "subwoofer")
     assert s.view()["stale"] is False and "Woofers" in s.cfg.outputs[0].name and s.cfg.outputs[0].speaker_eq.bands == []
-    s.settings["result"] = {"profile_id": "", "settings": {}, "cuts": [{"freq": 31.0, "gain": -3.0, "q": 4.0}], "cuts_asked": True}
+    _found(s, cuts=[{"freq": 31.0, "gain": -3.0, "q": 4.0}])
     await s.apply()
     assert [b.freq for b in s.cfg.outputs[3].speaker_eq.bands] == [18.0, 31.0] and [b.freq for b in s.cfg.dba.peq_bands] == [31.0]
     cfg = s.cfg

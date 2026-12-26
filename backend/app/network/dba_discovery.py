@@ -344,6 +344,23 @@ async def pair_with_slave_node(
         return resp.json()
 
 
+REAR_PROFILE = "/api/dba/profile"
+rear_held_by = ""  # Subwoofer Tuning gives the rear box its settings for now; others wait
+rear_missed = False  # somebody else wanted to send settings meanwhile
+
+
+def hold_rear(reason: str) -> None:
+    global rear_held_by, rear_missed
+    rear_held_by, rear_missed = reason, False
+
+
+def _rear_is_held() -> bool:
+    global rear_missed
+    if rear_held_by:
+        rear_missed = True
+    return bool(rear_held_by)
+
+
 async def push_slave_command(
     slave_ip: str,
     slave_port: int,
@@ -351,8 +368,13 @@ async def push_slave_command(
     path: str,
     payload: dict | None = None,
     timeout_s: float = 3.0,
+    own: bool = False,
 ) -> dict:
-    """Send a control/telemetry REST call to the paired Rear DBA Slave node."""
+    """Send a control/telemetry REST call to the paired Rear DBA Slave node.
+
+    ``own``: from whoever holds the rear box (``hold_rear``)."""
+    if path == REAR_PROFILE and not own and _rear_is_held():
+        raise RuntimeError(f"{rear_held_by} The rear box gets the saved settings then.")
     url = f"http://{slave_ip}:{slave_port}{path}"
     async with httpx.AsyncClient(timeout=timeout_s) as client:
         resp = await client.request(method, url, json=payload)
@@ -543,6 +565,8 @@ class SlaveHealthMonitor:
         was_offline: bool,
     ) -> None:
         """Re-pair (if Slave left slave_dba) and re-push active DBA profile to Slave."""
+        if _rear_is_held():
+            return  # it would unmute the rear sub, or change it in the middle of a sweep
         try:
             with httpx.Client(timeout=4.0) as client:
                 if slave_role is not None and slave_role != "slave_dba":
