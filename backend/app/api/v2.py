@@ -991,6 +991,7 @@ async def compare_avr_endpoint(body: AvrCompareRequest, request: Request) -> dic
             after=cfg.avr.last_read,
             manual_hydra_ms=body.manual_hydra_ms,
             exclude_channels=excl,
+            subwoofer_through_hydra=cfg.multichannel.enabled and any(b.lfe and b.crossover_role == "subwoofer" for b in cfg.outputs),
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

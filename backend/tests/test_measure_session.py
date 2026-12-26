@@ -468,3 +468,36 @@ def test_level_advice(world) -> None:
     assert "HSU cannot play loud enough" in advice(0, 0, 0)[0] and "up by about 3 dB" in advice(0, 0, 0)[0]
     assert "down by about 9 dB" in advice(9, -9, 0)[0]
     assert "Rear DBA sub is 11 dB quieter" in advice(0, -9, -8)[0]
+
+
+def test_in_movies_the_lfe_subs_play_only_the_lfe(world) -> None:
+    from app.audio import profiles
+
+    s = _measured(world)
+    cfg = s.cfg
+    cfg.outputs[3].lfe = True
+    cfg.renderers.usb_input.input_port = "adat_1_3"
+    cfg.profiles.enabled = True
+    cfg.profiles.profiles = [profiles.capture(cfg, p) if p.id == "home_theater" else p for p in cfg.profiles.profiles]
+    world.state.config_store.save(cfg)
+    assert s._lfe_buses(cfg, "") == set() and s._lfe_buses(cfg, "home_theater") == {"bus4"}
+    model = s._model(lfe={"bus4"}, cfg=cfg)
+    groups = s._groups(cfg)
+    left, _right, lfe, everything = model.sides(groups)
+    no_hsu = s._model().sides({k: g for k, g in groups.items() if k != "bus4"})
+    assert np.allclose(left, no_hsu[0])  # front bass does not reach the HSU pair
+    assert np.allclose(everything, left + _right + lfe)
+    # The LFE has a 120 Hz low-pass there instead of the 65 Hz one that was measured.
+    both = s._model().sides({"bus4": groups["bus4"]})[0] * 2
+    f = model.grid.f
+    at = int(np.argmin(np.abs(f - 65)))
+    want = opt_db(sessions.opt.crossover_response(f[at : at + 1], "LinkwitzRiley", 4, 120)) - opt_db(sessions.opt.crossover_response(f[at : at + 1], "Butterworth", 4, 65))
+    assert 20 * np.log10(abs(lfe[at] / both[at])) == pytest.approx(want, abs=0.1)
+    res = s.optimize(["bus4", "rear"], True, "home_theater")
+    assert res["settings"]["bus4"]["trim_db"] == cfg.outputs[3].trim_db and any("only the LFE" in w for w in res["warnings"])
+    assert not any("bottom" in w and "HSU" in w for w in res["warnings"])
+    assert not any("LFE" in w for w in s.optimize(["bus4"], False)["warnings"])  # music: as before
+
+
+def opt_db(h) -> float:
+    return float(20 * np.log10(np.abs(h[0])))

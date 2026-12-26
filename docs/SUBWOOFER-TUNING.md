@@ -100,3 +100,9 @@ If the box restarts during a session, the microphone input, the rear sub and pla
 Settings are found for the profile in use. You can choose another one, such as Home Theater. Then only delays, levels
 and the rear sub are set, because EQ cuts and polarity belong to the speakers and are shared by all profiles. Use that
 profile once before you tune it.
+
+**Subs that play the LFE in movies** (output option **Plays the LFE in movies**, with the LFE on the line input): in the
+movie profile they get only the LFE channel, not the front left and right bass. The search knows this. It sets their
+delay so that they fit the other subs when a scene uses both, and leaves their level alone. Set that level first, with
+the receiver's test tone and your sound level meter. The whole
+order for movies is in [TWO-16I16.md](TWO-16I16.md), "Movies and the LFE channel".

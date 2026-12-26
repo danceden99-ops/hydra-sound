@@ -14,12 +14,14 @@ import json
 import logging
 import math
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from app.audio import interfaces
 from app.audio import profiles as dsp_profiles
 from app.audio.dba_optimizer import Impulse, check_timing, decode_impulse
 from app.config import EQBand, HydraConfig
@@ -35,6 +37,7 @@ from app.system.confidence import AudioHold
 logger = logging.getLogger(__name__)
 
 SETTINGS, SWEEPS, REAR_FILE = "measure_settings.json", "measure_sweeps.npz", "measure_rear.json"
+LFE_PORTS = {j.id for i in interfaces.CATALOG for j in i.inputs if j.lfe}
 POSITIONS = ("seat", "left", "right")
 POSITION_NAMES = {"seat": "main seat", "left": "a little to the left", "right": "a little to the right"}
 TARGET_SPL = 75.0
@@ -631,27 +634,24 @@ class Session:
         ``levels``: also note exactly how loud this sub is for the same signal."""
         rig, rate = self.rig, self.plan.rate
         want = self.settings["target_spl"]
-        rig.quiet(1.1)
+        rig.settled(2.0)  # the last sub's sound has to die away, and one second is listened to
         room = mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()
         data, drive = sw.noise(rate), START_DRIVE
         rig.set_noise(target, drive, data)
         spl = room
         while True:
-            rig.quiet(1.6)
+            rig.settled(1.5)
             spl = mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()
             if spl >= want - STEP_DB or drive >= LAST_DRIVE:
                 break
             drive = min(LAST_DRIVE, drive + STEP_DB)
             rig.set_noise(target, drive)
         if levels is not None and spl >= room + 6:  # the noise repeats after 4 s, so all of it counts
-            power = []
-            for _ in range(4):
-                rig.quiet(1.0)
-                power.append(10 ** ((mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()) / 10))
-            clean = max(1.0, sum(power) / len(power) - 10 ** (room / 10))
+            heard = mics.meter_c(rig.listen(len(data) / rate), rate, self.cal) + self.full_scale()
+            clean = max(1.0, 10 ** (heard / 10) - 10 ** (room / 10))
             levels[target] = {"level_db": round(10 * math.log10(clean) - drive, 2)}
         rig.set_noise(None)
-        rig.quiet(0.4)
+        rig.settled(0.3)
         if spl < room + 6:
             text = f"No sound from {self.label(target)}. Is its amplifier on, and the microphone in place?"
             rig.kill(text)
@@ -711,6 +711,13 @@ class Session:
         self._save()
 
     # ---------------------------------------------------------------- finding the best settings
+    def _lfe_buses(self, cfg: HydraConfig, profile_id: str) -> set[str]:
+        """Subs that play only the LFE channel while this profile is used (movies over the line input)."""
+        pc, line = cfg.profiles, cfg.renderers.usb_input
+        if not pc.enabled or (profile_id or pc.active_id) == pc.default_id or line.input_port not in LFE_PORTS:
+            return set()
+        return {b.id for b in cfg.outputs if b.lfe and b.crossover_role == "subwoofer"}
+
     def _groups(self, cfg: HydraConfig, tune: set[str] = frozenset(), other_profile: bool = False) -> dict[str, opt.Group]:
         """The settings in use, and which of them may be searched."""
         ids = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
@@ -728,7 +735,7 @@ class Session:
             out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, other_profile, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
         return out
 
-    def _model(self, positions: list[str] | None = None, mains: bool = True) -> opt.Model:
+    def _model(self, positions: list[str] | None = None, mains: bool = True, lfe: set[str] = frozenset(), cfg: HydraConfig | None = None) -> opt.Model:
         names = [p for p in (positions or POSITIONS) if p in self.sweeps]
         if len(names) > 1 and "seat" in names:
             names.insert(0, "seat")  # the main seat counts double
@@ -737,13 +744,24 @@ class Session:
         measured = {t["bus_id"]: opt.Group(t["bus_id"], trim_db=float(meta["measured_trims"].get(t["bus_id"], 0.0))) for t in meta["targets"] if t["bus_id"]}
         measured[REAR] = opt.Group(REAR, rear["delay_ms"], rear["delay_ms"], rear["trim_db"], rear["inverted"])
         with_mains = mains and any(p in self.mains for p in names)
-        return opt.build(
-            [self.sweeps[p] for p in names],
-            {t["id"]: (t["left"], t["right"]) for t in meta["targets"]},
+        shares: dict[str, tuple[float, ...]] = {t["id"]: (t["left"], t["right"]) for t in meta["targets"]}
+        sweeps = [self.sweeps[p] for p in names]
+        if lfe:
+            # Four sounds: left, right, the LFE channel alone, and all three at once.
+            only = {t["id"]: t["bus_id"] in lfe for t in meta["targets"]}
+            shares = {t: (0.0, 0.0, 1.0, 1.0) if only[t] else (a, b, 0.0, a + b) for t, (a, b) in shares.items()}
+            bus = {t["id"]: next(b for b in cfg.outputs if b.id == t["bus_id"]) for t in meta["targets"] if only[t["id"]]}
+            sweeps = [{t: opt.other_low_pass(ir, bus[t].xo_lowpass, bus[t].lfe_lowpass_hz) if only[t] else ir for t, ir in row.items()} for row in sweeps]
+        model = opt.build(
+            sweeps,
+            shares,
             {t["id"]: (t["bus_id"] or REAR, t["side"]) for t in meta["targets"]},
             measured,
             [self.mains.get(p, {}) for p in names] if with_mains else None,
         )
+        if lfe:
+            model.main_shares = {"left": (1.0, 0.0, 0.0, 1.0), "right": (0.0, 1.0, 0.0, 1.0)}
+        return model
 
     def _profile_cfg(self, profile_id: str) -> tuple[HydraConfig, bool]:
         """The settings of a DSP profile. True: it is not the one in use."""
@@ -771,13 +789,18 @@ class Session:
         room = [10 - len(b.speaker_eq.bands) for b in bare.outputs if b.id in groups]
         if REAR in groups:
             room.append(3 - len(bare.dba.peq_bands))
+        lfe = self._lfe_buses(cfg, profile_id)
+        for gid in lfe & set(groups):  # its loudness is set with the receiver's test tone, not here
+            groups[gid] = replace(groups[gid], trim_range=(groups[gid].trim_db, groups[gid].trim_db))
         count = max(0, min(opt.MAX_CUTS, *room)) if cuts and not other else 0
-        result = opt.optimize(self._model(mains=use_mains), groups, self.meta["anchor"], count, any_rear_polarity=other)
+        result = opt.optimize(self._model(mains=use_mains, lfe=lfe & set(groups), cfg=cfg), groups, self.meta["anchor"], count, any_rear_polarity=other)
         names = {b.id: b.name for b in cfg.outputs} | {REAR: "Rear DBA sub"}
         result["warnings"] = [w.format_map(names) for w in result["warnings"]]
         bad = [q for q in self._bad_sweeps()]
         if bad:
             result["warnings"].insert(0, f"The two sweeps of {bad[0]} differ. Measure again in a quieter room.")
+        if lfe & set(groups):
+            result["warnings"].append(f"In this profile {' and '.join(names[b] for b in sorted(lfe & set(groups)))} plays only the LFE channel, so its level is left alone. Set that with the receiver's test tone.")
         if cuts and other:
             result["warnings"].append("EQ cuts belong to the speakers, not to a profile, so none are proposed here.")
         result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=[p for p in POSITIONS if p in self.sweeps], cuts_asked=bool(cuts and not other), made_at=_now(), with_mains=bool(use_mains and any(p in self.mains for p in self.sweeps)))

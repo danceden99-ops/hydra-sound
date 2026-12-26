@@ -347,8 +347,13 @@ def compute_avr_calibration(
     after: dict[str, Any] | None = None,
     manual_hydra_ms: float | None = None,
     exclude_channels: set[str] | None = None,
+    subwoofer_through_hydra: bool = False,
 ) -> dict[str, Any]:
-    """Compute Before/After speaker distances, estimated Hydra delay, and suggested Lip Sync."""
+    """Compute Before/After speaker distances, estimated Hydra delay, and suggested Lip Sync.
+
+    ``subwoofer_through_hydra``: the AVR's subwoofer output goes through Hydra like the fronts, and Hydra
+    itself lines the subwoofers up with them. So the AVR must send it at the same time as the fronts.
+    """
     base_ft: dict[str, float] = baseline.get("distances_ft") or {}
     if not base_ft:
         raise ValueError("Baseline has no speaker distances.")
@@ -413,6 +418,30 @@ def compute_avr_calibration(
                 "margin_ft": margin_ft,
                 "clipped": clipped,
             }
+        )
+
+    if subwoofer_through_hydra and front_vals and "Subwoofer_1" in base_ft:
+        fronts = [r["suggested_ft"] for r in rows if r["is_front"]]
+        suggested_ft = _round_step(sum(fronts) / len(fronts), YAMAHA_STEP_FT)
+        cur_ft, after_ft = base_ft["Subwoofer_1"], (after or {}).get("distances_ft") or {}
+        rows = [r for r in rows if r["channel"] != "Subwoofer_1"]
+        rows.append(
+            {
+                "channel": "Subwoofer_1",
+                "is_front": False,
+                "before_ft": round(cur_ft, 1),
+                "after_raw_ft": round(after_ft["Subwoofer_1"], 1) if "Subwoofer_1" in after_ft else None,
+                "room_delta_vs_front_ft": round(cur_ft - anchor_ft, 1),
+                "suggested_ft": suggested_ft,
+                "margin_ft": round(suggested_ft - YAMAHA_MIN_FT, 1),
+                "clipped": False,
+            }
+        )
+        warnings.append(
+            "The subwoofer output goes through Hydra too, so its distance is set like the fronts, whatever the sweep measured. Hydra sets the exact timing of the subs (Subwoofer Tuning)."
+        )
+        warnings.append(
+            "The AVR's own sweep can change speaker sizes. Afterwards check: Front = Large, Subwoofer = Use, Extra Bass = off."
         )
 
     base_lip = baseline.get("lipsync_ms")

@@ -51,10 +51,15 @@ class Model:
 
     grid: _Grid
     spectra: list[dict[str, np.ndarray]]  # per microphone position: target -> spectrum
-    shares: dict[str, tuple[float, float]]  # target -> part of a left and a right sound
+    shares: dict[str, tuple[float, ...]]  # target -> its part of each sound: left, right, and more if there are any
     owner: dict[str, tuple[str, str]]  # target -> (group, side)
     measured: dict[str, Group]  # the settings each group was measured with
     mains: list[dict[str, np.ndarray]] = field(default_factory=list)  # per position: side -> spectrum
+    main_shares: dict[str, tuple[float, ...]] = field(default_factory=lambda: {"left": (1.0, 0.0), "right": (0.0, 1.0)})
+
+    @property
+    def sounds(self) -> int:
+        return len(next(iter(self.shares.values())))
 
     def sides(self, groups: dict[str, Group], bins=None) -> list[np.ndarray]:
         f = self.grid.f if bins is None else self.grid.f[bins]
@@ -68,13 +73,14 @@ class Model:
             factor[t] = sign * 10 ** ((g.trim_db - m.trim_db) / 20) * np.exp(-2j * np.pi * f * ms / 1000)
         out = []
         for i, at in enumerate(self.spectra):
-            for s, side in enumerate(("left", "right")):
+            for s in range(self.sounds):
                 total = np.zeros(len(f), complex)
                 for t, fac in factor.items():
                     if t in at:
                         total += self.shares[t][s] * fac * (at[t] if bins is None else at[t][bins])
-                if i < len(self.mains) and side in self.mains[i]:
-                    total += self.mains[i][side] if bins is None else self.mains[i][side][bins]
+                for side, main in self.mains[i].items() if i < len(self.mains) else ():
+                    if part := self.main_shares[side][s]:
+                        total += part * (main if bins is None else main[bins])
                 out.append(total)
         return out
 
@@ -248,6 +254,29 @@ def cut_response(f: np.ndarray, cuts: list[dict], fs: float = 96000.0) -> np.nda
     return h
 
 
+def crossover_response(f: np.ndarray, kind: str, order: int, freq: float) -> np.ndarray:
+    """A low-pass as CamillaDSP builds it (Butterworth, or two of them for Linkwitz-Riley)."""
+    s = 1j * f / freq
+    n, twice = (order // 2, 2) if kind == "LinkwitzRiley" else (order, 1)
+    h = np.ones(len(f), complex)
+    for k in range(n // 2):
+        h /= s * s + 2 * math.sin(math.pi * (2 * k + 1) / (2 * n)) * s + 1
+    if n % 2:
+        h /= s + 1
+    return h**twice
+
+
+def other_low_pass(ir: Impulse, measured, lfe_hz: float) -> Impulse:
+    """What a sub does with the LFE channel: that has a low-pass of its own (Linkwitz-Riley, 24 dB/oct)."""
+    n = 1 << math.ceil(math.log2(len(ir.data) * 2))
+    f = np.fft.rfftfreq(n, 1 / ir.fs)
+    h = np.fft.rfft(ir.data, n) * crossover_response(f, "LinkwitzRiley", 4, lfe_hz)
+    if measured.enabled:
+        h /= crossover_response(f, measured.kind, measured.order, measured.freq)
+    h *= np.clip((250.0 - f) / 50.0, 0, 1)  # above the sweep there is only noise
+    return Impulse(np.fft.irfft(h, n)[: len(ir.data)], ir.fs, ir.t0)
+
+
 # ------------------------------------------------------------------ the whole job
 
 
@@ -270,7 +299,7 @@ def optimize(model: Model, now: dict[str, Group], anchor: str, cuts: int = MAX_C
             continue
         if min(g.left_ms, g.right_ms) <= 0.01 and gid != "rear":
             warnings.append(f"{{{gid}}} would need to play earlier than it can (its delay is 0 ms).")
-        if g.trim_db in g.trim_range:
+        if g.trim_db in g.trim_range and g.trim_range[0] < g.trim_range[1]:
             top = g.trim_db == g.trim_range[1]
             if gid == "rear" or not top:
                 warnings.append(f"{{{gid}}}: the best level is at the {'top' if top else 'bottom'} of the range searched.")
@@ -319,7 +348,7 @@ def _rounded(m: dict[str, float]) -> dict[str, float]:
 
 def predict(model: Model, groups: dict[str, Group], cuts: list[dict], side: str, position: int = 0) -> np.ndarray:
     """The expected spectrum at one seat for a left or right sound."""
-    return model.sides(groups)[2 * position + (side == "right")] * cut_response(model.grid.f, cuts)
+    return model.sides(groups)[model.sounds * position + (side == "right")] * cut_response(model.grid.f, cuts)
 
 
 def check(model: Model, expected: np.ndarray, measured: Impulse) -> dict[str, Any]:

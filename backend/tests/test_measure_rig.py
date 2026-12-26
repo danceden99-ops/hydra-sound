@@ -152,6 +152,24 @@ def test_lost_samples_are_noticed(tmp_path) -> None:
 
 
 @needs_camilla
+def test_a_change_is_waited_for_not_guessed(tmp_path) -> None:
+    """However long sound is under way: after ``settled`` only the new level is in the recording."""
+    cfg, room = sim.settings(), sim.planned_room()
+    rig = Rig(plans.make(cfg), cfg, tmp_path, launch=sim.launcher(room))
+    rig.open()
+    noise = sw.noise(sim.RATE, 1.0)
+    heard = []
+    for level in (-30, -50, -30, None, -30):
+        rig.set_noise(None) if level is None else rig.set_noise("bus2_left", level, noise)
+        rig.settled(2.5)
+        heard.append(level_db(rig.recent()))
+    loud, quiet, again, off, last = heard
+    assert again == pytest.approx(loud, abs=0.5) == last and loud - quiet > 17 and off < quiet
+    rig.play({"bus2_right": sw.amplitude(-30)}, sw.ess(sim.RATE, 1.0))  # straight after noise
+    rig.close()
+
+
+@needs_camilla
 def test_stop_is_quick_and_noise_has_the_asked_level(tmp_path) -> None:
     cfg, room = sim.settings(), sim.planned_room()
     rig = Rig(plans.make(cfg), cfg, tmp_path, launch=sim.launcher(room))

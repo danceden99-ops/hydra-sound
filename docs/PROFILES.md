@@ -42,6 +42,7 @@ A switch while streaming restarts the players, as an EQ change does. A switch wh
 1. In Home Theater, choose **Low** or **Lowest** latency and an **IIR** Room EQ preset on the front buses (no FIR). A FIR's own delay is half its length: tens to hundreds of ms. Hydra warns if a FIR stays active with a short latency.
 2. Measure Hydra's front L/R delay against the AVR's center channel (REW impulse timing). Add that delay to the center, surrounds and heights in the AVR's distance settings (1 ms ≈ 0.343 m). The AVR's lip-sync setting then aligns the picture.
 3. Re-check the DBA rear sub's timing in each profile. The front latency and the rear sub's delay are per profile.
+4. If the AVR's subwoofer output goes through Hydra as well: [TWO-16I16.md](TWO-16I16.md), "Movies and the LFE channel", has the whole order.
 
 ## On a DBA Master
 The line input now also feeds the rear sub, through the same DAC + AES67 tee as streaming, at the AES67 rate. If a profile turns the rear sub off, the Master plays the line input at its own rate (lowest latency).

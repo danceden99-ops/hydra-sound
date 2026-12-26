@@ -33,6 +33,7 @@ CLIP = 0.985
 LOUD_S = 0.125  # like a meter on Fast
 MAX_DRIVE_DB = -12.0
 LEAD_S = 0.05
+MARK = 1024  # step of the marker in the reference channel (see set_noise)
 F_SETPIPE_SZ = 1031  # Linux
 
 
@@ -52,6 +53,7 @@ class Rig:
         self._loop: list | None = None
         self._loop_gain = 0.0
         self._loop_now = 0.0
+        self._mark = self._mark_heard = 0
         self._kept: list | None = None
         self._kept_frames = 0
         self._ref_since: int | None = None
@@ -126,6 +128,8 @@ class Rig:
             self._loop_now = self._loop_gain
             out = np.zeros((BLOCK, self.plan.inputs), np.int32)
             out[:, column] = data[idx] * ramp * FULL
+            if self._loop_gain > 0.0:
+                out[:, 0] = self._mark * MARK
             if self._loop_gain == 0.0:
                 self._loop = None
             return out
@@ -139,11 +143,16 @@ class Rig:
                 self.kill("The test player ended by itself. See the log.")
 
     def set_noise(self, target_id: str | None, level: float = -200.0, data: np.ndarray | None = None) -> None:
-        """Steady noise into one sub, ``level`` as ``level_db`` measures it. None: fade out."""
+        """Steady noise into one sub, ``level`` as ``level_db`` measures it. None: fade out.
+
+        Every change puts a new small number in the reference channel, which no speaker plays. When it
+        comes back in the recording, the microphone hears the change too: see ``settled``.
+        """
         with self._lock:
             if target_id is None:
-                self._loop_gain = 0.0
+                self._loop_gain, self._mark = 0.0, 0
                 return
+            self._mark = self._mark % 250 + 1
             if data is not None or self._loop is None:
                 self._loop, self._loop_now = [data, 0, self.plan.input_of(target_id)], 0.0
             peak = float(np.abs(self._loop[0]).max())
@@ -198,6 +207,7 @@ class Rig:
                     return self.kill("It got too loud at the microphone.")
                 with self._news:
                     self.blocks += 1
+                    self._mark_heard = int(block[-1, 1]) // MARK
                     self._recent.append(mic)
                     if self._kept is not None:
                         self._kept.append(block.copy())
@@ -227,12 +237,41 @@ class Rig:
                 self._news.wait(1.0)
         self._check()
 
+    def settled(self, seconds: float) -> None:
+        """Wait until the last ``set_noise`` is what the microphone hears, then this much longer."""
+        with self._news:
+            limit = self.blocks + math.ceil(6 * self.plan.rate / BLOCK)
+            while self._mark_heard != self._mark:
+                self._check()
+                if self.blocks > limit:
+                    break
+                self._news.wait(1.0)
+            late = self._mark_heard != self._mark
+        if late:
+            self.kill("The test signal did not come back through the 16i16.")
+        self._check()
+        self.quiet(seconds)
+
+    def listen(self, seconds: float) -> np.ndarray:
+        """The microphone for exactly this long, without a gap."""
+        need = round(seconds * self.plan.rate)
+        with self._news:
+            self._kept, self._kept_frames, self._ref_since = [], 0, None
+            try:
+                while self._kept_frames < need:
+                    self._check()
+                    self._news.wait(1.0)
+                blocks = self._kept
+            finally:
+                self._kept = None
+        return np.concatenate([b[:, 0] for b in blocks])[:need] / FULL
+
     def play(self, drive: dict[str, tuple[float, np.ndarray]] | None, signal: np.ndarray, tail_s: float = sw.TAIL_S) -> tuple[np.ndarray, int]:
         """Play ``signal`` into subs and return the recording and where the signal starts in it.
 
         ``drive``: target -> gain (linear). The reference always gets the signal at REF_DB.
         """
-        self._check()
+        self.settled(0.0)
         columns = {0: signal * sw.amplitude(sw.REF_DB)}
         for target, gain in (drive or {}).items():
             columns[self.plan.input_of(target)] = signal * max(-sw.amplitude(MAX_DRIVE_DB), min(sw.amplitude(MAX_DRIVE_DB), gain))

@@ -321,7 +321,8 @@ export function mount(el) {
         h("div", { class: "btnrow" },
           h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-cuts", checked: cuts, onchange: (e) => { cuts = e.target.checked; } }), " Also propose EQ cuts (3 at most, never boosts)"),
           view.mains.length ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-use-mains", checked: useMains, onchange: (e) => { useMains = e.target.checked; } }), " Include the main speakers\u2019 REW sweeps") : null),
-        view.profiles.length ? h("label", { class: "field" }, h("span", { class: "field-label" }, "For DSP profile"), h("select", { id: "st-profile", onchange: (e) => { profile = e.target.value; } }, view.profiles.map((p) => h("option", { value: p.active ? "" : p.id, selected: (p.active ? "" : p.id) === profile }, `${p.name}${p.active ? " (in use)" : ""}`)))) : null,
+        view.profiles.length ? h("label", { class: "field" }, h("span", { class: "field-label" }, "For DSP profile"), h("select", { id: "st-profile", onchange: (e) => { profile = e.target.value; delete drawn.result; draw(); } }, view.profiles.map((p) => h("option", { value: p.active ? "" : p.id, selected: (p.active ? "" : p.id) === profile }, `${p.name}${p.active ? " (in use)" : ""}`)))) : null,
+        profile ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra then sets delays and the rear sub. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
         h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
       ],
       r

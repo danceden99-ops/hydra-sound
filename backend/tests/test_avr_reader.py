@@ -91,6 +91,13 @@ def test_compute_avr_calibration_low_mode_and_clipping() -> None:
     assert not by_ch["Rear_Presence_L"]["clipped"]
     assert any("Auto" in w for w in res["warnings"])
 
+    # The subwoofer is only listed when its signal goes through Hydra; then it leaves with the fronts.
+    assert "Subwoofer_1" not in by_ch
+    res_sub = compute_avr_calibration(baseline, after=after, subwoofer_through_hydra=True)
+    row = next(r for r in res_sub["rows"] if r["channel"] == "Subwoofer_1")
+    assert row["before_ft"] == 10.0 and row["suggested_ft"] == 79.4
+    assert any("Front = Large" in w for w in res_sub["warnings"]) and len(res_sub["rows"]) == len(res["rows"]) + 1
+
     # Standard/FIR mode (75 ms) should flag Rear_Presence_L as clipped
     res_clip = compute_avr_calibration(baseline, manual_hydra_ms=75.0)
     by_ch_clip = {r["channel"]: r for r in res_clip["rows"]}
