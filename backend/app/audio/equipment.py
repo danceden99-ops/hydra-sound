@@ -67,8 +67,14 @@ def wanted(now: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
     outputs = {}
     for name in now:
         if m := _OUTPUT_RE.match(name):
-            outputs[name] = "Off" if name.startswith("S/PDIF") else FROM_MASTER.get(int(m.group(1)), "Off")
+            outputs[name] = "Off" if name.startswith("S/PDIF") else FROM_MASTER.get(int(m.group(1)), silent(name))
     return {n: v for n, v in settings.items() if n in now}, outputs
+
+
+def silent(name: str) -> str:
+    """What makes an output silent. The monitor groups have no "Off"; they get PCM 1, and nothing
+    plays into this unit over USB (``check`` refuses to run when Hydra here plays through it)."""
+    return "PCM 1" if " Group Output " in name else "Off"
 
 
 def missing(now: dict[str, str]) -> list[str]:
@@ -107,7 +113,7 @@ def set_rate(card: int, rate: int) -> str:
 def restore(card: int, now: dict[str, str], rate: int | None = None) -> list[str]:
     """Outputs off, settings, sample rate, check, then outputs. Returns what failed (the outputs then stay off)."""
     _settings, outputs = wanted(now)
-    errors = _write(card, now, dict.fromkeys(outputs, "Off"))
+    errors = _write(card, now, {n: silent(n) for n in outputs})
     after = read_controls(card)
     errors += _write(card, after, wanted(after)[0])
     if rate and (why := set_rate(card, rate)):
@@ -121,7 +127,7 @@ def restore(card: int, now: dict[str, str], rate: int | None = None) -> list[str
     after = read_controls(card)
     errors += [f"{n} did not take" for n, v in outputs.items() if after.get(n) != v]
     if errors:
-        _write(card, after, dict.fromkeys(outputs, "Off"))
+        _write(card, after, {n: silent(n) for n in outputs})
     return errors
 
 

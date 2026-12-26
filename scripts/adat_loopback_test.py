@@ -38,6 +38,19 @@ INSIDE = slice(8, 10)  # USB channels 9-10: the way back without the cable
 MAX_LINES = 300  # single errors written per hour, then only counted
 HERE = Path(__file__).resolve().parent
 RESTORE = HERE / "adat_test_restore.json"
+SPEAKER = re.compile(r"(Analogue|S/PDIF) \d+ Playback Enum$|(Main|Alt) Group Output \d+ Source Playback Enum$")
+
+
+def silenced(now: dict[str, dict]) -> dict[str, str]:
+    """Every speaker and headphone output, and the source that makes it silent.
+
+    The monitor groups have no "Off". They get PCM 1, which carries only zeros in this test.
+    """
+    out = {}
+    for name, c in now.items():
+        if SPEAKER.match(name):
+            out[name] = "Off" if "Off" in c["items"] or not c["items"] else "PCM 1"
+    return out
 
 
 def make_numbers() -> np.ndarray:
@@ -252,9 +265,7 @@ class Settings:
         if missing:
             raise RuntimeError(f"This 16i16 does not show the control '{missing[0]}'. Is fcp-server running?")
         # The test numbers are loud noise. Every speaker and headphone output is switched off, whatever feeds it.
-        for name, c in now.items():
-            if re.match(r"(Analogue|S/PDIF) \d+ Playback Enum$|(Main|Alt) Group Output \d+ Source Playback Enum$", name):
-                want[name] = "Off"
+        want.update(silenced(now))
         return {n: v for n, v in want.items() if now[n]["value"] != v}
 
     def prepare(self) -> int:
@@ -265,7 +276,7 @@ class Settings:
         changes = self.plan(now)
         RESTORE.write_text(json.dumps({n: now[n]["value"] for n in changes}), encoding="utf-8")
         # Speaker outputs first
-        for name in sorted(changes, key=lambda n: changes[n] != "Off"):
+        for name in sorted(changes, key=lambda n: not SPEAKER.match(n)):
             self.write(now, name, changes[name])
         time.sleep(0.5)
         left = self.plan(self.read())
@@ -279,7 +290,7 @@ class Settings:
         now = self.read()
         # Speaker outputs last
         old = json.loads(RESTORE.read_text(encoding="utf-8"))
-        for name in sorted(old, key=lambda n: now[n]["value"] == "Off"):
+        for name in sorted(old, key=lambda n: bool(SPEAKER.match(n))):
             self.write(now, name, old[name])
         RESTORE.unlink()
         return True

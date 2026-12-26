@@ -25,7 +25,7 @@ class Unit:
             **{f"ADAT {n} Playback Enum": f"PCM {n}" for n in range(1, 9)},
             **{f"Analogue {n} Playback Enum": f"PCM {n}" for n in range(1, 9)},
             **{f"S/PDIF {n} Playback Enum": "Off" for n in (1, 2)},
-            "Main Group Output 3 Source Playback Enum": "Mix A",
+            **{f"{g} Group Output {n} Source Playback Enum": "Mix A" for g in ("Main", "Alt") for n in (1, 3)},
         }
         self.writes = []
         self.refuse = set(refuse)
@@ -39,7 +39,7 @@ class Unit:
 
     def set(self, card, name, value, quiet=False):
         self.writes.append((name, value))
-        if name in self.refuse:
+        if name in self.refuse or (" Group Output " in name and value == "Off"):  # the real unit has no "Off" there
             return {"ok": False, "error": "refused"}
         self.c[name] = value
         return {"ok": True}
@@ -57,9 +57,10 @@ def test_restores_the_routing_with_the_outputs_off_first(monkeypatch, tmp_path):
     assert c["Clock Source Clock Source"] == "ADAT" and c["Line In 1 Level Capture Enum"] == "Line"
     assert [c[f"ADAT {n} Playback Enum"] for n in (1, 2, 3, 4)] == ["Analogue 1", "Analogue 2", "Analogue 3", "Off"]
     assert [c[f"Analogue {n} Playback Enum"] for n in (1, 2, 3, 4, 5)] == ["Off", "Off", "ADAT 1", "ADAT 2", "Off"]
-    assert c["Main Group Output 3 Source Playback Enum"] == "ADAT 1"
+    assert c["Main Group Output 3 Source Playback Enum"] == c["Alt Group Output 3 Source Playback Enum"] == "ADAT 1"
+    assert c["Main Group Output 1 Source Playback Enum"] == c["Alt Group Output 1 Source Playback Enum"] == "PCM 1"
     first_setting = next(i for i, (n, _) in enumerate(unit.writes) if n == "Clock Source Clock Source")
-    assert all(v == "Off" for _, v in unit.writes[:first_setting])
+    assert all(v == ("PCM 1" if "Group" in n else "Off") for n, v in unit.writes[:first_setting])
     assert ("Analogue 3 Playback Enum", "Off") in unit.writes[:first_setting]
     assert equipment.check(_cfg(), fix=True)["restored"] == []
 

@@ -59,6 +59,25 @@ def test_follower_routing_passes_adat_through_and_silences_mixes() -> None:
         confidence.echo_plan({})
 
 
+def test_monitor_groups_without_an_off_choice_get_a_silent_channel() -> None:
+    """A real 16i16 lists PCM, inputs and mixes for its monitor groups, but no "Off"."""
+    group, out = "Main Group Output 1 Source Playback Enum", "Analogue 1 Playback Enum"
+    now = _mixer()
+    now[out] = {"value": "Mix A", "items": ["Off", "PCM 1", "Mix A"]}
+    now[group] = {"value": "Mix A", "items": ["PCM 1", "PCM 2", "Mix A"]}
+    plan = confidence.echo_plan(now)
+    assert plan[group] == "PCM 1" and plan[out] == "Off"
+    script = confidence._adat_script()
+    assert script.silenced(now)[group] == "PCM 1"
+    for i in range(1, 15):
+        now[f"PCM {i} Capture Enum"] = {"value": "Off", "items": []}
+    leader = script.Settings.plan(now)
+    assert leader[group] == "PCM 1" and leader[out] == "Off"
+    # The Leader's test noise is on PCM 11-14 only, so PCM 1 is silent.
+    sound_channels = range(script.ADAT.start + 1, script.ADAT.stop + 1)
+    assert 1 not in sound_channels
+
+
 def test_adat_needs_a_16i16(tmp_path) -> None:
     cards = tmp_path / "cards"
     cards.write_text(" 0 [AUDIO          ]: USB-Audio - SMSL USB AUDIO\n", encoding="utf-8")

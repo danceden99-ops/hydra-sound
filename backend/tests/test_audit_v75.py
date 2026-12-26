@@ -307,7 +307,8 @@ def test_speakers_come_back_only_after_the_leader_has_stopped(tmp_path, monkeypa
         def write(self, _now, name, value):
             log.append(name)
 
-    monkeypatch.setattr(confidence, "_adat_script", lambda: SimpleNamespace(Settings=Settings, find_card=lambda: 2))
+    speaker = confidence._adat_script().SPEAKER
+    monkeypatch.setattr(confidence, "_adat_script", lambda: SimpleNamespace(Settings=Settings, find_card=lambda: 2, SPEAKER=speaker))
     monkeypatch.setattr(confidence.time, "sleep", lambda s: log.append(s))
     echo = confidence.AdatEcho(SimpleNamespace(config_store=SimpleNamespace(path=tmp_path / "config.json")))
     saved = json.dumps({"Analogue 3 Playback Enum": "ADAT 1", "ADAT 1 Playback Enum": "Analogue 1"})

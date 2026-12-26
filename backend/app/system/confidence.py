@@ -300,9 +300,7 @@ def echo_plan(now: dict[str, dict]) -> dict[str, str]:
     missing = [n for n in want if n not in now]
     if missing:
         raise RuntimeError(f"This 16i16 does not show the control '{missing[0]}'.")
-    for name in now:
-        if re.match(r"(Analogue|S/PDIF) \d+ Playback Enum$|(Main|Alt) Group Output \d+ Source Playback Enum$", name):
-            want[name] = "Off"
+    want.update(_adat_script().silenced(now))  # this unit plays only zeros during the test
     return {n: v for n, v in want.items() if now[n]["value"] != v}
 
 
@@ -348,11 +346,12 @@ class AdatEcho:
     def _route(self, card: int) -> None:
         if self._restore_file().is_file():
             raise RuntimeError("The routing from an earlier test is not back yet. Restart Hydra Sound on this unit.")
-        settings = _adat_script().Settings(card)
+        script = _adat_script()
+        settings = script.Settings(card)
         now = settings.read()
         changes = echo_plan(now)
         self._restore_file().write_text(json.dumps({n: now[n]["value"] for n in changes}), encoding="utf-8")
-        for name in sorted(changes, key=lambda n: changes[n] != "Off"):  # speakers first
+        for name in sorted(changes, key=lambda n: not script.SPEAKER.match(n)):  # speakers first
             settings.write(now, name, changes[name])
 
     def restore_routing(self, wait_s: float = LEADER_STOPS_S) -> bool:
@@ -364,7 +363,7 @@ class AdatEcho:
         script = _adat_script()
         settings = script.Settings(script.find_card())
         now = settings.read()
-        speakers = [n for n in saved if now[n]["value"] == "Off" and saved[n] != "Off"]
+        speakers = [n for n in saved if script.SPEAKER.match(n)]
         for name in saved:
             if name not in speakers:
                 settings.write(now, name, saved[name])
