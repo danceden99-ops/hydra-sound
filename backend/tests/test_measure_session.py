@@ -1,0 +1,470 @@
+"""Subwoofer tuning from Start to Resume music, in a simulated room."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from types import SimpleNamespace
+
+import httpx
+import measure_sim as sim
+import numpy as np
+import pytest
+from app.audio import focusrite, interfaces
+from app.audio import multichannel as mc
+from app.config import ConfigStore
+from app.measure import mic as mics
+from app.measure import session as sessions
+from app.measure import sweep as sw
+
+needs_camilla = pytest.mark.skipif(sim.CAMILLA is None, reason="camilladsp is not installed")
+CAL = "*1000Hz\t-40.4\r\n\r\n" + "\r\n".join(f"{f}\t{v}" for f, v in [(20, 0.8), (25, 0.5), (40, 0.1), (100, 0.0), (1000, 0.0), (10000, 1.5), (20000, 2.0)])
+
+
+class World:
+    """The 16i16's controls, the rear box and the player."""
+
+    def __init__(self, tmp_path, monkeypatch) -> None:
+        self.controls = {f"PCM {i} Capture Enum": f"S/PDIF {i}" for i in range(1, 19)} | {
+            mics.GAIN: "0", mics.PHANTOM: "off", "Line In 1 Level Capture Enum": "Inst", "Line In 1 Air Capture Enum": "Presence", "Line In 1 Safe Capture Switch": "on",
+            "Line In 1 Autogain Capture Switch": "off", "Line In 1 Link Capture Switch": "off", "Line In 1 Mute Capture Switch": "off",
+        }  # fmt: skip
+        self.before = dict(self.controls)
+        self.wiring = []
+        self.log: list[str] = []
+        self.rear_online = True
+        self.rear_pushes: list[dict] = []
+        self.room = sim.planned_room()
+        store = ConfigStore(tmp_path / "config.json")
+        store.save(sim.settings())
+
+        async def nothing(*_a, **_k):
+            return None
+
+        orchestrator = SimpleNamespace(renderers={}, stop_all=lambda: self.log.append("stop"), start_enabled_renderers=lambda _c: self.log.append("start"))
+        self.state = SimpleNamespace(config_store=store, orchestrator=orchestrator, volume_controller=SimpleNamespace(apply=nothing))
+
+        def write(_card, name, value, quiet=False):
+            self.controls[name] = value
+            self.room.gain = 10 ** ((float(self.controls[mics.GAIN]) - 45) / 20) * 0.05
+            return {"ok": True}
+
+        async def push(_ip, _port, _method, _path, data):
+            if not self.rear_online:
+                raise httpx.ConnectError("no route")
+            self.rear_pushes.append(data)
+            self.room.rear = {k: data[k] for k in ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "rear_muted", "peq_bands")}
+            return {"ok": True, "dba": data}
+
+        monkeypatch.setattr(focusrite, "set_focusrite_control", write)
+        monkeypatch.setattr(interfaces, "_simple_controls", lambda _c: [{"name": k, "value": v} for k, v in self.controls.items()])
+        monkeypatch.setattr(interfaces, "identify", lambda dev: interfaces.CATALOG[0] if dev == sim.DEV else None)
+        monkeypatch.setattr(interfaces, "card_number", lambda _d: 4)
+        monkeypatch.setattr(sessions.plans, "check_wiring", lambda _p: self.wiring)
+        monkeypatch.setattr(mc, "dba_tap_active", mc.dba_tap_wanted)
+        monkeypatch.setattr("app.network.dba_discovery.push_slave_command", push)
+        monkeypatch.setattr("app.main.sync_multichannel_runtime", nothing)
+        monkeypatch.setattr(mics, "SETTLE_S", 0.0)
+        monkeypatch.setattr(sessions, "REAR_SETTLE_S", 0.1)
+        ess = sw.ess
+        monkeypatch.setattr(sw, "ess", lambda rate, seconds=2.5: ess(rate, seconds))
+        self.s = sessions.Session(self.state, sim.launcher(self.room))
+        self.s.set_calibration(CAL, "2832.txt")
+
+    async def done(self) -> None:
+        while self.s._busy():
+            self.s.view()
+            await asyncio.sleep(0.02)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch) -> World:
+    return World(tmp_path, monkeypatch)
+
+
+async def _started(w: World) -> sessions.Session:
+    w.s.start()
+    await w.done()
+    assert w.s.stage == "ready", w.s.error
+    return w.s
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_the_whole_way(world) -> None:
+    s = await _started(world)
+    assert world.log == ["stop"] and world.controls[mics.PHANTOM] == "on" and world.controls[mics.GAIN] == "45"
+    assert world.controls["PCM 1 Capture Enum"] == "Analogue 1" and world.controls["PCM 3 Capture Enum"] == "PCM 1"
+    saved = world.state.config_store.path.read_text(encoding="utf-8")
+
+    s.set_noise("bus2_left")
+    await asyncio.to_thread(s.rig.quiet, 2.0)
+    view = s.view()
+    assert view["meter"]["advice"]["state"] in ("good", "warn") and 30 < view["meter"]["spl_c"] < 90
+    spl = view["meter"]["spl_c"]
+    assert s.set_meter(spl + 20)["ok"] is False  # a slip of the pen, or a meter on A
+    assert s.set_meter(spl + 2)["ok"] and s.view()["meter"]["spl_c"] == pytest.approx(spl + 2, abs=0.7)
+    s.set_noise(None)
+
+    s.sweep("seat")
+    await world.done()
+    assert s.stage == "ready", s.error
+    rows = s.view()["positions"][0]["sweeps"]
+    assert [r["id"] for r in rows] == ["bus2_left", "bus2_right", "bus4_left", "bus4_right", "rear"] and all(r["good"] for r in rows), rows
+    assert world.state.config_store.path.read_text(encoding="utf-8") == saved  # nothing of Hydra's own settings changed
+    assert len(s.curves()["lines"]) == 5
+
+    result = await asyncio.to_thread(s.optimize, ["bus2", "bus4", "rear"], True)
+    assert set(result["settings"]) == {"bus4", "rear"}  # the SVS pair is lined up with the main speakers and stays
+    m = result["metrics"]
+    assert m["predicted"]["unevenness"] < m["now"]["unevenness"] - 0.5
+    await s.apply()
+    cfg = world.state.config_store.get()
+    hsu, svs = cfg.outputs[3], cfg.outputs[1]
+    want = result["settings"]["bus4"]
+    assert hsu.delay_ms + hsu.speaker_eq.left_delay_ms == pytest.approx(want["left_ms"], abs=0.02)
+    assert hsu.delay_ms + hsu.speaker_eq.right_delay_ms == pytest.approx(want["right_ms"], abs=0.02)
+    assert svs.delay_ms == 0 and svs.speaker_eq.right_delay_ms == 9.0
+    assert cfg.dba.rear_delay_ms == result["settings"]["rear"]["left_ms"] == world.room.rear["rear_delay_ms"]
+    assert hsu.speaker_eq.bands[0].gain == 6.5 and len(hsu.speaker_eq.bands) == 1 + len(result["cuts"])
+    assert [b.freq for b in cfg.dba.peq_bands] == [c["freq"] for c in result["cuts"]]
+
+    s.check()
+    await world.done()
+    assert s.stage == "ready", s.error
+    assert s.settings["check"]["matches"], s.settings["check"]
+
+    await s.undo()
+    assert json.loads(world.state.config_store.path.read_text(encoding="utf-8")) == json.loads(saved)
+    assert world.room.rear["rear_delay_ms"] == 15.08
+    await s.end()
+    assert s.stage == "idle" and world.log == ["stop", "start"] and world.controls == world.before
+    assert not list(world.state.config_store.path.parent.glob("*restore*")) and not list(world.state.config_store.path.parent.glob("*hold*"))
+    again = sessions.Session(world.state)
+    assert set(again.sweeps["seat"]) == {r["id"] for r in rows} and again.view()["stale"] is False
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_stop_silences_at_once_and_waits_for_the_user(world) -> None:
+    s = await _started(world)
+    s.sweep("seat")
+    await asyncio.sleep(1.0)
+    rig, began = s.rig, time.monotonic()
+    await s.stop()
+    assert rig._player.poll() is not None and time.monotonic() - began < 3
+    assert s.stage == "stopped" and s.error == "Stopped by you." and world.rear_pushes[-1]["rear_muted"]
+    assert world.log == ["stop"] and not s.sweeps  # no music yet
+    with pytest.raises(sessions.Refused, match="Start"):
+        s.sweep("seat")
+    await _started(world)  # start again from the stopped state
+    assert not world.rear_pushes[-1]["rear_muted"]
+    await s.stop()
+    await s.end()
+    assert world.log == ["stop", "start"] and world.controls == world.before and not world.rear_pushes[-1]["rear_muted"]
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_stop_during_start(world) -> None:
+    world.s.start()
+    await asyncio.sleep(0.05)
+    await world.s.stop()
+    await world.done()
+    assert world.s.stage in ("stopped", "idle") and world.s.rig is None
+    await world.s.end()
+    assert world.controls == world.before
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_a_silent_sub_a_leak_and_a_closed_page(world, monkeypatch) -> None:
+    s = await _started(world)
+    world.room.irs[3] = world.room.irs[3] * 0  # one amplifier is off
+    s.launch = None
+    await s.stop()
+    s = await _started(world)
+    s.sweep("seat")
+    await world.done()
+    assert s.stage == "stopped" and "No sound from SVS right" in s.error
+    await _started(world)
+    s.set_noise("bus2_left")
+    world.room.leak = (9, 3)
+    for _ in range(100):
+        await asyncio.sleep(0.05)
+        if s.stage == "stopped":
+            break
+    assert s.stage == "stopped" and "Tweeters right" in s.error
+    world.room.leak = None
+    monkeypatch.setattr(sessions, "PAGE_GONE_S", 0.3)
+    await _started(world)
+    s.set_noise("bus2_left")
+    await asyncio.sleep(2.5)
+    assert s.stage == "stopped" and "page" in s.error
+    await s.end()
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_a_turned_gain_knob_is_noticed(world) -> None:
+    s = await _started(world)
+    s.sweep("seat")
+    await asyncio.sleep(0.5)
+    world.controls[mics.GAIN] = "40"
+    await world.done()
+    assert s.stage == "stopped" and "changed at the 16i16" in s.error and not s.sweeps
+    await s.end()
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_too_loud_makes_the_next_try_quieter(world, monkeypatch) -> None:
+    monkeypatch.setattr(sessions, "LIMIT_SPL", 72.0)
+    s = await _started(world)
+    s.sweep("seat")
+    await world.done()
+    assert s.stage == "stopped" and "press Start again" in s.error and s.settings["target_spl"] == 70
+    await s.end()
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_without_the_rear_box_the_others_are_measured(world) -> None:
+    world.rear_online = False
+    s = await _started(world)
+    assert "rear" not in {t.id for t in s.plan.targets} and "does not answer" in s.rear_note
+    world.rear_online = True
+    await s.end()
+
+
+@pytest.mark.asyncio
+async def test_wrong_wiring_is_found_before_anything_changes(world) -> None:
+    world.wiring = ["Line outputs 1-2, Analogue 1, plays 'Mix A'."]
+    world.s.start()
+    await world.done()
+    assert world.s.stage == "idle" and "Mix A" in world.s.error and world.log == [] and world.controls == world.before
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_after_a_crash_everything_comes_back(world) -> None:
+    s = await _started(world)
+    s.rig.close()
+    s._watch.cancel()
+    world.state.measure_session = None
+    await sessions.recover(world.state, tries=2, pause=0.01)
+    assert world.controls == world.before and not world.rear_pushes[-1]["rear_muted"]
+
+
+def _measured(world, positions=("seat",)) -> sessions.Session:
+    """Sweeps straight from the simulated room, without playing them."""
+    s = world.s
+    p = sessions.plans.make(s.cfg)
+    x = sw.ess(sim.RATE)
+    level = sw.amplitude(sw.REF_DB)
+    for pos in positions:
+        for t in p.targets:
+            ir = world.room.rear_now() if t.id == "rear" else world.room.irs[t.channels[0]]
+            n = 1 << 20
+            heard = np.fft.irfft(np.fft.rfft(x, n) * np.fft.rfft(ir, n), n)[: len(x) + 2 * sim.RATE]
+            s.sweeps.setdefault(pos, {})[t.id] = sw.response(heard, x * level, 0, sim.RATE, 0.0)
+    s.meta = {
+        "targets": [{"id": t.id, "label": t.label, "bus_id": t.bus_id, "side": t.side, "left": t.left, "right": t.right} for t in p.targets],
+        "anchor": p.anchor, "sound_id": s._sound_id(s.cfg), "measured_trims": {b.id: b.trim_db for b in s.cfg.outputs},
+        "rear": {"delay_ms": 15.08, "trim_db": 3.0, "inverted": True}, "level_db": {}, "quality": {},
+    }  # fmt: skip
+    return s
+
+
+@pytest.mark.asyncio
+async def test_a_second_tuning_replaces_the_first_ones_cuts(world, monkeypatch) -> None:
+    s = _measured(world)
+    s.settings["result"] = {"profile_id": "", "settings": {}, "cuts": [{"freq": 41.0, "gain": -5.0, "q": 4.0}], "cuts_asked": True}
+    await s.apply()
+    assert all(41.0 in [b.freq for b in o.speaker_eq.bands] for o in s.cfg.outputs if o.crossover_role == "subwoofer")
+    assert s.view()["stale"] is False and "Woofers" in s.cfg.outputs[0].name and s.cfg.outputs[0].speaker_eq.bands == []
+    s.settings["result"] = {"profile_id": "", "settings": {}, "cuts": [{"freq": 31.0, "gain": -3.0, "q": 4.0}], "cuts_asked": True}
+    await s.apply()
+    assert [b.freq for b in s.cfg.outputs[3].speaker_eq.bands] == [18.0, 31.0] and [b.freq for b in s.cfg.dba.peq_bands] == [31.0]
+    cfg = s.cfg
+    cfg.outputs[1].xo_lowpass.freq = 100
+    world.state.config_store.save(cfg)
+    assert s.view()["stale"]
+    with pytest.raises(sessions.Refused, match="Measure again"):
+        s.optimize(["rear"])
+
+
+@pytest.mark.asyncio
+async def test_a_profile_gets_its_own_settings(world) -> None:
+    from app.audio import profiles
+
+    s = _measured(world)
+    cfg = s.cfg
+    cfg.profiles.enabled = True
+    prof = next(p for p in cfg.profiles.profiles if p.id == "home_theater")
+    with pytest.raises(sessions.Refused, match="once"):
+        s.optimize(["rear"], profile_id="home_theater")
+    cfg.profiles.profiles = [profiles.capture(cfg, p) if p.id == prof.id else p for p in cfg.profiles.profiles]
+    world.state.config_store.save(cfg)
+    before = s.cfg.model_dump()
+    result = await asyncio.to_thread(s.optimize, ["bus4", "rear"], True, "home_theater")
+    assert result["cuts"] == []
+    await s.apply()
+    after = s.cfg.model_dump()
+    assert after["outputs"] == before["outputs"] and after["dba"] == before["dba"]
+    prof = next(p for p in s.cfg.profiles.profiles if p.id == "home_theater")
+    assert prof.dba_rear.rear_delay_ms == result["settings"]["rear"]["left_ms"]
+    await s.undo()
+    assert s.cfg.model_dump() == before
+
+
+@pytest.mark.asyncio
+async def test_main_speaker_sweeps_from_rew_are_joined(world, monkeypatch) -> None:
+    from app.audio.dba_optimizer import Impulse
+
+    s = _measured(world)
+    ours = s._as_played("bus2_right", "seat")
+
+    def as_rew(ir):  # another time zero, level, and rate
+        moved = sessions.opt.resample(ir, 48000.0, -0.5, 96000)
+        return Impulse(moved.data * 0.3, 48000.0, -0.5 + 0.0123)
+
+    woofer = Impulse(ours.data * 0.5, ours.fs, ours.t0 + 0.004)
+
+    async def fetch(_url, wanted):
+        return {k: as_rew(ours if k in ("sub", "rew") else woofer) for k in wanted}, []
+
+    monkeypatch.setattr(s, "_from_rew", fetch)
+    same = await s.compare_rew("x", "u", "bus2_right")
+    assert same["matches"] and same["worst_db"] < 0.3 and same["delay_ms"] == pytest.approx(12.3, abs=0.1)
+    out = await s.add_mains("x", "a", "b", "c", "bus2_right")
+    assert out["ok"] and s.mains["seat"]["left"].fs == ours.fs
+    back = sw.compare(woofer, s.mains["seat"]["left"])
+    assert abs(back["level_db"]) < 0.1 and abs(back["delay_ms"]) < 0.1 and back["residual_db"] < -30
+    result = await asyncio.to_thread(s.optimize, ["rear"], False)
+    assert result["with_mains"]
+    s.sweeps["left"] = s.sweeps["seat"]  # main speakers were only measured at the seat: still used there
+    model = s._model()
+    assert [bool(m) for m in model.mains] == [True, True, False]
+    seat, side = model.sides(s._groups(s.cfg))[0], model.sides(s._groups(s.cfg))[4]
+    assert np.abs(seat - side).max() > 0
+    s.sweeps.pop("left")
+
+    async def other(_url, wanted):
+        return {k: as_rew(s.sweeps["seat"]["rear"]) for k in wanted}, []
+
+    monkeypatch.setattr(s, "_from_rew", other)
+    with pytest.raises(sessions.Refused, match="does not look like"):
+        await s.add_mains("x", "a", "b", "c", "bus2_right")
+
+
+def test_calibration_file_and_gain_advice() -> None:
+    cal = mics.Calibration(CAL)
+    assert cal.sensitivity == -40.4 and cal.full_scale_spl(45) == pytest.approx(103.2)
+    assert cal(np.array([10.0, 20.0, 1000.0])).tolist() == pytest.approx([0.8, 0.8, 0.0])
+    with pytest.raises(ValueError, match="calibration file"):
+        mics.Calibration("hello\nworld")
+    assert mics.gain_advice(-3, 45)["state"] == "bad" and mics.gain_advice(-3, 45)["gain"] == 28
+    assert mics.gain_advice(-20, 45)["state"] == "good" and "up" in mics.gain_advice(-50, 30)["text"]
+    assert mics.c_weighting(np.array([1000.0]))[0] == pytest.approx(0, abs=0.05) and mics.c_weighting(np.array([31.5]))[0] == pytest.approx(-3.0, abs=0.1)
+
+
+@pytest.mark.asyncio
+async def test_rew_gets_the_sweeps_and_only_own_ones_are_deleted(monkeypatch) -> None:
+    from app.audio.rew_client import REWClient
+
+    table = {"1": {"title": "My sweep"}, "2": {"title": "Hydra SVS left (main seat)"}}
+    calls = []
+
+    def answer(req: httpx.Request) -> httpx.Response:
+        calls.append((req.method, req.url.path))
+        if req.method == "POST":
+            table["3"] = {"title": json.loads(req.content)["identifier"]}
+        if req.method == "DELETE":
+            table.pop(re.search(r"(\w+)$", req.url.path).group(1))
+        return httpx.Response(200, json=table)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(answer), **k))
+    c = REWClient("pc")
+    assert await c.import_impulse_response("Hydra HSU left (main seat)", [0.0, 1.0], 12000, -0.5) == "3"
+    assert not await c.delete_own("1") and await c.delete_own("2") and set(table) == {"1", "3"}
+    assert not any("sweep" in p or "command" in p for _m, p in calls)
+
+
+def test_the_page_is_part_of_the_full_build_only() -> None:
+    from app.config import HydraConfig
+    from app.features import feature_available
+
+    for build in ("full", "standard", "lite", "dba_slave", "aes67_bridge"):
+        cfg = HydraConfig.model_validate({"system": {"install_profile": build}})
+        assert feature_available(cfg, "sub_tuning") is (build == "full"), build
+    rear = HydraConfig.model_validate({"system": {"install_profile": "full", "node_role": "slave_dba"}})
+    assert not feature_available(rear, "sub_tuning")
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_a_box_without_a_rear_sub(world) -> None:
+    cfg = sim.settings(system={"node_role": "standalone"}, dba={"enabled": False})
+    world.state.config_store.save(cfg)
+    world.room.rear_ir = None
+    s = await _started(world)
+    s.sweep("seat")
+    await world.done()
+    assert s.stage == "ready" and len(s.sweeps["seat"]) == 4, s.error
+    result = await asyncio.to_thread(s.optimize, ["bus4"])
+    assert set(result["settings"]) == {"bus4"}
+    await s.apply()
+    s.check()
+    await world.done()
+    assert s.settings["check"]["matches"], s.settings["check"]
+    await s.end()
+    assert world.controls == world.before and world.rear_pushes == []
+
+
+def test_the_main_seat_counts_double(world) -> None:
+    s = _measured(world, ("seat", "left", "right"))
+    model = s._model()
+    assert len(model.spectra) == 4 and np.array_equal(model.spectra[0]["rear"], model.spectra[1]["rear"])
+    assert len(s._model(["seat"]).spectra) == 1
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_levels_are_matched_before_the_sweeps(world) -> None:
+    s = await _started(world)
+    world.room.irs[3] = world.room.irs[2] * 10 ** (4 / 20)  # one gain knob is 4 dB higher
+    world.room.irs[11] = world.room.irs[10]
+    await s.stop()
+    s = await _started(world)
+    s.match()
+    await world.done()
+    assert s.stage == "ready", s.error
+    m = s.view()["match"]
+    level = {r["id"]: r["level_db"] for r in m["rows"]}
+    assert m["complete"] and level["bus2_right"] - level["bus2_left"] == pytest.approx(4, abs=0.3)
+    assert any(a.startswith("SVS right is 4") and "down" in a for a in m["advice"]) and not any("HSU left is" in a or "HSU right is" in a for a in m["advice"])
+    world.room.irs[3] = world.room.irs[2]
+    await s.stop()
+    s = await _started(world)
+    s.match(["bus2_right"])
+    await world.done()
+    assert not any("SVS" in a for a in s.view()["match"]["advice"])
+    await s.end()
+
+
+def test_level_advice(world) -> None:
+    s = _measured(world)
+
+    def advice(hsu: float, trim: float, rear: float) -> list[str]:
+        level = {"bus2_left": (0, -3), "bus2_right": (0.5, -3), "bus4_left": (hsu, trim), "bus4_right": (hsu, trim), "rear": (rear, 3)}
+        s.settings["levels"] = {k: {"level_db": 100 + a, "trim_db": b} for k, (a, b) in level.items()}
+        return s.match_view()["advice"]
+
+    assert advice(0, -9, 0) == []  # 9 dB in hand
+    assert "HSU cannot play loud enough" in advice(0, 0, 0)[0] and "up by about 3 dB" in advice(0, 0, 0)[0]
+    assert "down by about 9 dB" in advice(9, -9, 0)[0]
+    assert "Rear DBA sub is 11 dB quieter" in advice(0, -9, -8)[0]

@@ -7,13 +7,14 @@
 // (/api/v2/calibration/temp), so it is put back even if the page is closed half-way.
 // Live nulling itself uses /api/dba/nudge: those are the values being tuned, not temporary ones.
 
+import { bassChart } from "../../core/bass-chart.js";
 import { ApiError, get, post, put } from "../../core/api.js";
 import { budgetView } from "../../core/budget.js";
 import { aes67Receiving } from "../../core/dba-status.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { createRewConnector, populateRewSelect, rewOptionLabel } from "../../core/rew-api.js";
-import { refreshConfig, state, subscribe } from "../../core/store.js";
+import { refreshConfig, state, subscribe, featureAvailable } from "../../core/store.js";
 import { formatLength, inputValue, lengthUnit, toMetres } from "../../core/units.js";
 
 const STEPS = ["Link check", "Room & subs", "Prepare", "Measure", "Analyze", "Live null", "Verify & save"];
@@ -398,45 +399,8 @@ export function mount(el) {
   }
 
   // ------------------------------------------------------------------ 5 analyze
-  function chart(a, lines, label = "Front, rear and predicted bass response") {
-    const f = a.freqs_hz || [];
-    if (!f.length) return null;
-    const series = (lines || [[a.front_combined_spl_db, "#d29922", "Front (L+R)"], [a.rear_dba_spl_db, "#3fb950", "Rear DBA"], [a.predicted_dba_spl_db, "#39c5cf", "Predicted with DBA"]]).filter(([s]) => Array.isArray(s) && s.length === f.length);
-    const all = series.flatMap(([s]) => s);
-    const lo = Math.min(...all) - 3;
-    const hi = Math.max(...all) + 3;
-    const W = 640;
-    const H = 240;
-    const x = (hz) => (Math.log(hz / f[0]) / Math.log(f[f.length - 1] / f[0])) * W;
-    const y = (db) => H - ((db - lo) / (hi - lo)) * H;
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${W} ${H + 20}`);
-    svg.setAttribute("class", "dba-chart");
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", label);
-    for (const hz of [20, 30, 50, 80, 100, 150, 200]) {
-      if (hz < f[0] || hz > f[f.length - 1]) continue;
-      const t = document.createElementNS(ns, "text");
-      t.setAttribute("x", x(hz));
-      t.setAttribute("y", H + 14);
-      t.textContent = `${hz}`;
-      svg.append(t);
-      const l = document.createElementNS(ns, "line");
-      for (const [k, v] of [["x1", x(hz)], ["x2", x(hz)], ["y1", 0], ["y2", H]]) l.setAttribute(k, v);
-      l.setAttribute("class", "grid");
-      svg.append(l);
-    }
-    for (const [s, color] of series) {
-      const p = document.createElementNS(ns, "polyline");
-      p.setAttribute("points", s.map((v, i) => `${x(f[i]).toFixed(1)},${y(v).toFixed(1)}`).join(" "));
-      p.setAttribute("stroke", color);
-      p.setAttribute("fill", "none");
-      p.setAttribute("stroke-width", "2");
-      svg.append(p);
-    }
-    return h("figure", {}, svg, h("figcaption", { class: "legend" }, series.map(([, c, n]) => h("span", {}, h("i", { style: `background:${c}` }), n))));
-  }
+  const chart = (a, lines, label = "Front, rear and predicted bass response") =>
+    bassChart(a.freqs_hz, lines || [[a.front_combined_spl_db, "#d29922", "Front (L+R)"], [a.rear_dba_spl_db, "#3fb950", "Rear DBA"], [a.predicted_dba_spl_db, "#39c5cf", "Predicted with DBA"]], label);
 
   function stepAnalyze() {
     const file = (id, label) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), h("input", { type: "file", id, accept: ".txt,text/plain" }));
@@ -566,6 +530,7 @@ export function mount(el) {
       el: h(
         "div",
         {},
+        featureAvailable("sub_tuning") ? h("p", { class: "note", id: "dba-to-mic" }, "With a microphone on this box\u2019s 16i16, Hydra can measure and tune all subwoofers by itself, without REW: ", h("a", { href: "#/calibrate/sub-tuning" }, "Subwoofer Tuning"), ".") : null,
         h("p", {}, "The delay optimizer works from impulse responses and needs sweeps with a timing reference. The analyzer below it works from frequency responses or exported REW .txt files, and also proposes the low-pass. Use one of them; live nulling can then refine the result."),
         h("div", { class: "note", id: "optimizer-rew" }, h("h3", {}, "Connect to REW"), h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect."), rewConn.el),
         optimizer.el,

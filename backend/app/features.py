@@ -54,10 +54,10 @@ _STREAMING_RENDERERS = (
     "vban",
 )
 
-_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "room_eq_wizard", "latency_test")
+_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "sub_tuning", "room_eq_wizard", "latency_test")
 
 # A plain two-channel DAC or HDMI output: nothing for a multi-port interface.
-_NO_INTERFACE = ("audio_setup", "focusrite", "multichannel", "latency_test")
+_NO_INTERFACE = ("audio_setup", "focusrite", "multichannel", "latency_test", "sub_tuning")
 
 # Left out of Lite (1 GB boards) to save memory or because they need other hardware.
 _LITE_OFF_RENDERERS = ("slimproto", "googlecast", "vban", "usb_input")
@@ -211,6 +211,7 @@ NAVIGATION: tuple[NavMode, ...] = (
         (
             NavPage("calibrate/plan", "Calibration Plan"),
             NavPage("calibrate/dba", "DBA Wizard"),
+            NavPage("calibrate/sub-tuning", "Subwoofer Tuning"),
             NavPage("calibrate/room-eq", "Room EQ Wizard"),
             NavPage("calibrate/test-signals", "Test Signals"),
             NavPage("calibrate/latency", "Latency Test"),
@@ -260,6 +261,7 @@ FEATURES: tuple[Feature, ...] = (
         "calibrate/dba",
         requires=("ptp", "aes67_tx"),
     ),
+    Feature("sub_tuning", "Subwoofer Tuning", "calibrate/sub-tuning"),
     Feature("room_eq_wizard", "Room EQ Wizard", "calibrate/room-eq"),
     Feature("test_signals", "Test Signals", "calibrate/test-signals"),
     Feature("latency_test", "Latency Test", "calibrate/latency"),
@@ -297,6 +299,8 @@ def unavailable_reason(cfg: HydraConfig, feature: Feature) -> str | None:
         return f"Not available in the {profile} profile."
     if feature.id == "bluetooth" and cfg.system.disable_wifi_bt:
         return "No Bluetooth controller (disable_wifi_bt is on)."
+    if feature.id == "sub_tuning" and cfg.system.node_role == "slave_dba":
+        return "This box plays the rear sub. Tune from the box that plays the front subwoofers."
     return None
 
 

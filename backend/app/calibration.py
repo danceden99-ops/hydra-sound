@@ -540,6 +540,7 @@ def build_plan(
     ledger = ledger or []
     at = {k: (marks.get(k) or {}).get("at") for k in PLAN_EVENTS}
     uses_dba = dba_available and cfg.system.node_role == "master"
+    several = uses_dba and cfg.multichannel.enabled and any(b.crossover_role == "subwoofer" for b in cfg.outputs)
     eq_bypassed = not cfg.eq.enabled
     align_now = dba_alignment(cfg)
     stages: list[dict] = []
@@ -569,7 +570,8 @@ def build_plan(
         stages.append(
             {
                 "id": "dba",
-                "title": "Calibrate the rear DBA",
+                "title": "Tune the subwoofers and the rear DBA" if several else "Calibrate the rear DBA",
+                "microphone": several,
                 "subtitle": "Room EQ bypassed",
                 "status": "done" if done else "todo",
                 "reason": (

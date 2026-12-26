@@ -23,7 +23,7 @@ def _available(profile):
 
 def test_standard_is_full_without_the_interface_features():
     missing = _available("full") - _available("standard")
-    assert missing == {"audio_setup", "focusrite", "multichannel", "latency_test"}
+    assert missing == {"audio_setup", "focusrite", "multichannel", "latency_test", "sub_tuning"}
 
 
 def test_lite_features():

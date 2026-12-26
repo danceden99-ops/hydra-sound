@@ -18,6 +18,7 @@ from app.api.calibration import router as calibration_router
 from app.api.confidence import peer_router as confidence_peer_router
 from app.api.confidence import router as confidence_router
 from app.api.layouts import router as layouts_router
+from app.api.measure import router as measure_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
@@ -42,6 +43,7 @@ from app.audio.pipeline import AudioPipelineManager
 from app.audio.profiles import status as dsp_profile_status
 from app.config import ConfigStore
 from app.ir.controller import IRManager
+from app.measure.session import recover as recover_measure
 from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
 from app.network.lan_guard import LanGuard
 from app.network.manager import NetworkManager
@@ -233,6 +235,7 @@ async def lifespan(app: FastAPI):
     cluster_manager.start()
 
     confidence_recovery = asyncio.create_task(recover_confidence(app.state))
+    measure_recovery = asyncio.create_task(recover_measure(app.state))
     equipment_task = asyncio.create_task(equipment.run(app.state))
     dac_task = asyncio.create_task(dac_watch.run(config_store.get))
 
@@ -622,6 +625,9 @@ async def lifespan(app: FastAPI):
     health_task.cancel()
     cluster_manager.stop()
     confidence_recovery.cancel()
+    measure_recovery.cancel()
+    if getattr(app.state, "measure_session", None) is not None:
+        await app.state.measure_session.shutdown()
     equipment_task.cancel()
     dac_task.cancel()
     if getattr(app.state, "confidence_runner", None) is not None:
@@ -683,6 +689,7 @@ app.include_router(setup_router)
 app.include_router(calibration_router)
 app.include_router(layouts_router)
 app.include_router(confidence_router)
+app.include_router(measure_router)
 app.include_router(confidence_peer_router)
 
 

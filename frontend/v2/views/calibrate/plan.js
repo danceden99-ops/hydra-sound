@@ -68,6 +68,7 @@ export function mount(el) {
     const actions = [];
     if (s.status !== "skipped") {
       const wiz = WIZARD[s.id];
+      if (s.microphone && featureAvailable("sub_tuning")) actions.push(h("a", { class: "btn btn-primary", href: "#/calibrate/sub-tuning" }, "Open Subwoofer Tuning"));
       if (wiz) actions.push(h("a", { class: "btn", href: wiz[0] }, `Open the ${wiz[1]}`));
       if (s.id === "measure" && s.checks.some((c) => c.id === "eq_bypassed" && c.ok === false)) {
         actions.push(

@@ -1,0 +1,402 @@
+// Calibrate -> Subwoofer Tuning: a microphone on the 16i16 measures each subwoofer, Hydra works out
+// delays, levels, polarity and EQ cuts (backend app/measure). Woofers and tweeters are never played.
+
+import { api, get, post } from "../../core/api.js";
+import { bassChart } from "../../core/bass-chart.js";
+import { clear, h, toast } from "../../core/dom.js";
+import { createRewConnector, populateRewSelect } from "../../core/rew-api.js";
+
+const COLORS = ["#58a6ff", "#39c5cf", "#d29922", "#e3b341", "#bc8cff", "#3fb950"];
+const BASE = "/api/measure";
+const fixed = (v, n = 1) => (v === null || v === undefined ? "\u2013" : Number(v).toFixed(n));
+
+export function mount(el) {
+  let view = null;
+  let curves = null;
+  let position = "seat";
+  let tune = null; // ids of the outputs to tune; null: all that can be
+  let cuts = true;
+  let useMains = true;
+  let profile = "";
+  let sending = false;
+  let gone = false;
+  let failed = 0;
+  const drawn = {}; // block -> what it was drawn from, so typing is never interrupted
+
+  const stopButton = h("button", { class: "st-stop", type: "button", id: "st-stop", onclick: () => stop() }, "STOP");
+  const stopText = h("span", { id: "st-now", role: "status" });
+  const stopBar = h("div", { class: "st-bar", id: "st-bar", hidden: true }, stopButton, stopText);
+  const parts = Object.fromEntries(["error", "ready", "mic", "loud", "match", "sweeps", "result", "rew"].map((id) => [id, h("div", { id: `st-${id}` })]));
+  clear(
+    el,
+    h("h2", {}, "Subwoofer Tuning"),
+    h("p", { class: "muted" }, "Hydra measures each subwoofer with your microphone and works out how they fit together. The woofers and tweeters get no sound here and none of their settings are changed; align those by hand in REW."),
+    stopBar,
+    h("div", { class: "blocks" }, Object.values(parts))
+  );
+
+  const open = () => view && ["ready", "noise", "sweeping"].includes(view.stage);
+  const free = () => view && ["ready", "noise"].includes(view.stage) && !sending;
+
+  async function stop() {
+    stopText.textContent = "Stopping\u2026";
+    try {
+      const res = await post(`${BASE}/stop`, {});
+      if (res.view) view = res.view;
+    } catch (err) {
+      toast(`STOP did not reach Hydra (${err.message}). Turn the subwoofer amplifiers off.`, "error");
+    }
+    draw();
+  }
+
+  async function act(path, body = {}) {
+    sending = true;
+    draw();
+    let res = null;
+    try {
+      res = await post(`${BASE}/${path}`, body);
+      if (res.view) view = res.view;
+    } catch (err) {
+      toast(err.message || String(err), "error");
+    }
+    sending = false;
+    draw();
+    return res;
+  }
+
+  async function poll() {
+    try {
+      view = await get(BASE);
+      failed = 0;
+    } catch (err) {
+      failed += 1;
+      if (!view) clear(parts.error, h("p", { class: "note warn" }, err.message));
+      else if (failed === 3) toast("No connection to Hydra. It stops the sound by itself within 15 seconds.", "error");
+      return;
+    }
+    if (view.positions.some((p) => p.done) && curves?.key !== view.saved_at) {
+      try {
+        curves = { key: view.saved_at, ...(await get(`${BASE}/curves`)) };
+      } catch {
+        /* the next poll tries again */
+      }
+    }
+    if (!gone) draw();
+  }
+
+  const button = (label, onclick, { primary = false, id = "", off = false } = {}) => h("button", { class: `btn${primary ? " btn-primary" : ""}`, type: "button", id: id || null, onclick, disabled: off || sending }, label);
+  const block = (title, summary, ...body) => h("section", { class: "block" }, h("header", {}, h("h3", {}, title), summary ? h("span", { class: "summary" }, summary) : null), h("div", { class: "block-body" }, body));
+
+  /** Draws a block again only when the data it shows has changed. */
+  function part(id, data, make) {
+    const key = JSON.stringify([data, sending]);
+    if (drawn[id] === key) return;
+    drawn[id] = key;
+    clear(parts[id], make());
+  }
+
+  function draw() {
+    if (!view) return;
+    const s = view.stage;
+    stopBar.hidden = !view.holding && s === "idle";
+    stopButton.disabled = s === "stopped" || s === "ending";
+    stopText.textContent = s === "stopped" ? "Stopped. The music stays off until you press Resume music." : view.message;
+    part("error", [view.error, view.rear_note], () => [
+      view.error ? h("p", { class: "note bad", id: "st-error-text" }, view.error) : null,
+      view.rear_note ? h("p", { class: "note warn" }, view.rear_note) : null,
+    ]);
+    part("ready", [s, view.problems], ready);
+    part("mic", [s, view.microphone.file, view.microphone.gain, view.targets, view.noise], microphone);
+    part("loud", [s, view.noise, view.microphone.meter_delta_db, view.microphone.loudness_known], loudness);
+    part("match", [s === "sweeping", free(), view.match, view.progress, view.microphone.loudness_known, view.positions[0].done], match);
+    part("sweeps", [s === "sweeping", free(), view.progress, view.positions, view.stale, curves?.key, view.microphone.loudness_known], sweeps);
+    part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.can_undo, view.profiles, view.stale, view.mains], result);
+    part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent], rew);
+    meter();
+  }
+
+  // ------------------------------------------------------------------ 1. get ready
+  function ready() {
+    const s = view.stage;
+    const start = s === "idle" || s === "stopped";
+    return block(
+      "1. Get ready",
+      { idle: "Not started", starting: "Starting", stopped: "Stopped", ending: "Ending" }[s] || "Open, music paused",
+      view.problems.length
+        ? h("div", { class: "note warn", id: "st-problems" }, h("p", {}, "This box cannot start yet:"), h("ul", {}, view.problems.map((p) => h("li", {}, p))))
+        : null,
+      start
+        ? h(
+            "ol",
+            {},
+            h("li", {}, "Plug the microphone into input 1 on the front of the Master\u2019s 16i16 with an XLR cable. Hydra turns 48V on by itself."),
+            h("li", {}, "Put it at the main seat at ear height, pointing straight up, on a stand."),
+            h("li", {}, "Turn the tweeter amplifier off. It is not needed, and it is the safest."),
+            h("li", {}, "Set the knobs on each subwoofer and its amplifier (table below), then turn the subwoofer amplifiers on."),
+            h("li", {}, "The music stops when you press Start, and comes back with Resume music.")
+          )
+        : null,
+      start ? knobs() : null,
+      h(
+        "div",
+        { class: "btnrow" },
+        start ? button(s === "stopped" ? "Start again" : "Start", () => act("start"), { primary: s === "idle", id: "st-start", off: s === "idle" && view.problems.length > 0 }) : null,
+        view.holding ? button("Resume music", () => act("end"), { primary: s === "stopped", id: "st-end", off: s === "ending" }) : null
+      )
+    );
+  }
+
+  /** Where every knob belongs before the first sweep. Hydra cannot see or turn them. */
+  function knobs() {
+    const rows = [
+      ["Phase knob or switch", "0", "Hydra sets an exact delay instead."],
+      ["Low-pass (crossover) dial", "Off or LFE. If there is no such setting: the highest frequency", "Hydra has its own low-pass. Two in a row cut too much and add delay."],
+      ["Gain or volume", "The same on both subs of a pair, about the middle. Fine setting in step 4", "Hydra can lower a sub, but not raise it above 0 dB."],
+      ["Speaker wires, if the sub has a separate amplifier", "+ to + and \u2212 to \u2212, unless you swapped them on purpose", "Hydra can only turn both subs of a pair around together."],
+      ["Built-in EQ or room correction", "Off", "It would change the sound after Hydra measured it."],
+      ["Auto standby", "Always on, if there is a choice", "A sleeping sub would miss the start of a sweep."],
+      ["DAC volume of the rear DBA sub", "100%, as when it was tuned", "Hydra sets its level."],
+    ];
+    return h(
+      "details",
+      { id: "st-knobs", open: !view.positions[0].done },
+      h("summary", {}, "Starting position of every knob"),
+      h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["Control", "Set it to", "Why"].map((t) => h("th", {}, t)))), h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, c)))))),
+      h("p", { class: "note warn" }, "Turn an amplifier off before you touch its speaker wires. If you change a sub\u2019s low-pass dial, align the main speakers in REW after that, not before.")
+    );
+  }
+
+  // ------------------------------------------------------------------ 2. microphone
+  const meterBox = h("div", { class: "st-meter", id: "st-meter" });
+
+  function meter() {
+    const m = view.meter;
+    if (!m) return clear(meterBox, h("p", { class: "muted small" }, "The level shows here while the session is open."));
+    const pos = Math.max(0, Math.min(100, ((m.peak_dbfs + 70) / 70) * 100));
+    const a = m.advice;
+    clear(
+      meterBox,
+      h("div", { class: "st-scale" }, h("i", { class: `st-level ${a?.state || ""}`, style: `width:${pos}%` }), h("i", { class: "st-zone" })),
+      h("p", { class: "small" }, `Peak ${fixed(m.peak_dbfs, 0)} dB of full scale. `, a ? h("strong", { id: "st-advice" }, a.text) : "Play the noise to set the gain.", a && a.state !== "good" && a.gain ? ` Try ${a.gain} dB.` : "", view.microphone.loudness_known ? ` About ${fixed(m.spl_c, 0)} dB C at the microphone.` : "")
+    );
+  }
+
+  function microphone() {
+    const m = view.microphone;
+    const n = view.noise;
+    const file = h("input", {
+      type: "file",
+      id: "st-cal-file",
+      accept: ".txt,.cal,.frd,text/plain",
+      onchange: async (e) => {
+        const f = e.target.files[0];
+        if (f) await act("calibration-file", { text: await f.text(), name: f.name });
+      },
+    });
+    const shown = h("output", { id: "st-gain-value" }, `${m.gain} dB`);
+    const slider = h("input", {
+      type: "range", id: "st-gain", min: m.min, max: m.max, step: 1, value: m.gain, disabled: !free(),
+      oninput: (e) => { shown.textContent = `${e.target.value} dB`; },
+      onchange: (e) => act("gain", { gain: Number(e.target.value) }),
+    });
+    return block(
+      "2. Microphone",
+      m.file || "No calibration file",
+      h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { class: "field-label" }, "Calibration file"), file)),
+      h("p", { class: "muted small" }, m.file ? `In use: ${m.file}${m.sensitivity !== null ? `, sensitivity ${m.sensitivity} dB` : ""}.` : "Your EMM-6 has its own file from the maker\u2019s site, named after its serial number."),
+      h("p", {}, "Play the noise and press Louder until it is about 75 dB. Then move the gain until the bar ends between the green marks."),
+      h("div", { class: "btnrow" }, noiseSelect(), noiseButton(), button("Quieter", () => act("noise", { target: n.target, drive_db: n.drive_db - 3 }), { id: "st-quieter", off: !n }), button("Louder", () => act("noise", { target: n.target, drive_db: n.drive_db + 3 }), { id: "st-louder", off: !n || n.at_limit })),
+      n?.at_limit ? h("p", { class: "note warn" }, "This is the loudest the test may play. Turn up the sub\u2019s amplifier if it is still too quiet.") : null,
+      h("label", { class: "field st-gain" }, h("span", { class: "field-label" }, "Gain of input 1"), slider, shown),
+      meterBox
+    );
+  }
+
+  let noiseTarget = "";
+  function noiseSelect() {
+    if (!view.targets.some((t) => t.id === noiseTarget)) noiseTarget = view.targets[0]?.id || "";
+    return h("select", { id: "st-noise-target", "aria-label": "Subwoofer for the noise", disabled: !free(), onchange: (e) => { noiseTarget = e.target.value; if (view.noise) act("noise", { target: noiseTarget }); } }, view.targets.map((t) => h("option", { value: t.id, selected: t.id === (view.noise?.target || noiseTarget) }, t.label)));
+  }
+  const noiseButton = () => (view.stage === "noise" ? button("Stop the noise", () => act("noise", { target: null }), { id: "st-noise-off" }) : button("Play noise", () => act("noise", { target: noiseTarget }), { primary: view.stage === "ready", id: "st-noise-on", off: view.stage !== "ready" }));
+
+  // ------------------------------------------------------------------ 3. loudness
+  function loudness() {
+    const n = view.noise;
+    const m = view.microphone;
+    const value = h("input", { type: "number", id: "st-meter-value", min: 40, max: 100, step: 0.5, placeholder: "75", "aria-label": "Sound level meter reading in dB", disabled: !n });
+    const typed = async () => {
+      const asked = Number(value.value);
+      if (!asked) return;
+      const res = await act("meter", { value: asked, sure: false });
+      if (res && res.ok === false) {
+        if (window.confirm(`${res.text}\n\nUse ${asked} dB anyway?`)) await act("meter", { value: asked, sure: true });
+      } else if (res) toast("Loudness set.");
+    };
+    return block(
+      "3. Loudness",
+      m.meter_delta_db !== null ? "Set with your meter" : m.loudness_known ? "From the microphone\u2019s file" : "Not set",
+      h("p", {}, "Set your sound level meter to C and Slow and hold it next to the microphone. With the noise playing at about 75 dB, type what the meter shows."),
+      h("div", { class: "buttons" }, h("label", {}, "The meter shows ", value, " dB "), button("Use this", typed, { id: "st-meter-use", off: !n })),
+      h("p", { class: "muted small" }, `Optional with a calibration file. The sweeps aim for ${view.target_spl} dB and stop by themselves above ${view.limit_spl} dB.`)
+    );
+  }
+
+  // ------------------------------------------------------------------ 4. levels
+  function match() {
+    const m = view.match;
+    const off = !free() || !view.microphone.loudness_known;
+    return block(
+      "4. Match the sub levels",
+      !m ? "Not checked" : !m.complete ? "Partly checked" : m.advice.length ? "Turn a knob" : "Matched",
+      h("p", {}, "Do this before the sweeps. Hydra plays noise on each subwoofer and tells you which gain knob to turn. Turn it, then press Again."),
+      h("div", { class: "btnrow" }, button("Compare all subs", () => act("match", {}), { primary: !m, id: "st-match-all", off })),
+      m
+        ? h(
+            "table",
+            { class: "lt-results", id: "st-levels" },
+            h("thead", {}, h("tr", {}, ["Subwoofer", "Loudness", ""].map((t) => h("th", {}, t)))),
+            h("tbody", {}, m.rows.map((r) => h("tr", {}, h("td", {}, r.label), h("td", {}, `${r.level_db > 0 ? "+" : ""}${fixed(r.level_db)} dB`), h("td", {}, button("Again", () => act("match", { targets: [r.id] }), { off })))))
+          )
+        : null,
+      m ? h("p", { class: "muted small" }, "Compared with the subs that are lined up with the main speakers, at Hydra\u2019s present level settings.") : null,
+      m && m.advice.length ? h("ul", { class: "note warn", id: "st-match-advice" }, m.advice.map((a) => h("li", {}, a))) : null,
+      m && m.complete && !m.advice.length ? h("p", { class: "note", id: "st-match-ok" }, "The levels fit. Mark the knobs with tape and do not touch them again.") : null,
+      view.positions[0].done ? h("p", { class: "note warn" }, "If you turned a knob or swapped a wire after the sweeps, measure again. Hydra cannot notice that by itself.") : null
+    );
+  }
+
+  // ------------------------------------------------------------------ 5. sweeps
+  function sweeps() {
+    const busy = view.stage === "sweeping" && view.progress.length;
+    const done = view.positions.filter((p) => p.done);
+    const lines = (curves?.lines || []).filter((l) => l.position === (done.some((p) => p.id === position) ? position : "seat"));
+    const names = view.positions.find((p) => p.id === position);
+    return block(
+      "5. Sweeps",
+      done.length ? `${done.length} of 3 positions` : "Not measured",
+      view.stale ? h("p", { class: "note warn", id: "st-stale" }, "A subwoofer\u2019s filters were changed after these sweeps. Measure again.") : null,
+      h("p", {}, "Each subwoofer plays by itself, twice. Leave the room or sit still, and close doors and windows."),
+      h("div", { class: "btnrow" }, h("select", { id: "st-position", "aria-label": "Microphone position", disabled: view.stage === "sweeping", onchange: (e) => { position = e.target.value; delete drawn.sweeps; draw(); } }, view.positions.map((p) => h("option", { value: p.id, selected: p.id === position }, `${p.label[0].toUpperCase()}${p.label.slice(1)}${p.done ? " \u2713" : ""}`))), button("Measure all subs", () => act("sweep", { position }), { primary: true, id: "st-sweep", off: !free() || !view.microphone.loudness_known })),
+      !view.microphone.loudness_known ? h("p", { class: "note warn" }, "Load the calibration file or set the loudness first.") : null,
+      h("p", { class: "muted small" }, "The main seat is enough. Two more positions, about 30 cm to each side, make the result hold for a wider area."),
+      busy
+        ? h("ul", { class: "checks", id: "st-progress" }, view.progress.map((p) => h("li", { class: `check ${p.state === "done" ? (p.good === false ? "bad" : "ok") : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.state === "done" ? "\u2713" : p.state === "running" ? "\u25B6" : "\u2013"), h("span", {}, p.label))))
+        : null,
+      names?.done && !busy
+        ? h(
+            "table",
+            { class: "lt-results", id: "st-quality" },
+            h("thead", {}, h("tr", {}, ["Subwoofer", "Both sweeps agree", "Within"].map((t) => h("th", {}, t)))),
+            h("tbody", {}, names.sweeps.map((q) => h("tr", {}, h("td", {}, q.label), h("td", {}, q.good ? "Yes" : h("strong", {}, "No, measure again")), h("td", {}, `${fixed(Math.abs(q.level_diff_db), 2)} dB, ${fixed(Math.abs(q.delay_diff_ms), 2)} ms`))))
+          )
+        : null,
+      lines.length ? bassChart(curves.freqs_hz, lines.map((l, i) => [l.db, COLORS[i % COLORS.length], l.label]), "Measured level of each subwoofer") : null,
+      done.length ? h("div", { class: "btnrow" }, button("Delete all sweeps", () => { if (window.confirm("Delete the saved sweeps? Settings that are already applied stay.")) act("forget", {}); }, { off: view.stage === "sweeping" })) : null
+    );
+  }
+
+  // ------------------------------------------------------------------ 6. result
+  function result() {
+    const r = view.result;
+    const idle = !["sweeping", "starting", "ending", "noise"].includes(view.stage);
+    const measured = view.positions[0].done;
+    const outputs = new Map();
+    for (const t of view.targets) {
+      const id = t.id === "rear" ? "rear" : t.id.replace(/_(left|right)$/, "");
+      if (!outputs.has(id)) outputs.set(id, t.id === "rear" ? t.label : t.label.replace(/ (left|right)$/, ""));
+    }
+    const chosen = () => tune || [...outputs.keys()];
+    const boxes = [...outputs].map(([id, name]) => id === view.anchor ? h("span", { class: "st-check muted" }, `${name} (stays as it is)`) : h("label", { class: "st-check" }, h("input", { type: "checkbox", checked: chosen().includes(id), dataset: { tune: id }, onchange: (e) => { tune = e.target.checked ? [...chosen(), id] : chosen().filter((x) => x !== id); } }), ` ${name}`));
+    const setting = (id, s) => {
+      const two = s.left_ms !== s.right_ms;
+      return h("tr", { dataset: { output: id } }, h("td", {}, r.names[id] || id), h("td", {}, two ? `left ${fixed(s.left_ms, 2)} ms, right ${fixed(s.right_ms, 2)} ms` : `${fixed(s.left_ms, 2)} ms`), h("td", {}, `${s.trim_db > 0 ? "+" : ""}${fixed(s.trim_db)} dB`), h("td", {}, s.inverted ? "Inverted" : "Normal"));
+    };
+    const metric = (name, m) => (m ? h("tr", {}, h("td", {}, name), h("td", {}, fixed(m.unevenness, 2)), h("td", {}, fixed(m.late_db))) : null);
+    return block(
+      "6. Result",
+      view.applied ? "Applied" : r ? "Found, not applied" : "",
+      !measured ? h("p", { class: "muted" }, "Measure at the main seat first.") : [
+        h("p", {}, "Choose what Hydra may change. The sub output that is lined up with the main speakers always keeps its delay."),
+        h("div", { class: "btnrow" }, boxes),
+        h("div", { class: "btnrow" },
+          h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-cuts", checked: cuts, onchange: (e) => { cuts = e.target.checked; } }), " Also propose EQ cuts (3 at most, never boosts)"),
+          view.mains.length ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-use-mains", checked: useMains, onchange: (e) => { useMains = e.target.checked; } }), " Include the main speakers\u2019 REW sweeps") : null),
+        view.profiles.length ? h("label", { class: "field" }, h("span", { class: "field-label" }, "For DSP profile"), h("select", { id: "st-profile", onchange: (e) => { profile = e.target.value; } }, view.profiles.map((p) => h("option", { value: p.active ? "" : p.id, selected: (p.active ? "" : p.id) === profile }, `${p.name}${p.active ? " (in use)" : ""}`)))) : null,
+        h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
+      ],
+      r
+        ? [
+            r.profile_id ? h("p", { class: "note" }, "These settings are for a profile that is not in use now.") : null,
+            r.warnings.map((w) => h("p", { class: "note warn" }, w)),
+            h("table", { class: "lt-results", id: "st-settings" }, h("thead", {}, h("tr", {}, ["Output", "Delay", "Level", "Polarity"].map((t) => h("th", {}, t)))), h("tbody", {}, Object.entries(r.settings).map(([id, s]) => setting(id, s)))),
+            r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
+            h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness (22\u201355 Hz)", "Late bass (dB)"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
+            h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better."),
+            bassChart(r.curves.freqs_hz, [[r.curves.now, "#8b949e", "Now"], [r.curves.predicted, "#39c5cf", "With these settings"]], "Bass at the seat now and with the settings that were found"),
+            r.alternative_rear ? h("p", { class: "note" }, `The rear sub would also score well with normal polarity (${r.alternative_rear.left_ms} ms, ${r.alternative_rear.trim_db} dB), but then it is no longer a bass array. It is not applied from here.`) : null,
+            h("div", { class: "btnrow" }, button("Apply", async () => { const res = await act("apply"); if (res) toast(res.warning || "Applied. Undo brings the old settings back.", res.warning ? "error" : "info"); }, { primary: true, id: "st-apply", off: !idle })),
+          ]
+        : null,
+      view.applied || view.can_undo
+        ? h("div", { class: "btnrow st-after" }, button("Undo", async () => { const res = await act("undo"); if (res) toast(res.warning || "The old settings are back."); }, { id: "st-undo", off: !view.can_undo || !idle }), button("Check with a sweep", () => act("check"), { id: "st-check", off: view.stage !== "ready" || Boolean(view.applied?.profile_id) }), h("span", { class: "muted small" }, "The check plays all subs together. The session must be open."))
+        : null,
+      view.check ? h("p", { class: view.check.matches ? "note" : "note warn", id: "st-check-result" }, view.check.matches ? `It matches: left within ${view.check.left.difference_db} dB and right within ${view.check.right.difference_db} dB of what was worked out.` : `It does not match (left ${view.check.left.difference_db} dB, right ${view.check.right.difference_db} dB apart). Was the microphone or an amplifier\u2019s level moved? Measure again, or press Undo.`) : null
+    );
+  }
+
+  // ------------------------------------------------------------------ 7. REW
+  const selects = {};
+  for (const [id, label] of [["cmp", "REW sweep of this sub"], ["left", "Left main speaker"], ["right", "Right main speaker"], ["sub", "The sub that was measured both ways"]]) {
+    selects[id] = h("select", { id: `st-rew-${id}`, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
+  }
+  const rewOut = h("div", { id: "st-rew-out" });
+  const connector = createRewConnector({ idPrefix: "st-rew", onLoaded: (list) => Object.values(selects).forEach((s) => populateRewSelect(s, list)) });
+
+  function rew() {
+    const seat = view.positions[0];
+    if (!seat.done) return null;
+    const subs = (id) => h("select", { id, "aria-label": "Subwoofer" }, seat.sweeps.map((q) => h("option", { value: q.id }, q.label)));
+    const which = subs("st-rew-which");
+    const both = subs("st-rew-both");
+    const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
+    const url = () => connector.getUrl();
+    return block(
+      "7. REW (optional)",
+      view.rew_sent ? `${view.rew_sent} sweeps sent` : "",
+      h("p", {}, "Works with the free version of REW. Open REW on the theater PC, Preferences, API, Start."),
+      connector.el,
+      h("div", { class: "btnrow" }, button("Send Hydra\u2019s sweeps to REW", async () => { const res = await act("rew/send", { rew_url: url() }); if (res) toast(`${res.sent} sweeps sent to REW.`); }, { id: "st-rew-send" })),
+      h("details", {}, h("summary", {}, "Compare one sub with a REW sweep"), h("p", { class: "muted small" }, "Sweep one sub by hand in REW, with Room EQ off and the microphone in the same place."), h("div", { class: "fields" }, field("Subwoofer", which), field("REW sweep of it", selects.cmp)), h("div", { class: "btnrow" }, button("Compare", async () => {
+        const res = await act("rew/compare", { rew_url: url(), uuid: selects.cmp.value, target: which.value });
+        if (res) clear(rewOut, h("p", { class: res.matches ? "note" : "note warn" }, res.matches ? `They match: at most ${fixed(res.worst_db)} dB apart between 20 and 100 Hz.` : `They are up to ${fixed(res.worst_db)} dB apart between 20 and 100 Hz. Same microphone place, and only this sub playing?`));
+      }, { id: "st-rew-compare" }))),
+      h("details", {}, h("summary", {}, "Add your main speaker sweeps"), h("p", { class: "muted small" }, "Take three sweeps by hand in REW with the acoustic timing reference and Room EQ off: left main speaker without subs, right main speaker without subs, and one subwoofer alone. 15 to 300 Hz is enough. Keep the level, the microphone and the reference speaker the same for all three. The tweeter amplifier must be on for REW\u2019s timing chirp; turn it off again before Hydra\u2019s sweeps. That sub ties REW\u2019s time and level to Hydra\u2019s, so the search also sees the main speakers."), h("div", { class: "fields" }, field("Left main speaker", selects.left), field("Right main speaker", selects.right), field("Subwoofer alone", selects.sub), field("Which subwoofer that is", both)), h("div", { class: "btnrow" }, button("Add them", async () => {
+        const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value });
+        if (res) toast(res.warnings?.[0] || "The main speakers are included now.");
+      }, { id: "st-rew-mains" })), view.bridge ? h("p", { class: "note" }, "Main speaker sweeps are included.") : null),
+      rewOut
+    );
+  }
+
+  const onKey = (e) => {
+    if (e.key === "Escape" && view?.holding && view.stage !== "stopped") {
+      e.preventDefault();
+      stop();
+    }
+  };
+  document.addEventListener("keydown", onKey);
+  poll();
+  let timer = null;
+  const loop = async () => {
+    await poll();
+    if (!gone) timer = setTimeout(loop, open() || view?.running ? 500 : 2000);
+  };
+  timer = setTimeout(loop, 500);
+  return () => {
+    gone = true;
+    clearTimeout(timer);
+    document.removeEventListener("keydown", onKey);
+    // Leaving the page while something plays: stop now, not after the 15 seconds.
+    if (view && ["noise", "sweeping", "starting"].includes(view.stage)) api(`${BASE}/stop`, { method: "POST", body: {} }).catch(() => {});
+  };
+}

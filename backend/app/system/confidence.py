@@ -209,8 +209,9 @@ def run_loop(stats: LoopStats, seconds: float, stop: threading.Event) -> None:
 class AudioHold:
     """Stops playback for a test and puts it back. Settings are not touched."""
 
-    def __init__(self, state) -> None:
+    def __init__(self, state, what: str = "a confidence test") -> None:
         self.state = state
+        self.what = what
         self.held = False
 
     def file(self) -> Path:
@@ -247,7 +248,7 @@ class AudioHold:
             with followers_left_alone(self.state):
                 await routes.toggle_usb_input_routing(routes.USBInputToggleRequest(active=True), self._request())
         if saved["profile"] and self.state.config_store.get().profiles.active_id != saved["profile"]:
-            await self.state.profile_switcher.activate(saved["profile"], "after a confidence test")
+            await self.state.profile_switcher.activate(saved["profile"], f"after {self.what}")
         self.file().unlink()
 
     async def release(self) -> None:
@@ -263,9 +264,9 @@ class AudioHold:
             if cfg.multichannel.enabled:
                 await sync_multichannel_runtime(self.state, cfg)
             await self.put_back()
-            logger.info("Confidence test: playback is back")
+            logger.info("Playback is back after %s", self.what)
         except Exception:
-            logger.exception("Confidence test: playback could not be restarted; restart Hydra Sound")
+            logger.exception("Playback could not be restarted after %s; restart Hydra Sound", self.what)
 
 
 # ---------------------------------------------------------------- ADAT
@@ -413,7 +414,7 @@ async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
     leader, follower, held = folder / LEADER_RESTORE, folder / FOLLOWER_RESTORE, AudioHold(state)
     if not (leader.is_file() or follower.is_file() or held.file().is_file()):
         return
-    logger.warning("Confidence test: an ADAT test was interrupted; putting your setup back")
+    logger.warning("A test was interrupted; putting your setup back")
     for attempt in range(tries):
         await asyncio.sleep(pause)
         try:
@@ -505,6 +506,9 @@ class ConfidenceRunner:
         """``follower``: anything with ``name``, ``ip`` and ``port``."""
         if self.running:
             raise RuntimeError("A confidence test is already running.")
+        measure = getattr(self.state, "measure_session", None)
+        if test == "adat" and measure is not None and measure.hold is not None:
+            raise RuntimeError("Subwoofer Tuning is open. Press Resume music there first.")
         self._stop = threading.Event()
         self._started = time.monotonic()
         self.lines.clear()

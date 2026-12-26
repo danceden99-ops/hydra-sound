@@ -114,6 +114,9 @@ class LatencyTest:
             return "A speaker crossover is set up on this box. The test plays full-range sound, which could damage a tweeter, so it is blocked."
         if cfg.system.node_role == "slave_dba":
             return "This box is a rear DBA node. Run the test on the box that plays the front speakers."
+        measure = getattr(self.state, "measure_session", None)
+        if measure is not None and measure.hold is not None:
+            return "Subwoofer Tuning is open. Press Resume music there first."
         return ""
 
     def start(self, step: str, meter: dict, tested: dict) -> None:

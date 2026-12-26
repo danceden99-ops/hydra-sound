@@ -1,0 +1,375 @@
+"""Finds subwoofer delays, levels, polarity and EQ cuts from one measurement of each sub.
+
+Every sub was measured by itself, so the bass at the seat for any settings is a sum that can be
+worked out: each sub's response, moved, scaled and turned around in software. The settings are
+scored the way the DBA optimizer does it: how even the bass is, and how much of it still rings after
+the direct sound. The output that is lined up with the main speakers (the anchor) never moves.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+
+from app.audio.dba_optimizer import BAND_HZ, DECAY_WEIGHT, Impulse, _curve, _Grid
+from app.audio.eq import biquad_magnitude_db
+
+DELAY_MAX_MS = 45.0
+SUB_TRIM_DB = (-12.0, 0.0)  # relative to the level it was measured at
+REAR_TRIM_DB = (-6.0, 6.0)
+LEVEL_REWARD = 0.04  # score points per dB of bass level, so that no sub is simply turned down
+CLEARLY = 0.2  # normal rear polarity must be this much better to be mentioned
+NEAR = 0.1
+WORST_WEIGHT = 0.5  # with several subs to set: how much the worst seat or side counts extra
+CUT_RANGE_HZ = (22.0, 75.0)
+MAX_CUTS = 3
+MAX_CUT_DB = 9.0
+
+
+@dataclass(frozen=True)
+class Group:
+    """What can be set for one sub output (or the rear sub)."""
+
+    id: str
+    left_ms: float = 0.0  # delay of its left (or only) speaker
+    right_ms: float = 0.0
+    trim_db: float = 0.0
+    inverted: bool = False
+    # What may be searched. ``split``: left and right each have their own delay.
+    free: bool = False
+    split: bool = True
+    turn: bool = True  # polarity may be changed
+    trim_range: tuple[float, float] = SUB_TRIM_DB
+
+
+@dataclass
+class Model:
+    """Measured spectra and how they add up."""
+
+    grid: _Grid
+    spectra: list[dict[str, np.ndarray]]  # per microphone position: target -> spectrum
+    shares: dict[str, tuple[float, float]]  # target -> part of a left and a right sound
+    owner: dict[str, tuple[str, str]]  # target -> (group, side)
+    measured: dict[str, Group]  # the settings each group was measured with
+    mains: list[dict[str, np.ndarray]] = field(default_factory=list)  # per position: side -> spectrum
+
+    def sides(self, groups: dict[str, Group], bins=None) -> list[np.ndarray]:
+        f = self.grid.f if bins is None else self.grid.f[bins]
+        factor = {}
+        for t, (gid, side) in self.owner.items():
+            g, m = groups.get(gid), self.measured[gid]
+            if g is None:
+                continue
+            ms = (g.right_ms - m.right_ms) if side == "right" else (g.left_ms - m.left_ms)
+            sign = -1.0 if g.inverted != m.inverted else 1.0
+            factor[t] = sign * 10 ** ((g.trim_db - m.trim_db) / 20) * np.exp(-2j * np.pi * f * ms / 1000)
+        out = []
+        for i, at in enumerate(self.spectra):
+            for s, side in enumerate(("left", "right")):
+                total = np.zeros(len(f), complex)
+                for t, fac in factor.items():
+                    if t in at:
+                        total += self.shares[t][s] * fac * (at[t] if bins is None else at[t][bins])
+                if i < len(self.mains) and side in self.mains[i]:
+                    total += self.mains[i][side] if bins is None else self.mains[i][side][bins]
+                out.append(total)
+        return out
+
+
+def build(positions: list[dict[str, Impulse]], shares, owner, measured, mains: list[dict[str, Impulse]] | None = None) -> Model:
+    fs = next(iter(positions[0].values())).fs
+    grid = _Grid(fs)
+    return Model(
+        grid,
+        [{t: grid.spectrum(ir) for t, ir in p.items()} for p in positions],
+        shares,
+        owner,
+        measured,
+        [{s: grid.spectrum(ir) for s, ir in p.items()} for p in mains or []],
+    )
+
+
+def _level(grid: _Grid, s: np.ndarray) -> float:
+    return float(10 * np.log10(np.mean(np.abs(s) ** 2) + 1e-30))
+
+
+def metrics(model: Model, groups: dict[str, Group]) -> dict[str, float]:
+    sums = model.sides(groups)
+    grid = model.grid
+    uneven = [grid.unevenness(s) for s in sums]
+    return {
+        "unevenness": float(np.mean(uneven)),
+        "worst": float(np.max(uneven)),
+        "late_db": float(np.mean([grid.late_db(s) for s in sums])),
+        "level_db": float(np.mean([_level(grid, s[grid.score_bins]) for s in sums])),
+    }
+
+
+def _boost(groups: dict[str, Group]) -> float:
+    return sum(max(0.0, g.trim_db) for g in groups.values()) * 0.02
+
+
+def _quick(model: Model, groups: dict[str, Group]) -> float:
+    """Unevenness and level only: fast enough for thousands of guesses."""
+    grid = model.grid
+    sums = model.sides(groups, grid.score_bins)
+    uneven = [float(np.std(10 * np.log10(grid.smooth @ (np.abs(s) ** 2) + 1e-30))) for s in sums]
+    level = sum(_level(grid, s) for s in sums) / len(sums)
+    mean = sum(uneven) / len(uneven)
+    return mean + _worst(groups) * (max(uneven) - mean) - LEVEL_REWARD * level + _boost(groups)
+
+
+def _worst(groups: dict[str, Group]) -> float:
+    """The rear sub alone is searched exactly as the DBA optimizer does it."""
+    return WORST_WEIGHT if any(g.free and gid != "rear" for gid, g in groups.items()) else 0.0
+
+
+def _full(model: Model, groups: dict[str, Group]) -> float:
+    m = metrics(model, groups)
+    return m["unevenness"] + _worst(groups) * (m["worst"] - m["unevenness"]) + DECAY_WEIGHT * m["late_db"] - LEVEL_REWARD * m["level_db"] + _boost(groups)
+
+
+def _moves(g: Group, ms: float, db: float) -> list[Group]:
+    """Small changes to one group that stay inside its limits."""
+    out = []
+    for d in (-ms, ms):
+        out.append(replace(g, left_ms=g.left_ms + d, right_ms=g.right_ms + d))
+        if g.split:
+            out += [replace(g, left_ms=g.left_ms + d), replace(g, right_ms=g.right_ms + d)]
+    out += [replace(g, trim_db=g.trim_db + d) for d in (-db, db)]
+    if g.turn:
+        out.append(replace(g, inverted=not g.inverted))
+    return [x for x in out if _allowed(x)]
+
+
+def _allowed(g: Group) -> bool:
+    lo, hi = g.trim_range
+    return 0.0 <= min(g.left_ms, g.right_ms) and max(g.left_ms, g.right_ms) <= DELAY_MAX_MS and lo - 1e-9 <= g.trim_db <= hi + 1e-9
+
+
+def _guess(g: Group, rng: np.random.Generator) -> Group:
+    left = float(rng.uniform(0, DELAY_MAX_MS))
+    right = float(np.clip(left + rng.normal(0, 6), 0, DELAY_MAX_MS)) if g.split else left + g.right_ms - g.left_ms
+    if not 0 <= right <= DELAY_MAX_MS:
+        left, right = g.left_ms, g.right_ms
+    lo, hi = g.trim_range
+    return replace(g, left_ms=left, right_ms=right, trim_db=float(rng.uniform(max(lo, hi - 8), hi)), inverted=bool(rng.integers(2)) if g.turn else g.inverted)
+
+
+def _refine(model: Model, groups: dict[str, Group], score, steps) -> tuple[float, dict[str, Group]]:
+    best, now = score(model, groups), dict(groups)
+    for ms, db in steps:
+        for _round in range(60):
+            tries = [(gid, x) for gid, g in now.items() if g.free for x in _moves(g, ms, db)]
+            scored = [(score(model, {**now, gid: x}), i) for i, (gid, x) in enumerate(tries)]
+            if not scored or min(scored)[0] >= best - 1e-4:
+                break
+            best, i = min(scored)
+            now[tries[i][0]] = tries[i][1]
+    return best, now
+
+
+def search(model: Model, groups: dict[str, Group], guesses: int = 3000, seed: int = 1) -> tuple[float, dict[str, Group]]:
+    """The best settings found for the groups marked ``free``. ``groups`` is the starting point."""
+    free = [gid for gid, g in groups.items() if g.free]
+    if not free:
+        return _full(model, groups), dict(groups)
+    rng = np.random.default_rng(seed)
+    pool = [groups] + [{**groups, **{gid: _guess(groups[gid], rng) for gid in free}} for _ in range(guesses)]
+    scores = [_quick(model, p) for p in pool]
+    ranked = sorted(range(len(pool)), key=scores.__getitem__)
+    starts = [pool[i] for i in dict.fromkeys([0, *ranked[:10]])]
+    rough = sorted((_refine(model, s, _quick, ((2.0, 2.0), (0.5, 1.0))) for s in starts), key=lambda r: r[0])
+    finals = [_refine(model, s, _full, ((1.0, 1.0), (0.25, 0.5))) for s in [groups, *(r[1] for r in rough[:4])]]
+    return min(finals, key=lambda r: r[0])
+
+
+def _tidy(g: Group, floor_trim: float) -> Group:
+    return replace(g, left_ms=round(g.left_ms, 2), right_ms=round(g.right_ms, 2), trim_db=round(max(floor_trim, g.trim_db) * 2) / 2) if g.free else g
+
+
+def delay_range(model: Model, groups: dict[str, Group], gid: str) -> list[float]:
+    """How far this group's delay can move with nearly the same result."""
+    g, best = groups[gid], _full(model, groups)
+    ends = []
+    for step in (-0.25, 0.25):
+        shift = 0.0
+        while abs(shift) < 8:
+            x = replace(g, left_ms=g.left_ms + shift + step, right_ms=g.right_ms + shift + step)
+            if not _allowed(x) or _full(model, {**groups, gid: x}) > best + NEAR:
+                break
+            shift += step
+        ends.append(round(g.left_ms + shift, 2))
+    return ends
+
+
+# ------------------------------------------------------------------ EQ cuts
+
+
+def find_cuts(model: Model, groups: dict[str, Group], count: int) -> list[dict[str, float]]:
+    """Up to ``count`` cuts for peaks that every seat and side has. The same cuts go on every sub, so the
+    sum changes by exactly the cut and the timing stays right."""
+    grid = model.grid
+    centres = CUT_RANGE_HZ[0] * 2 ** np.arange(0, math.log2(CUT_RANGE_HZ[1] / CUT_RANGE_HZ[0]), 1 / 24)
+    sums = model.sides(groups)
+    curves = np.array([[10 * np.log10(np.mean(np.abs(s[(grid.f >= c / 2 ** (1 / 24)) & (grid.f < c * 2 ** (1 / 24))]) ** 2) + 1e-30) for c in centres] for s in sums])
+    # Cut only what is a peak everywhere: the average, but no more than the least affected seat needs.
+    ref = np.median(curves, axis=1, keepdims=True)
+    over = np.minimum((curves - ref).mean(axis=0), (curves - ref).min(axis=0) + 3.0)
+    cuts: list[dict[str, float]] = []
+    for _ in range(count):
+        i = int(np.argmax(over))
+        if over[i] < 2.5:
+            break
+        depth = -round(min(MAX_CUT_DB, over[i] - 0.5) * 2) / 2
+        q = min((2.0, 3.0, 4.0, 6.0, 8.0), key=lambda q, i=i, d=depth: float(np.sum(np.maximum(over + _bell(centres, centres[i], d, q), 0) ** 2 + 2 * np.minimum(over + _bell(centres, centres[i], d, q) - np.minimum(over, 0), 0) ** 2)))
+        cuts.append({"freq": round(float(centres[i]), 1), "gain": depth, "q": q})
+        over = over + _bell(centres, centres[i], depth, q)
+    return cuts
+
+
+def _bell(f: np.ndarray, centre: float, gain: float, q: float) -> np.ndarray:
+    return np.array(biquad_magnitude_db("Peaking", float(centre), gain, q, f))
+
+
+def cut_response(f: np.ndarray, cuts: list[dict], fs: float = 96000.0) -> np.ndarray:
+    """The cuts as a complex factor (what CamillaDSP's biquads do)."""
+    z = np.exp(-2j * np.pi * f / fs)
+    h = np.ones(len(f), complex)
+    for c in cuts:
+        a, w = 10 ** (c["gain"] / 40), 2 * math.pi * c["freq"] / fs
+        alpha = math.sin(w) / (2 * c["q"])
+        num = (1 + alpha * a) - 2 * math.cos(w) * z + (1 - alpha * a) * z**2
+        den = (1 + alpha / a) - 2 * math.cos(w) * z + (1 - alpha / a) * z**2
+        h *= num / den
+    return h
+
+
+# ------------------------------------------------------------------ the whole job
+
+
+def optimize(model: Model, now: dict[str, Group], anchor: str, cuts: int = MAX_CUTS, any_rear_polarity: bool = False) -> dict[str, Any]:
+    """``now``: the settings in use; groups marked ``free`` are searched."""
+    warnings: list[str] = []
+    best_score, best = search(model, now)
+    best = {gid: _tidy(g, g.trim_range[0]) for gid, g in best.items()}
+    alternative = None
+    rear = now.get("rear")
+    if rear is not None and rear.free and not any_rear_polarity:
+        other_score, other = search(model, {**best, "rear": replace(best["rear"], inverted=not best["rear"].inverted)}, guesses=600)
+        if other_score < best_score - CLEARLY:
+            alternative = _view(_tidy(other["rear"], REAR_TRIM_DB[0]))
+    before, after = metrics(model, now), metrics(model, best)
+    if _full(model, now) <= _full(model, best) + 0.02:
+        warnings.append("The settings in use are already about as good as the best that was found.")
+    for gid, g in best.items():
+        if not g.free:
+            continue
+        if min(g.left_ms, g.right_ms) <= 0.01 and gid != "rear":
+            warnings.append(f"{{{gid}}} would need to play earlier than it can (its delay is 0 ms).")
+        if g.trim_db in g.trim_range:
+            top = g.trim_db == g.trim_range[1]
+            if gid == "rear" or not top:
+                warnings.append(f"{{{gid}}}: the best level is at the {'top' if top else 'bottom'} of the range searched.")
+    grid = model.grid
+    found: list[dict[str, float]] = []
+    sums = model.sides(best)
+    even = after["unevenness"]
+    for cut in find_cuts(model, best, cuts) if cuts > 0 else []:
+        h = cut_response(grid.f, [*found, cut])
+        value = float(np.mean([grid.unevenness(s * h) for s in sums]))
+        if value < even - 0.1:  # keep only what really helps
+            found, even = [*found, cut], value
+    alone = {anchor: now[anchor]}
+    h = cut_response(grid.f, found)
+    bins, smooth = grid._smoothing(16.0, 150.0, per_octave=24)
+    lines = {
+        "freqs_hz": [round(float(16.0 * 2 ** (i / 24)), 1) for i in range(smooth.shape[0])],
+        "anchor": _curve(grid, model.sides(alone), bins, smooth),
+        "now": _curve(grid, model.sides(now), bins, smooth),
+        "predicted": _curve(grid, [s * h for s in sums], bins, smooth),
+    }
+    final = [s * h for s in sums]
+    return {
+        "settings": {gid: {**_view(g), "delay_range_ms": delay_range(model, best, gid)} for gid, g in best.items() if g.free},
+        "cuts": found,
+        "metrics": {
+            "anchor": _rounded(metrics(model, alone)),
+            "now": _rounded(before),
+            "timing": _rounded(after),
+            "predicted": _rounded({"worst": max(grid.unevenness(s) for s in final), "unevenness": float(np.mean([grid.unevenness(s) for s in final])), "late_db": float(np.mean([grid.late_db(s) for s in final])), "level_db": float(np.mean([_level(grid, s[grid.score_bins]) for s in final]))}),
+        },
+        "alternative_rear": alternative,
+        "curves": lines,
+        "warnings": warnings,
+        "band_hz": list(BAND_HZ),
+    }
+
+
+def _view(g: Group) -> dict[str, Any]:
+    return {"left_ms": g.left_ms, "right_ms": g.right_ms, "trim_db": g.trim_db, "inverted": g.inverted}
+
+
+def _rounded(m: dict[str, float]) -> dict[str, float]:
+    return {k: round(v, 2) for k, v in m.items()}
+
+
+def predict(model: Model, groups: dict[str, Group], cuts: list[dict], side: str, position: int = 0) -> np.ndarray:
+    """The expected spectrum at one seat for a left or right sound."""
+    return model.sides(groups)[2 * position + (side == "right")] * cut_response(model.grid.f, cuts)
+
+
+def check(model: Model, expected: np.ndarray, measured: Impulse) -> dict[str, Any]:
+    """Does a sweep of all subs together match what was worked out? In dB, 22-55 Hz."""
+    grid = model.grid
+    got = grid.spectrum(measured)
+    bins, smooth = grid._smoothing(*BAND_HZ, per_octave=12)
+    a, b = np.array(_curve(grid, [expected], bins, smooth)), np.array(_curve(grid, [got], bins, smooth))
+    diff = float(np.sqrt(np.mean((a - b) ** 2)))
+    return {"difference_db": round(diff, 2), "matches": diff <= 2.0, "unevenness": round(grid.unevenness(got), 2), "expected_unevenness": round(grid.unevenness(expected), 2)}
+
+
+# ------------------------------------------------------------------ joining with REW sweeps
+
+
+def bridge(ours: Impulse, rew: Impulse, band: tuple[float, float] = (30.0, 90.0)) -> dict[str, float]:
+    """The same sub measured by Hydra and by REW: how REW's time and level relate to Hydra's."""
+    from app.measure.sweep import spectrum
+
+    f, a = spectrum(ours)
+    f2, b = spectrum(rew)
+    b = np.interp(f, f2, b.real) + 1j * np.interp(f, f2, b.imag)
+    use = (f >= band[0]) & (f <= band[1])
+    f, a, b = f[use], a[use], b[use]
+    level = 10 * math.log10(float(np.sum(np.abs(b) ** 2) / np.sum(np.abs(a) ** 2)))
+    taus = np.arange(-250.0, 250.0, 0.05)
+    cross = b * np.conj(a)
+    fits = np.real(np.exp(2j * np.pi * np.outer(taus / 1000, f)) @ cross) / np.sum(np.abs(cross))
+    i = int(np.argmax(np.abs(fits)))
+    return {"level_db": round(level, 3), "delay_ms": round(float(taus[i]), 2), "inverted": bool(fits[i] < 0), "match": round(float(abs(fits[i])), 3)}
+
+
+def through_bridge(rew: Impulse, b: dict[str, float]) -> Impulse:
+    """A REW sweep moved to Hydra's time and level."""
+    sign = -1.0 if b["inverted"] else 1.0
+    return Impulse(rew.data * sign * 10 ** (-b["level_db"] / 20), rew.fs, rew.t0 - b["delay_ms"] / 1000)
+
+
+def resample(ir: Impulse, fs: float, t0: float, length: int) -> Impulse:
+    """An impulse response at another rate and start time, bass only (nothing above 0.45 of the new rate)."""
+    n = 1 << math.ceil(math.log2(max(len(ir.data), length * ir.fs / fs) * 1.5))
+    f = np.fft.rfftfreq(n, 1 / ir.fs)
+    top = 0.45 * fs
+    keep = f <= top
+    h = np.fft.rfft(ir.data, n)[keep] * np.exp(-2j * np.pi * f[keep] * ir.t0)
+    m = 1 << math.ceil(math.log2(length * 1.5))
+    g = np.fft.rfftfreq(m, 1 / fs)
+    # Interpolate around the pulse, not around time zero, or fast phase turns would be lost.
+    peak = ir.t0 + int(np.argmax(np.abs(ir.data))) / ir.fs
+    h = h * np.exp(2j * np.pi * f[keep] * peak)
+    out = np.interp(g, f[keep], h.real, right=0) + 1j * np.interp(g, f[keep], h.imag, right=0)
+    out *= np.clip((top - g) / (0.1 * top), 0, 1) * np.exp(-2j * np.pi * g * (peak - t0))
+    return Impulse(np.fft.irfft(out, m)[:length], fs, t0)

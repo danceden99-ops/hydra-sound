@@ -215,3 +215,45 @@ class REWClient:
             "spl": [spl[i] for i in keep],
             "phase": [phase[i] for i in keep],
         }
+
+    # ------------------------------------------------------- writing (REW without a Pro licence)
+    # Only what is listed here is ever sent. Starting a measurement is a Pro function and is not
+    # in the list on purpose; Hydra makes its own sweeps.
+
+    async def import_impulse_response(self, title: str, samples, sample_rate: float, start_time: float, spl_offset: float = 0.0) -> str:
+        """Add an impulse response as a new measurement and return its uuid."""
+        import asyncio
+
+        import httpx
+        import numpy as np
+
+        payload = {
+            "identifier": title,
+            "startTime": float(start_time),
+            "sampleRate": float(sample_rate),
+            "splOffset": float(spl_offset),
+            "applyCal": False,
+            "data": base64.b64encode(np.asarray(samples, ">f4").tobytes()).decode("ascii"),
+        }
+        before = {str(m.get("uuid")) for m in await self.list_measurements()}
+        async with httpx.AsyncClient(timeout=max(30.0, self.timeout)) as client:
+            res = await client.post(f"{self.base_url}/import/impulse-response-data", json=payload)
+            res.raise_for_status()
+        for _ in range(20):  # REW answers before the import is finished
+            for m in await self.list_measurements():
+                if str(m.get("uuid")) not in before and str(m.get("title")) == title:
+                    return str(m["uuid"])
+            await asyncio.sleep(0.25)
+        raise ValueError("REW accepted the measurement but does not show it")
+
+    async def delete_own(self, uuid: str, title_start: str = "Hydra ") -> bool:
+        """Delete a measurement that Hydra sent earlier; anything else is left alone."""
+        import httpx
+
+        row = next((m for m in await self.list_measurements() if str(m.get("uuid")) == uuid), None)
+        if row is None or not str(row.get("title") or "").startswith(title_start):
+            return False
+        async with httpx.AsyncClient(timeout=max(6.0, self.timeout)) as client:
+            res = await client.delete(f"{self.base_url}/measurements/{uuid}")
+            res.raise_for_status()
+        return True
