@@ -24,6 +24,7 @@ const VIEWS = {
   "listen/flow": () => import("./views/listen/flow.js"),
   "listen/now-playing": () => import("./views/listen/now-playing.js"),
   "calibrate/plan": () => import("./views/calibrate/plan.js"),
+  "calibrate/rew": () => import("./views/calibrate/rew-sweeps.js"),
   "calibrate/dba": () => import("./views/calibrate/dba-wizard.js"),
   "calibrate/sub-tuning": () => import("./views/calibrate/sub-tuning.js"),
   "calibrate/room-eq": () => import("./views/calibrate/room-eq-wizard.js"),

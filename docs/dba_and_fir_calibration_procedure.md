@@ -21,6 +21,7 @@ When running both **Rear DBA** and **Front Room EQ (DecayCore FIR)** in Hydra So
 
 ### Phase 1 — Calibrate DBA (Room EQ = Bypassed)
 1. Open **Calibrate → DBA wizard**. Step 3 (Prepare) bypasses **Room EQ** so measurements have zero FIR latency or pre-EQ, and keeps it bypassed for Phase 2. Hydra records what it changed and puts it back (Calibration plan → *Temporarily changed*).
+   > **Tip:** with **Calibrate → REW Sweeps → Follow REW** on, Hydra checks REW's settings before you press Start, and each new sweep appears in the DBA Wizard by itself.
 2. Capture your bass sweeps (`15–250 Hz`) in REW:
    - **Front Left + Front Subs**
    - **Front Right + Front Subs**

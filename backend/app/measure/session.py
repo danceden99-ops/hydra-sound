@@ -1302,9 +1302,9 @@ class Session:
         return {"ok": True, "sent": len(self.settings["rew_uuids"]), "replaced": gone}
 
     async def _from_rew(self, url: str, wanted: dict[str, str]) -> tuple[dict[str, Impulse], list[str]]:
-        from app.audio.rew_client import REWClient, normalize_rew_base_url
+        from app.audio.rew_link import source
 
-        client = REWClient(normalize_rew_base_url(url))
+        client = source(self.state, url)
         payloads = {name: await client.get_impulse_response(uuid) for name, uuid in wanted.items()}
         self.settings["rew_url"] = url
         self._save()

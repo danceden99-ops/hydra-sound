@@ -20,10 +20,11 @@ from app.api.confidence import peer_router as confidence_peer_router
 from app.api.confidence import router as confidence_router
 from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
+from app.api.rew_link import router as rew_link_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
-from app.audio import dac_watch, equipment
+from app.audio import dac_watch, equipment, rew_link
 from app.audio.camilladsp import (
     CamillaDSPManager,
     check_dba_tee_runtime,
@@ -43,6 +44,7 @@ from app.audio.hotplug import (
 from app.audio.pipeline import AudioPipelineManager
 from app.audio.profiles import status as dsp_profile_status
 from app.config import ConfigStore
+from app.features import feature_available
 from app.ir.controller import IRManager
 from app.measure.session import recover as recover_measure
 from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
@@ -239,6 +241,8 @@ async def lifespan(app: FastAPI):
     measure_recovery = asyncio.create_task(recover_measure(app.state))
     equipment_task = asyncio.create_task(equipment.run(app.state))
     dac_task = asyncio.create_task(dac_watch.run(config_store.get))
+    app.state.rew_link = None  # one per event loop
+    rew_task = asyncio.create_task(rew_link.get(app.state).run()) if feature_available(config_store.get(), "rew_link") else None
 
     from app.network.home_assistant import HomeAssistantPusher
 
@@ -631,6 +635,8 @@ async def lifespan(app: FastAPI):
         await app.state.measure_session.shutdown()
     equipment_task.cancel()
     dac_task.cancel()
+    if rew_task is not None:
+        rew_task.cancel()
     if getattr(app.state, "confidence_runner", None) is not None:
         await app.state.confidence_runner.shutdown()
     if getattr(app.state, "confidence_adat_echo", None) is not None:
@@ -692,6 +698,7 @@ app.include_router(layouts_router)
 app.include_router(audio_path_router)
 app.include_router(confidence_router)
 app.include_router(measure_router)
+app.include_router(rew_link_router)
 app.include_router(confidence_peer_router)
 
 

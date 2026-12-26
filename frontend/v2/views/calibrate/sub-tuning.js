@@ -4,7 +4,7 @@
 import { api, get, post } from "../../core/api.js";
 import { bassChart } from "../../core/bass-chart.js";
 import { clear, h, toast } from "../../core/dom.js";
-import { createRewConnector, populateRewSelect } from "../../core/rew-api.js";
+import { createRewConnector, populateRewSelect, sweepField } from "../../core/rew-api.js";
 
 const COLORS = ["#58a6ff", "#39c5cf", "#d29922", "#e3b341", "#bc8cff", "#3fb950"];
 const BASE = "/api/measure";
@@ -382,7 +382,14 @@ export function mount(el) {
     selects[id] = h("select", { id: `st-rew-${id}`, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
   }
   const rewOut = h("div", { id: "st-rew-out" });
-  const connector = createRewConnector({ idPrefix: "st-rew", onLoaded: (list) => Object.values(selects).forEach((s) => populateRewSelect(s, list)) });
+  const connector = createRewConnector({ idPrefix: "st-rew", onLoaded: (list) => {
+    populateRewSelect(selects.left, list, { want: { speaker: ["left_main"], fir: false } });
+    populateRewSelect(selects.right, list, { want: { speaker: ["right_main"], fir: false } });
+    populateRewSelect(selects.cmp, list);
+    populateRewSelect(selects.sub, list);
+  } });
+
+  const rewId = (id) => (id.includes("_") ? `sub:${id.replace(/_(left|right)$/, ":$1")}` : "rear"); // "bus2_left" is "sub:bus2:left" there
 
   function rew() {
     const seat = view.positions[0];
@@ -398,11 +405,11 @@ export function mount(el) {
       h("p", {}, "Works with the free version of REW. Open REW on the theater PC, Preferences, API, Start."),
       connector.el,
       h("div", { class: "btnrow" }, button("Send Hydra\u2019s sweeps to REW", async () => { const res = await act("rew/send", { rew_url: url() }); if (res) toast(`${res.sent} sweeps sent to REW.`); }, { id: "st-rew-send" })),
-      h("details", {}, h("summary", {}, "Compare one sub with a REW sweep"), h("p", { class: "muted small" }, "Sweep one sub by hand in REW, with Room EQ off and the microphone in the same place."), h("div", { class: "fields" }, field("Subwoofer", which), field("REW sweep of it", selects.cmp)), h("div", { class: "btnrow" }, button("Compare", async () => {
+      h("details", {}, h("summary", {}, "Compare one sub with a REW sweep"), h("p", { class: "muted small" }, "Sweep one sub by hand in REW, with Room EQ off and the microphone in the same place."), h("div", { class: "fields" }, field("Subwoofer", which), sweepField("REW sweep of it", selects.cmp, connector, () => ({ speaker: rewId(which.value) }))), h("div", { class: "btnrow" }, button("Compare", async () => {
         const res = await act("rew/compare", { rew_url: url(), uuid: selects.cmp.value, target: which.value });
         if (res) clear(rewOut, h("p", { class: res.matches ? "note" : "note warn" }, res.matches ? `They match: at most ${fixed(res.worst_db)} dB apart between 20 and 100 Hz.` : `They are up to ${fixed(res.worst_db)} dB apart between 20 and 100 Hz. Same microphone place, and only this sub playing?`));
       }, { id: "st-rew-compare" }))),
-      h("details", {}, h("summary", {}, "Add your main speaker sweeps"), h("p", { class: "muted small" }, "Take three sweeps by hand in REW with the acoustic timing reference and Room EQ off: left main speaker without subs, right main speaker without subs, and one subwoofer alone. 15 to 300 Hz is enough. Keep the level, the microphone and the reference speaker the same for all three. The tweeter amplifier must be on for REW\u2019s timing chirp; turn it off again before Hydra\u2019s sweeps. That sub ties REW\u2019s time and level to Hydra\u2019s, so the search also sees the main speakers."), h("div", { class: "fields" }, field("Left main speaker", selects.left), field("Right main speaker", selects.right), field("Subwoofer alone", selects.sub), field("Which subwoofer that is", both)), h("div", { class: "btnrow" }, button("Add them", async () => {
+      h("details", {}, h("summary", {}, "Add your main speaker sweeps"), h("p", { class: "muted small" }, "Take three sweeps by hand in REW with the acoustic timing reference and Room EQ off: left main speaker without subs, right main speaker without subs, and one subwoofer alone. 15 to 300 Hz is enough. Keep the level, the microphone and the reference speaker the same for all three. The tweeter amplifier must be on for REW\u2019s timing chirp; turn it off again before Hydra\u2019s sweeps. That sub ties REW\u2019s time and level to Hydra\u2019s, so the search also sees the main speakers."), h("div", { class: "fields" }, sweepField("Left main speaker", selects.left, connector, () => ({ speaker: "left_main", fir: false })), sweepField("Right main speaker", selects.right, connector, () => ({ speaker: "right_main", fir: false })), sweepField("Subwoofer alone", selects.sub, connector, () => ({ speaker: rewId(both.value), fir: false })), field("Which subwoofer that is", both)), h("div", { class: "btnrow" }, button("Add them", async () => {
         const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value });
         if (res) toast(res.warnings?.[0] || "The main speakers are included now.");
       }, { id: "st-rew-mains" })), view.bridge ? h("p", { class: "note" }, "Main speaker sweeps are included.") : null),

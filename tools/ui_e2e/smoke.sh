@@ -34,6 +34,17 @@ fi
 kill "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 rm -rf "$tmp"
+tmp="$(mktemp -d)"  # a DBA Master with a stand-in for REW
+python tools/ui_e2e/rew_server.py "$PORT" "$tmp" >"$tmp/server.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 60); do curl -fs "http://localhost:$PORT/api/ui/manifest" >/dev/null 2>&1 && break; sleep 1; done
+if ! node tools/ui_e2e/rew.mjs "http://localhost:$PORT"; then
+  fail=1
+  echo "--- server log (rew) ---"; tail -30 "$tmp/server.log"
+fi
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+rm -rf "$tmp"
 if command -v camilladsp >/dev/null 2>&1; then  # plays real sweeps through a simulated room
   tmp="$(mktemp -d)"
   python tools/ui_e2e/sub_tuning_server.py "$PORT" "$tmp" >"$tmp/server.log" 2>&1 &

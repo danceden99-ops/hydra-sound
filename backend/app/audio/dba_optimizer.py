@@ -31,6 +31,8 @@ DECAY_HZ = (20.0, 60.0)
 DECAY_WINDOWS_S = ((0.1, 0.25), (0.25, 0.6))
 HF_HZ = (500.0, 5000.0)  # a sub has next to nothing here; a main speaker does
 TOP_HZ = 500.0
+MIN_RATE = 1200.0  # enough for TOP_HZ
+HF_RATE = 8000.0  # below this the sweep stops too early to tell a sub from a main speaker
 DECAY_WEIGHT = 0.3  # score points per dB of late energy
 BOOST_PENALTY = 0.02  # score points per dB of rear trim above 0 dB (excursion and headroom)
 DELAY_RANGE_MS = (0.0, 45.0)
@@ -109,8 +111,9 @@ def check_noise(measurements: list[dict[str, Any]], wanted: dict[str, str]) -> l
 
 
 def trim_impulse(ir: Impulse) -> Impulse:
-    if not (8000 <= ir.fs <= 768000):
-        raise ValueError(f"Unusable sample rate {ir.fs:g} Hz")
+    # REW lowers the rate to fit the end of the sweep: 3000 Hz gave 24 kHz, 250 Hz gives far less.
+    if not (MIN_RATE <= ir.fs <= 768000):
+        raise ValueError(f"The sweep does not go high enough (REW gives it at {ir.fs:g} samples a second). Sweep to 250 Hz or higher")
     first = max(0, math.ceil((SEGMENT_S[0] - ir.t0) * ir.fs))
     last = min(len(ir.data), int((SEGMENT_S[1] - ir.t0) * ir.fs))
     if last - first < ir.fs * 0.6:
@@ -149,7 +152,7 @@ class _Grid:
 
     def spectrum(self, ir: Impulse) -> np.ndarray:
         if abs(ir.fs - self.fs) > 0.5:
-            raise ValueError("All sweeps must use the same sample rate")
+            raise ValueError("The sweeps go up to different frequencies. Use the same range in REW for all of them")
         full = np.fft.rfft(ir.data, self.n)[: len(self.f)]
         return full * np.exp(-2j * np.pi * self.f * ir.t0)
 
@@ -251,7 +254,7 @@ def optimize(left: Impulse, right: Impulse, rear: Impulse, ref: dict) -> dict[st
     ref_rear = rear_s * _rear_factor(grid, ref["delay_ms"], ref["trim_db"], ref["inverted"], ref)
 
     warnings: list[str] = []
-    if _hf_db(rear) > min(_hf_db(left), _hf_db(right)) - 10:
+    if rear.fs >= HF_RATE and _hf_db(rear) > min(_hf_db(left), _hf_db(right)) - 10:
         warnings.append(
             "The rear sweep also has a main speaker in it (strong sound above 500 Hz). Mute the mains "
             "for the rear sweep; the timing-reference speaker should only play REW's chirp."

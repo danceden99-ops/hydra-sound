@@ -54,7 +54,7 @@ _STREAMING_RENDERERS = (
     "vban",
 )
 
-_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "sub_tuning", "room_eq_wizard", "latency_test")
+_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "sub_tuning", "room_eq_wizard", "latency_test", "rew_link")
 
 # A plain two-channel DAC or HDMI output: nothing for a multi-port interface.
 _NO_INTERFACE = ("audio_setup", "focusrite", "multichannel", "latency_test", "sub_tuning")
@@ -210,6 +210,7 @@ NAVIGATION: tuple[NavMode, ...] = (
         "Calibrate",
         (
             NavPage("calibrate/plan", "Calibration Plan"),
+            NavPage("calibrate/rew", "REW Sweeps"),
             NavPage("calibrate/dba", "DBA Wizard"),
             NavPage("calibrate/sub-tuning", "Subwoofer Tuning"),
             NavPage("calibrate/room-eq", "Room EQ Wizard"),
@@ -261,6 +262,7 @@ FEATURES: tuple[Feature, ...] = (
         "calibrate/dba",
         requires=("ptp", "aes67_tx"),
     ),
+    Feature("rew_link", "REW Sweeps", "calibrate/rew"),
     Feature("sub_tuning", "Subwoofer Tuning", "calibrate/sub-tuning"),
     Feature("room_eq_wizard", "Room EQ Wizard", "calibrate/room-eq"),
     Feature("test_signals", "Test Signals", "calibrate/test-signals"),

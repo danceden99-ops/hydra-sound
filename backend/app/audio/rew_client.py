@@ -216,6 +216,30 @@ class REWClient:
             "phase": [phase[i] for i in keep],
         }
 
+    async def measure_settings(self) -> dict[str, Any]:
+        """REW's Measure settings, read only. What this REW does not answer is left out."""
+        import httpx
+
+        paths = {
+            "timing": "/measure/timing/reference",
+            "offset": "/measure/timing/offset",
+            "sweep": "/measure/sweep/configuration",
+            "level": "/measure/level",
+            "protection": "/measure/protection-options",
+            "mode": "/measure/measurement-mode",
+        }
+        out: dict[str, Any] = {}
+        async with httpx.AsyncClient(timeout=max(4.0, self.timeout)) as client:
+            for key, path in paths.items():
+                res = await client.get(f"{self.base_url}{path}")
+                if res.status_code != 200:
+                    continue
+                try:
+                    out[key] = res.json()
+                except ValueError:  # plain text, such as: Acoustic
+                    out[key] = res.text.strip()
+        return out
+
     # ------------------------------------------------------- writing (REW without a Pro licence)
     # Only what is listed here is ever sent. Starting a measurement is a Pro function and is not
     # in the list on purpose; Hydra makes its own sweeps.

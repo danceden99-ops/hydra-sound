@@ -3380,15 +3380,18 @@ async def list_rew_measurements(url: str = "http://localhost:4735") -> dict:
 async def analyze_dba_from_rew_api(payload: REWDbaAnalyzeRequest, request: Request) -> dict:
     """Fetch Left, Right (and optional Rear) sweeps from REW API and run DBA analysis."""
     import httpx
-    from app.audio.rew_client import REWClient, fr_to_rew_txt, normalize_rew_base_url
+    from app.audio.rew_client import fr_to_rew_txt
+    from app.audio.rew_link import source
 
+    if not payload.left_uuid or not payload.right_uuid:
+        raise HTTPException(status_code=400, detail="Choose a Left and a Right sweep.")
     if payload.left_uuid == payload.right_uuid:
         raise HTTPException(
             status_code=400,
             detail="Left and Right measurements must be different REW entries.",
         )
 
-    client = REWClient(normalize_rew_base_url(payload.rew_url))
+    client = source(request.app.state, payload.rew_url)
     try:
         left_fr = await client.get_frequency_response(payload.left_uuid, f_start=15.0, f_end=250.0)
         right_fr = await client.get_frequency_response(payload.right_uuid, f_start=15.0, f_end=250.0)
@@ -3454,13 +3457,13 @@ def _dba_optimizer_path(state) -> Path:
     return _dba_sweeps_dir(state) / "optimizer.npz"
 
 
-async def _fetch_impulses(rew_url: str, wanted: dict[str, str]) -> tuple[dict, dict]:
+async def _fetch_impulses(state, rew_url: str, wanted: dict[str, str]) -> tuple[dict, dict]:
     """The sweeps' impulse responses, and what else REW says about each (timing reference)."""
     import httpx
     from app.audio.dba_optimizer import decode_impulse
-    from app.audio.rew_client import REWClient, normalize_rew_base_url
+    from app.audio.rew_link import source
 
-    client = REWClient(normalize_rew_base_url(rew_url))
+    client = source(state, rew_url)
     out, info = {}, {}
     for name, uuid in wanted.items():
         try:
@@ -3493,7 +3496,7 @@ async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
         optimize,
         save_sweeps,
     )
-    from app.audio.rew_client import REWClient
+    from app.audio.rew_link import source
 
     state = request.app.state
     path = _dba_optimizer_path(state)
@@ -3506,14 +3509,14 @@ async def optimize_dba(payload: DBAOptimizeRequest, request: Request) -> dict:
         ids = {"left": payload.left_uuid, "right": payload.right_uuid, "rear": payload.rear_uuid}
         if not all(ids.values()) or len(set(ids.values())) != 3:
             raise HTTPException(status_code=400, detail="Choose three different sweeps: left, right and rear sub alone.")
-        sweeps, info = await _fetch_impulses(payload.rew_url, ids)
+        sweeps, info = await _fetch_impulses(state, payload.rew_url, ids)
         try:
             sweep_warnings = check_timing(info)
         except ValueError as exc:
             logger.warning("DBA optimizer: sweeps refused: %s", exc)
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         try:
-            sweep_warnings += check_noise(await REWClient(payload.rew_url).list_measurements(), ids)
+            sweep_warnings += check_noise(await source(state, payload.rew_url).noise_rows(list(ids.values())), ids)
         except (httpx.HTTPError, ValueError) as exc:
             logger.info("DBA optimizer: REW gave no noise figures: %s", exc)
         meta = {
@@ -3565,7 +3568,7 @@ async def verify_dba_optimizer(payload: DBAOptimizeVerifyRequest, request: Reque
     if not saved:
         raise HTTPException(status_code=400, detail="Run the optimizer first.")
     sweeps, meta = saved
-    measured = (await _fetch_impulses(payload.rew_url, {"check": payload.uuid}))[0]["check"]
+    measured = (await _fetch_impulses(state, payload.rew_url, {"check": payload.uuid}))[0]["check"]
     applied = {
         "delay_ms": cfg.dba.rear_delay_ms,
         "trim_db": cfg.dba.absorption_trim_db,
@@ -3593,9 +3596,10 @@ async def verify_dba_optimizer(payload: DBAOptimizeVerifyRequest, request: Reque
 async def import_eq_measurement_from_rew_api(payload: REWEqImportRequest, request: Request) -> dict:
     """Fetch a full-range measurement from REW API and run Auto-EQ synthesis."""
     import httpx
-    from app.audio.rew_client import REWClient, fr_to_rew_txt, normalize_rew_base_url
+    from app.audio.rew_client import fr_to_rew_txt
+    from app.audio.rew_link import source
 
-    client = REWClient(normalize_rew_base_url(payload.rew_url))
+    client = source(request.app.state, payload.rew_url)
     try:
         fr = await client.get_frequency_response(payload.uuid, f_start=15.0, f_end=20000.0)
     except (httpx.HTTPError, KeyError, ValueError) as exc:

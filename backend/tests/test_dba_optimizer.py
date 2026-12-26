@@ -61,6 +61,25 @@ def test_finds_the_delay_that_cancels_the_mode() -> None:
     assert not any("main speaker" in w for w in res["warnings"])
 
 
+@pytest.mark.parametrize("rate", [2000.0, 3000.0])
+def test_sweeps_that_stop_at_250_hz(rate: float) -> None:
+    """REW gives such sweeps at a low rate. The answer is the same and no main speaker is suspected."""
+
+    def lower(ir: opt.Impulse) -> opt.Impulse:
+        n = len(ir.data)
+        m = round(n * rate / FS)
+        h = np.fft.rfft(ir.data)[: m // 2 + 1] * (m / n)
+        return opt.decode_impulse(_payload(opt.Impulse(np.fft.irfft(h, m), rate, T0)))
+
+    full, low = opt.optimize(*_room(14.0), REF), opt.optimize(*map(lower, _room(14.0)), REF)
+    assert low["recommended"]["rear_delay_ms"] == pytest.approx(full["recommended"]["rear_delay_ms"], abs=0.5)
+    assert not any("main speaker" in w for w in low["warnings"])
+    with pytest.raises(ValueError, match="does not go high enough"):
+        opt.decode_impulse({**_payload(_room()[0]), "sampleRate": 600})
+    with pytest.raises(ValueError, match="same range"):
+        opt.optimize(_room()[0], lower(_room()[1]), _room()[2], REF)
+
+
 def test_answer_does_not_depend_on_the_settings_used_for_the_rear_sweep() -> None:
     left, right, _ = _room()
     # The same rear sub, swept at 20 ms, +3 dB and inverted.

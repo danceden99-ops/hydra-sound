@@ -9,7 +9,7 @@ import { budgetView } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { eqChart } from "../../core/eq-chart.js";
-import { createRewConnector, populateRewSelect, rewOptionLabel } from "../../core/rew-api.js";
+import { createRewConnector, populateRewSelect, rewOptionLabel, sweepField } from "../../core/rew-api.js";
 import { refreshConfig, state } from "../../core/store.js";
 
 const STEPS = ["Path", "Measure", "Import", "Turn on", "Verify & save"];
@@ -312,10 +312,12 @@ export function mount(el) {
       const target = h("select", { id: "eq-target" }, h("option", { value: "harman" }, "Harman (gentle bass rise)"), h("option", { value: "flat" }, "Flat"));
       const rewSel = h("select", { id: "eq-rew-meas", "aria-label": "REW measurement" }, h("option", { value: "" }, "Connect to REW first"));
       const rewFetchBtn = h("button", { class: "btn btn-primary", type: "button", id: "eq-rew-fetch", disabled: true }, "Fetch & Make the EQ");
+      const fill = (list) => populateRewSelect(rewSel, list, { want: channel.value === "both" ? null : { speaker: [`${channel.value}_subs`], fir: false } });
+      channel.addEventListener("change", () => rewConn.getMeasurements().length && fill(rewConn.getMeasurements()));
       const rewConn = createRewConnector({
         idPrefix: "eq-rew",
         onLoaded(list) {
-          populateRewSelect(rewSel, list);
+          fill(list);
           rewFetchBtn.disabled = list.length === 0;
         },
       });
@@ -342,7 +344,7 @@ export function mount(el) {
           h("h3", {}, "Fetch directly from REW API"),
           h("p", { class: "muted small" }, "In REW, enable Preferences \u2192 API \u2192 Start Web Services (port 4735), then connect and pick a measurement."),
           rewConn.el,
-          h("div", { class: "fields" }, h("label", { class: "field wide" }, h("span", { class: "field-label" }, "REW measurement"), rewSel)),
+          h("div", { class: "fields" }, sweepField("REW measurement", rewSel, rewConn, () => ({ speaker: channel.value === "right" ? "right_subs" : "left_subs", fir: false }))),
           h("div", { class: "buttons" }, rewFetchBtn)
         ),
         h("div", { class: "fields" }, h("label", { class: "field" }, h("span", { class: "field-label" }, "Or upload REW measurement (.txt)"), file), h("label", { class: "field" }, h("span", { class: "field-label" }, "Channel"), channel), h("label", { class: "field" }, h("span", { class: "field-label" }, "Target"), target), h("button", { class: "btn btn-primary", type: "button", id: "eq-import", onclick: () => act(async () => {

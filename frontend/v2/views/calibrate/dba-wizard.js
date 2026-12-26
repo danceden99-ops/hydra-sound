@@ -13,7 +13,7 @@ import { budgetView } from "../../core/budget.js";
 import { aes67Receiving } from "../../core/dba-status.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
-import { createRewConnector, populateRewSelect, rewOptionLabel } from "../../core/rew-api.js";
+import { createRewConnector, populateRewSelect, rewOptionLabel, sweepField } from "../../core/rew-api.js";
 import { refreshConfig, state, subscribe, featureAvailable } from "../../core/store.js";
 import { formatLength, inputValue, lengthUnit, toMetres } from "../../core/units.js";
 
@@ -413,14 +413,14 @@ export function mount(el) {
     const rewSelR = h("select", { id: "dba-rew-right", "aria-label": "REW Right + subs" }, h("option", { value: "" }, "Connect to REW first"));
     const rewSelRear = h("select", { id: "dba-rew-rear", "aria-label": "REW Rear DBA raw (optional)" }, h("option", { value: "" }, "(none)"));
     const rewFetchBtn = h("button", { class: "btn btn-primary", type: "button", id: "dba-rew-fetch", disabled: true }, "Fetch & Analyze from REW");
-    const optimizer = optimizerBox((r) => accept(r));
+    const optimizer = optimizerBox((r) => accept(r), () => rewConn);
     const rewConn = createRewConnector({
       idPrefix: "dba-rew",
       onLoaded(list) {
-        populateRewSelect(rewSelL, list);
-        populateRewSelect(rewSelR, list);
-        populateRewSelect(rewSelRear, list, { optional: true });
-        if (list.length >= 2 && rewSelR.selectedIndex === 0) rewSelR.selectedIndex = 1;
+        populateRewSelect(rewSelL, list, { want: { speaker: ["left_subs"], dba: false, fir: false } });
+        populateRewSelect(rewSelR, list, { want: { speaker: ["right_subs"], dba: false, fir: false } });
+        populateRewSelect(rewSelRear, list, { optional: true, want: { speaker: ["rear"], fir: false } });
+        if (list.length >= 2 && rewSelR.selectedIndex === 0 && !rewSelR.dataset.matched) rewSelR.selectedIndex = 1;
         rewFetchBtn.disabled = list.length < 2;
         optimizer.loaded(list);
       },
@@ -453,9 +453,9 @@ export function mount(el) {
       h("h3", {}, "Fetch directly from REW API"),
       h("p", { class: "muted small" }, "Uses the REW connection made above."),
       h("div", { class: "fields" },
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 1: Left + subs"), rewSelL),
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 2: Right + subs"), rewSelR),
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "Sweep 3: Rear DBA raw (optional)"), rewSelRear)
+        sweepField("Sweep 1: Left + subs", rewSelL, rewConn, () => ({ speaker: "left_subs", dba: false, fir: false })),
+        sweepField("Sweep 2: Right + subs", rewSelR, rewConn, () => ({ speaker: "right_subs", dba: false, fir: false })),
+        sweepField("Sweep 3: Rear DBA raw (optional)", rewSelRear, rewConn, () => ({ speaker: "rear", fir: false }))
       ),
       h("div", { class: "buttons" }, rewFetchBtn)
     );
@@ -555,7 +555,8 @@ export function mount(el) {
   }
 
   // Delay optimizer: rear delay, trim and polarity searched on the impulse responses of three sweeps.
-  function optimizerBox(apply) {
+  function optimizerBox(apply, conn) {
+    const link = { refresh: () => conn().refresh() };
     let list = [];
     let edited = false;
     const select = (id, label) => h("select", { id, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
@@ -573,6 +574,18 @@ export function mount(el) {
     const run = h("button", { class: "btn btn-primary", type: "button", id: "opt-run", disabled: true }, "Find the best settings");
     const rerun = h("button", { class: "btn", type: "button", id: "opt-saved", hidden: true }, "Run again on the saved sweeps");
     const check = h("button", { class: "btn", type: "button", id: "opt-check-run", disabled: true }, "Compare with the prediction");
+    const refFrom = h("p", { class: "muted small", id: "opt-ref-from" });
+    /** The rear settings of the chosen rear sweep: what Hydra noted when it arrived, else those in use. */
+    function fillRear() {
+      if (edited) return;
+      const noted = list.find((m) => m.uuid === selRear.value)?.rear;
+      const d = cfgDba();
+      refDelay.value = noted ? noted.delay_ms : d.rear_delay_ms;
+      refTrim.value = noted ? noted.trim_db : d.absorption_trim_db;
+      refInv.checked = Boolean(noted ? noted.inverted : d.polarity_inverted);
+      refFrom.textContent = noted ? "Filled with what Hydra was set to when this sweep arrived." : "";
+    }
+    selRear.addEventListener("change", fillRear);
     const rewUrl = () => document.getElementById("dba-rew-url")?.value.trim() || "localhost:4735";
     const title = (uuid) => (uuid ? rewOptionLabel(list.find((m) => m.uuid === uuid)) : "");
     const fmt = (v) => Number(v).toFixed(2);
@@ -638,6 +651,7 @@ export function mount(el) {
       show(res.result, res.saved);
     });
     check.onclick = () => act(async () => {
+      if (!selCheck.value) return clear(checkOut, h("p", { class: "note warn" }, "Choose the new sweep first."));
       try {
         const res = await post("/api/dba/optimize/verify", { rew_url: rewUrl(), uuid: selCheck.value, side: side.value });
         const c = res.result;
@@ -662,33 +676,34 @@ export function mount(el) {
         { class: "note", id: "optimizer" },
         h("h3", {}, "Delay optimizer"),
         h("p", { class: "muted small" }, "Needs three sweeps at the listening position, all with the same acoustic timing reference (Hydra refuses sweeps without one) and the same volume, with Room EQ bypassed: front left and front right with the rear sub muted, and the rear sub alone with the mains muted."),
-        h("div", { class: "fields" }, field("Front left + front subs", selL), field("Front right + front subs", selR), field("Rear sub alone", selRear)),
+        h("div", { class: "fields" }, sweepField("Front left + front subs", selL, link, () => ({ speaker: "left_subs", dba: false, fir: false })), sweepField("Front right + front subs", selR, link, () => ({ speaker: "right_subs", dba: false, fir: false })), sweepField("Rear sub alone", selRear, link, () => ({ speaker: "rear", fir: false }))),
         h("h4", {}, "Rear settings during the rear sweep"),
         h("p", { class: "muted small" }, "Filled with the settings in use now (0 ms, 0 dB, normal if the wizard set the rear sub for its sweep). Change them if the sweep was taken at other settings, or the result will be wrong."),
         h("div", { class: "fields" }, field("Delay (ms)", refDelay), field("Trim (dB)", refTrim), field("Polarity", h("span", {}, refInv, " inverted"))),
+        refFrom,
         h("div", { class: "buttons" }, run, rerun),
         out,
         h("h4", {}, "Check it after applying"),
-        h("p", { class: "muted small" }, "Turn every speaker back on, sweep one side again with the DBA on, connect to REW again, and choose the new sweep."),
-        h("div", { class: "fields" }, field("New sweep", selCheck), field("Side", side)),
+        h("p", { class: "muted small" }, "Turn every speaker back on, sweep one side again with the DBA on, and choose the new sweep (connect to REW again if you do not follow it)."),
+        h("div", { class: "fields" }, sweepField("New sweep", selCheck, link, () => ({ speaker: `${side.value}_subs`, dba: true, fir: false })), field("Side", side)),
         h("div", { class: "buttons" }, check),
         checkOut
       ),
       loaded(measurements) {
         list = measurements;
-        for (const s of [selL, selR, selRear, selCheck]) populateRewSelect(s, list);
+        populateRewSelect(selL, list, { want: { speaker: ["left_subs"], dba: false, fir: false } });
+        populateRewSelect(selR, list, { want: { speaker: ["right_subs"], dba: false, fir: false } });
+        populateRewSelect(selRear, list, { want: { speaker: ["rear"], fir: false } });
+        populateRewSelect(selCheck, list, { want: { speaker: ["left_subs", "right_subs"], dba: true, fir: false } });
+        const checked = list.find((m) => m.uuid === selCheck.value);
+        if (checked?.speaker && !selCheck.dataset.picked) side.value = checked.speaker === "right_subs" ? "right" : "left";
         // Three different entries to start from, not the same one three times.
-        [selL, selR, selRear].forEach((s, i) => { if (s.selectedIndex <= 0 && i < list.length) s.selectedIndex = i; });
+        [selL, selR, selRear].forEach((s, i) => { if (s.selectedIndex <= 0 && i < list.length && !s.dataset.matched) s.selectedIndex = i; });
         run.disabled = list.length < 3;
         check.disabled = list.length === 0;
+        fillRear();
       },
-      paint() {
-        if (edited) return;
-        const d = cfgDba();
-        refDelay.value = d.rear_delay_ms;
-        refTrim.value = d.absorption_trim_db;
-        refInv.checked = Boolean(d.polarity_inverted);
-      },
+      paint: fillRear,
     };
   }
 

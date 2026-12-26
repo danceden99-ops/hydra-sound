@@ -305,6 +305,13 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
   .ap-picture { padding: 8px; } .ap-row { grid-template-columns: minmax(0, 1fr); padding: 6px 4px; border-color: var(--border); } .ap-row .arrow { display: none; }
   .ap-row .node { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px; padding: 3px 8px; background: none; border-width: 0 0 0 3px; border-radius: 0; } .ap-row .node small { text-align: right; }
 }
+/* REW Sweeps: one card per sweep. */
+.rl-list { display: flex; flex-direction: column; gap: 12px; } .rl-card { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; background: var(--panel); overflow-wrap: anywhere; } .rl-card p { margin: 0; }
+.rl-new { border-color: var(--accent); } .rl-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .rl-title .pill { border: 1px solid var(--accent); border-radius: 999px; padding: 1px 9px; font-size: 0.78rem; }
+.rl-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; } .rl-check input { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
+.rl-title .rl-kept { border-color: var(--good); } .rl-title .rl-open { border-color: var(--border); color: var(--muted); }
+.rl-take p { margin: 6px 0 0; } .field > .linklike { align-self: flex-start; margin-top: 4px; font-size: 0.88rem; }
+.rl-card .linklike, .field > .linklike, .rl-take .linklike, #rl-restore { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; } #rl-help pre { overflow-x: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 /* Subwoofer Tuning: STOP stays in view, whatever is scrolled. */
 .st-bar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 14px; padding: 10px 12px; margin-bottom: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
 .st-bar[hidden] { display: none; }
