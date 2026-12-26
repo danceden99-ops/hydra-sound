@@ -1,47 +1,47 @@
 # Hydra Sound — System Architecture & Design
 
 ## 1. Design Philosophy
-Hydra Sound is a headless, audiophile-grade network audio renderer for **Raspberry Pi 4 and 5** (64-bit Raspberry Pi OS Lite). Its primary objective is **bit-perfect, highest-quality audio reproduction** with modular, independently updatable streaming protocol adapters.
+Hydra Sound is a headless, audiophile-grade network audio system for small Linux boards (**Raspberry Pi 4 and 5**, and smaller boards such as the ODROID-C2 as a rear subwoofer box), running 64-bit Raspberry Pi OS Lite or similar. It aims at **bit-perfect, highest-quality playback** when no processing is asked for, with modular, independently updatable streaming adapters. One install is one of five builds (Full, Standard, Lite, DBA Slave, AES67 Bridge; see [BUILDS.md](BUILDS.md)).
+
+The program is a FastAPI service (`backend/app`, run by systemd) with a browser interface in plain JavaScript (`frontend/v2`). Settings are kept in one `config.json`. There is no password: only devices on the box's own network, and no other website, may talk to it.
 
 ---
 
 ## 2. Dynamic Bypass Audio Pipeline
 
-To guarantee bit-perfect playback by default while still supporting 32-bit+ software volume and high-precision resampling when requested, Hydra Sound uses a **Dynamic Bypass** architecture:
-
 ```
                          ┌─────────────────────────────────────────┐
-  Active Renderer        │  Bit-Perfect Mode                       │
-  (librespot, pibuz,     │  (Resampling=OFF & Volume=Disabled/HW)  │──► ALSA hw:X,Y (Direct DAC/HDMI)
-   shairport-sync,       └─────────────────────────────────────────┘
-   gmrender, shanocast)
+  Active source          │  Bit-Perfect Mode (nothing to process)  │──► ALSA hw:X,Y (DAC / HDMI)
+                         └─────────────────────────────────────────┘
                          ┌─────────────────────────────────────────┐
-                         │  DSP Mode                               │
-                         │  (Software Volume OR Resampling=ON)     │──► ALSA Loopback (hw:Loopback,0,0)
-                         └─────────────────────────────────────────┘         │
-                                                                             ▼
-                                                                     CamillaDSP (64-bit float internal)
-                                                                     - 32-bit+ Precision Volume
-                                                                     - Sinc / SoX Resampler
+                         │  DSP Mode                               │──► alsa_cdsp plugin
+                         └─────────────────────────────────────────┘    (fallback: ALSA Loopback)
                                                                              │
                                                                              ▼
-                                                                     ALSA hw:X,Y (Direct DAC/HDMI)
+                                                                     CamillaDSP (64-bit float)
+                                                                             │
+                                                                             ▼
+                                                                     ALSA hw:X,Y
 ```
 
-- **Bit-Perfect Mode:** Renderers write directly to the selected ALSA hardware device (`hw:X,Y`) with zero mixing, zero resampling, and zero software gain. Sample rate, bit depth, and channel count match the source stream bit-for-bit.
-- **DSP Mode:** When **Software Volume** or **Resampling** is enabled in the Web GUI, Hydra Sound automatically routes the active renderer to `hw:Loopback,0,0` (via kernel `snd-aloop`) and launches **CamillaDSP** to process audio in 64-bit floating-point precision before outputting to `hw:X,Y` at the target bit depth (e.g., `S32_LE`, `S24_LE`).
+- **Bit-Perfect Mode:** sources write straight to the chosen ALSA device (`hw:X,Y`): no mixing, resampling or software gain.
+- **DSP Mode** is used when any of these is true: resampling or software volume is on; Room EQ is active; the output has a mono mix, speaker EQ or low-cut protection; a USB safety mute is needed; Multichannel is on; or the box is a DBA Master, a DBA rear node or a low-delay AES67 subwoofer receiver.
+
+Room EQ (with its presets and DSP profiles) and **speaker EQ** are kept apart: speaker EQ is what a speaker needs in any room, and Room EQ never changes it.
 
 ---
 
 ## 3. First-Come-First-Serve Stream Orchestrator
 
-Only one streaming protocol may own the audio output at a time:
+Only one source may own the audio output at a time:
 
-1. **IDLE:** All enabled renderers advertise on the LAN (`Avahi` / mDNS).
-2. **ACTIVE (Playing):** When a renderer receives a stream, it notifies the Orchestrator (`/api/internal/event`). The Orchestrator locks the audio output to that renderer. Incoming streams from other renderers are rejected/paused until the lock is released.
-3. **PAUSED (Timeout):** If the active client pauses playback, a configurable **Pause Timeout** timer starts (e.g., 60 seconds).
-   - If the client resumes before timeout -> returns to **ACTIVE**.
-   - If the client hits **Stop**, disconnects, or the pause timer expires -> the active renderer's playback is stopped cleanly and the lock returns to **IDLE**.
+1. **IDLE:** the enabled sources advertise on the network.
+2. **ACTIVE:** a source that starts playing notifies the Orchestrator (`/api/internal/event`), which locks the output to it.
+3. **PAUSED:** after the **Pause Timeout** (default 60 seconds), or on Stop or disconnect, the lock is released.
+
+The **lock mode** decides what a second source may do: take over a paused one (`preempt_paused`, default), nothing (`strict`), or take over at once (`last_wins`).
+
+Sources: Spotify Connect, Qobuz Connect, AirPlay, DLNA, Google Cast (optional), Slimproto, Bluetooth, VBAN, AES67, and a line, S/PDIF or USB input.
 
 > **DLNA note:** `gmediarender` has no event-hook option, so `DLNARenderer` runs it with `--logfile=stdout` and watches the `TransportState` lines (`PLAYING`, `PAUSED_PLAYBACK`, `STOPPED`) it prints. Each change is posted to `/api/internal/event` as `play` / `pause` / `stop`, with the codec taken from the stream URL's file extension. Sample rate and bit depth are not logged by gmediarender, so DLNA shows no incoming rate. DLNA cannot be blocked by the stream lock, because it starts playing before Hydra hears about it. Each unit advertises its own UPnP UUID (derived from `/etc/machine-id`, passed as `--uuid`) so several Hydra units on one LAN are distinct renderers instead of sharing gmediarender's built-in static id; the option is skipped on a gmediarender that lacks it. Events to the orchestrator are retried briefly on connection errors and 5xx answers, so a momentary failure cannot leave a lost `stop` holding the stream lock. A DLNA controller's volume slider acts on gmediarender's own software volume and is not synced with Hydra's volume.
 
@@ -49,7 +49,7 @@ Only one streaming protocol may own the audio output at a time:
 
 > **VBAN note:** `VBANRenderer` (a subclass of the shared `NetworkAudioRenderer` in `app/renderers/netaudio.py`) is implemented inside Hydra (no external binary; protocol per [quiniouben/vban](https://github.com/quiniouben/vban)) so it can see stream start/stop. It listens on a UDP port, validates VBAN PCM packets (optionally filtered by stream name and sender IP) and, on the first valid packet, asks the Orchestrator for the stream lock with a `play` event (rate and bit depth included). If another source holds the lock it drops the stream and re-checks `GET /api/internal/stream-lock` about once a second, so it never steals the lock in `last_wins` mode. While it owns the lock, audio goes through a bounded jitter buffer into `aplay` (raw PCM on stdin, wrapped in `plug`) on the same ALSA target as every other renderer; lost packets (frame-counter gaps) become silence, an overfull buffer drops the oldest audio, and a rate/format change restarts the player and sends a `metadata` event. After 3 s without packets it closes the player (freeing the DAC) and sends `stop`.
 
-> **AES67 note:** `AES67Renderer` is the second `NetworkAudioRenderer` subclass, so the stream-lock handshake, jitter buffer, `aplay` player, idle timeout and `play`/`metadata`/`stop` events are exactly the VBAN ones (`app/renderers/netaudio.py`); only the protocol differs (`app/audio/aes67.py`: RTP v2 parsing, SDP/SAP parsing, big-endian L16/L24 to little-endian conversion). It binds a UDP socket to the stream's multicast group and joins it (optionally on a chosen interface), validates RTP payload type, whole-frame payloads and the optional sender IP, follows a single SSRC (a second sender is ignored while the first is active; a silent one is replaced), and detects loss from RTP timestamp gaps (silence fill) and duplicates/late packets (dropped). There is no PTP clock: the DAC clock drives playback and the bounded jitter buffer absorbs drift. A separate thread listens for SAP announcements (224.2.127.254:9875) and keeps a list of playable streams served by `GET /api/aes67/streams` for the settings page.
+> **AES67 note:** `AES67Renderer` is the second `NetworkAudioRenderer` subclass, so the stream-lock handshake, jitter buffer, `aplay` player, idle timeout and `play`/`metadata`/`stop` events are exactly the VBAN ones (`app/renderers/netaudio.py`); only the protocol differs (`app/audio/aes67.py`: RTP v2 parsing, SDP/SAP parsing, big-endian L16/L24 to little-endian conversion). It binds a UDP socket to the stream's multicast group and joins it (optionally on a chosen interface), validates RTP payload type, whole-frame payloads and the optional sender IP, follows a single SSRC (a second sender is ignored while the first is active; a silent one is replaced), and detects loss from RTP timestamp gaps (silence fill) and duplicates/late packets (dropped). This receiver does not use a PTP clock: the DAC clock drives playback and the bounded jitter buffer absorbs drift. (The DBA rear node and low-delay subwoofers use a different, clock-locked receiver, section 6.) A separate thread listens for SAP announcements (224.2.127.254:9875) and keeps a list of playable streams served by `GET /api/aes67/streams` for the settings page.
 
 ---
 
@@ -80,5 +80,24 @@ Features:
 
 ---
 
-## 6. Modularity & Upstream Updates
+## 6. More than one box, and more than two channels
+
+- **Double Bass Array (DBA):** the Master sends its audio as PTP-synchronized AES67 (`renderers/aes67_tx.py`) to a rear node. The rear node runs `renderers/rear_engine.py`, a separate low-delay process: it picks each sample by time, from the Master's RTCP reports and both clocks, and feeds CamillaDSP with the rear sub's delay, polarity, trim, filters and EQ.
+- **Multichannel:** up to 2 inputs and 6 output buses with crossovers and tweeter protection, on local channels or sent over AES67 ([MULTICHANNEL.md](MULTICHANNEL.md)).
+- **DSP profiles:** named sets such as Music and Home Theater, switched by the line input, the web page, a remote or Home Assistant ([PROFILES.md](PROFILES.md)).
+- **Cluster Manager:** a Leader lists Followers and switches their linked profiles.
+- **Two Scarlett 16i16s over ADAT:** the box beside the second unit only watches and sets its routing (`audio/equipment.py`, [TWO-16I16.md](TWO-16I16.md)).
+
+---
+
+## 7. Measurement and status
+
+- **DBA Wizard** and delay optimizer (`audio/dba_analyzer.py`, `audio/dba_optimizer.py`) work from REW sweeps.
+- **Subwoofer Tuning** (`measure/`) plays and records its own bass sweeps through a measurement microphone and finds delay, level, polarity and EQ for all subwoofers ([SUBWOOFER-TUNING.md](SUBWOOFER-TUNING.md)).
+- **Audio Path**, confidence tests and health events show what is wired and what is running.
+- **Status screen on HDMI** (`kiosk/`): a separate low-priority program draws straight to the display driver (no desktop or browser), and every box shows the main box's status ([STATUS-SCREEN.md](STATUS-SCREEN.md)).
+
+---
+
+## 8. Modularity & Upstream Updates
 Each streaming renderer is wrapped by an independent adapter in `backend/app/renderers/` and paired with an isolated install/update script in `scripts/modules/`. The Web GUI periodically checks GitHub Releases for newer versions of `librespot`, `pibuz`, `shairport-sync`, `gmrender-resurrect`, `shanocast`, and `camilladsp`, surfacing update notifications and one-click update triggers. `squeezelite` publishes no GitHub Releases, so its adapter overrides `check_upstream()` to compare build numbers with upstream `master`; the release bundle is built from the commit pinned in `scripts/modules/squeezelite.pin`.

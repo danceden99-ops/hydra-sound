@@ -1,19 +1,23 @@
 # Hydra Sound DBA — REW Measurement, Alignment & Live Nulling Procedure
 
-> **UI references are for the v6.8.5 interface** (Calibrate → Calibration plan · DBA wizard · Room EQ wizard · Test signals; Configure → Network & DBA · Cluster manager · Output & DSP). (The classic interface was removed in v6.3.0; **Network & sync** was renamed to **Network & DBA** in v6.8.2.)
+> **Menu names are those of v8.2.0:** Calibrate → Calibration Plan · REW Sweeps · DBA Wizard · Room EQ Wizard · Test Signals; Configure → Network & DBA · Cluster Manager · Output & DSP.
 
-This guide covers the complete workflow for calibrating a Rear Double Bass Array (DBA) in Hydra Sound (`v6.8.5`, `v4.0.27+` DBA workflow):
+This guide covers the complete workflow for calibrating a Rear Double Bass Array (DBA) in Hydra Sound:
 1. **Measuring** your Front array (Mains + Front Subs) and Rear DBA Sub(s) in REW (both with and without an Acoustic Timing Reference).
 2. **Computing & refining** Rear Delay and Absorption Trim via Hydra Sound's Automated REW Analyzer and/or REW's Alignment Tool.
 3. **Live Nulling** in `0.1 ms` / `0.5 dB` steps at the Main Listening Position (MLP) and verifying the final result.
 
 ---
 
+> **Full build with a Scarlett 16i16:** **Calibrate → Subwoofer Tuning** measures the rear sub and the other subwoofers itself and finds delay, level, polarity and EQ together, without this procedure ([SUBWOOFER-TUNING.md](SUBWOOFER-TUNING.md)).
+
+---
+
 ## Part 1: Pre-Checks Before You Start
 
-- **PTP & AES67 Link Stability:** In **Calibrate → DBA wizard**, step 1 (Link check) must pass; its link badge stays at the top of every later step (also on **Configure → Network & DBA**). Confirm:
+- **PTP & AES67 Link Stability:** In **Calibrate → DBA Wizard**, step 1 (Link check) must pass; its link badge stays at the top of every later step (also on **Configure → Network & DBA**). Confirm:
   `Slave: <IP> (ONLINE · SLAVE_LOCKED · AES67 RX)` and `AES67 TX: ON` with packets incrementing.
-  *(Clock sync between Master and Slave is handled by hardware/SW PTP and the AES67 link; the Slave's CamillaDSP pipeline runs with `enable_rate_adjust: False` and `subsample: True` delay.)*
+  *(The Slave keeps time with PTP and the Master's RTCP reports, so the rear sub stays aligned; its CamillaDSP delay is set to a fraction of a sample.)*
 - **Lock Room EQ & Output Modes First:**
   - Set your Master **Room EQ** (e.g., `FIR DecayCore Gentle 1k` or Bypassed) **before** measuring and nulling. Hydra Sound automatically measures active linear-phase FIR latency (`front_extra_latency_ms`, up to `500 ms`) and adds it to `rear_delay_ms` (supported up to `600 ms`, `absorption_trim_db` range `-30.0` to `+6.0 dB`). If you toggle or switch FIR presets afterward, Hydra Sound automatically shifts `rear_delay_ms` by the FIR latency delta.
   - Keep any USB DAC/bridge filter or oversampling mode fixed before nulling—changing buffer or DSP settings afterward shifts `rear_dac_latency_ms`.
@@ -23,7 +27,7 @@ This guide covers the complete workflow for calibrating a Rear Double Bass Array
 
 ## Part 2: REW Measurement Procedure (Fronts & Rear DBA)
 
-> **Already have your REW measurements?** In **DBA wizard step 4 (Measure)** tick **I already have my REW measurements: skip measuring** and go straight to step 5. The sweeps must have been taken as described below (Room EQ bypassed; the rear sub alone at `0 ms`, `0 dB`, normal polarity for Sweep 3; the other speakers silent). Hydra Sound keeps the sweeps from your last analysis, so you can analyze those again without uploading anything (see 3.1).
+> **Already have your REW measurements?** In **DBA Wizard step 4 (Measure)** tick **I already have my REW measurements: skip measuring** and go straight to step 5. The sweeps must have been taken as described below (Room EQ bypassed; the rear sub alone at `0 ms`, `0 dB`, normal polarity for Sweep 3; the other speakers silent). Hydra Sound keeps the sweeps from your last analysis, so you can analyze those again without uploading anything (see 3.1).
 
 ### 2.1 Capture the Front Sweeps
 1. Mute or power off the **Rear DBA Sub(s)**.
@@ -42,7 +46,7 @@ REW's Acoustic Timing Reference sends a **`5–20 kHz` chirp** to your **Ref Out
 
 1. **Mute all Front Subs:** Power off or mute all Front Subs (plate amps).
 2. **Mute ONLY the Right Front Main:** Disconnect the **Right** RCA/XLR input at your power amp (or turn preamp Balance full Left, or power off the Right monoblock). Leave the **Left** Front Main **ON**—it will only play the brief `5–20 kHz` timing chirp.
-3. **Let the wizard set the rear sub:** in DBA wizard step 4 (Measure) press **Set the rear sub for its sweep**: Rear Delay `0.0 ms`, Absorption Trim `0.0 dB`, polarity normal. Hydra records your values and puts them back (accepting the analysis replaces them).
+3. **Let the wizard set the rear sub:** in DBA Wizard step 4 (Measure) press **Set the rear sub for its sweep**: Rear Delay `0.0 ms`, Absorption Trim `0.0 dB`, polarity normal. Hydra records your values and puts them back (accepting the analysis replaces them).
 4. **Configure REW's Measure Window:**
    - **Output:** `Right` (Channel 2)
    - **Timing:** `Use acoustic timing reference` → **Ref Output:** `Left` (Channel 1)
@@ -55,7 +59,7 @@ REW's Acoustic Timing Reference sends a **`5–20 kHz` chirp** to your **Ref Out
 Hydra Sound's **Automated REW `.txt` Sweep Analyzer** only uses the **SPL magnitude** (`30–80 Hz` average) from `Rear DBA Raw (.txt, optional)` to calculate `absorption_trim_db`—it does not use phase/timing from that file.
 
 1. Power off or mute **all Front Subs** AND your **main speaker power amp** (both Front Mains off).
-2. In DBA wizard step 4 press **Set the rear sub for its sweep** (Rear Delay `0.0 ms`, Absorption Trim `0.0 dB`, polarity normal; put back automatically).
+2. In DBA Wizard step 4 press **Set the rear sub for its sweep** (Rear Delay `0.0 ms`, Absorption Trim `0.0 dB`, polarity normal; put back automatically).
 3. In REW, set **Timing** to **No timing reference** and sweep `15–120 Hz` on a single channel (`Left` or `Right`, matching the single-channel level of Sweeps 1 and 2).
 
 ---
@@ -64,7 +68,7 @@ Hydra Sound's **Automated REW `.txt` Sweep Analyzer** only uses the **SPL magnit
 
 ### 3.1 Hydra Sound Automated REW `.txt` Sweep Analyzer
 1. In REW, export each of the 3 sweeps via **File → Export → Export measurement as text** (`.txt`). Skip this if the sweeps are already stored on Hydra Sound (the Analyze step then shows their file names).
-2. In **DBA wizard step 5 (Analyze)**, either click **Analyze the stored sweeps** (shown when sweeps are already on the box), or upload files, which replace the stored ones:
+2. In **DBA Wizard step 5 (Analyze)**, either click **Analyze the stored sweeps** (shown when sweeps are already on the box), or upload files, which replace the stored ones:
    - Upload Sweep 1 to **Sweep 1: Left + subs (.txt)**
    - Upload Sweep 2 to **Sweep 2: Right + subs (.txt)**
    - Upload Sweep 3 to **Sweep 3: Rear DBA raw (.txt, optional)**
@@ -87,7 +91,7 @@ Instead of the analyzer, Hydra Sound can search delay, trim and polarity itself.
 
 1. **Three sweeps, one setup:** Sweeps 1, 2 and 3 as in Part 2, all with `Use acoustic timing reference` and the **same Ref Output**, the same volume, the same microphone position, and Room EQ bypassed. Mute the mains for the rear sweep; the reference speaker may only play the chirp.
 2. **Start REW's API** (**Preferences → API**, or start REW with `-api -host "0.0.0.0"` when it runs on another computer).
-3. In **DBA wizard step 5 (Analyze)**, connect to REW and pick the three sweeps under **Delay optimizer**.
+3. In **DBA Wizard step 5 (Analyze)**, connect to REW and pick the three sweeps under **Delay optimizer**.
 4. Check **Rear settings during the rear sweep**. They must be the settings that were active for Sweep 3 (`0 ms`, `0 dB`, normal when the wizard set the rear sub).
 5. Press **Find the best settings**, look at the table and chart, then **Apply delay, trim and polarity**. The low-pass, subsonic filter and PEQ are left alone. **About as good** shows how exact the delay needs to be.
 6. **Check it:** turn every speaker back on, sweep one side with the DBA on, connect to REW again and press **Compare with the prediction**. A difference up to `2 dB` counts as a match.
@@ -100,9 +104,9 @@ It scores how even the bass is from `22` to `55 Hz` and how much bass is left `0
 
 Live nulling fine-tunes **Rear Delay (ms)** and **Absorption Trim (dB)** in real time against the room's standing wave at the MLP.
 
-1. **Restore All Speakers & Confirm Polarity:** Turn all Front Subs and Front Mains back on (DBA wizard step 6 lists each one you muted; press **Done** for each). Confirm polarity shows **inverted** (accepting the analysis re-inverts it; the subsonic HPF is set by the analysis for a single sealed rear sub).
+1. **Restore All Speakers & Confirm Polarity:** Turn all Front Subs and Front Mains back on (DBA Wizard step 6 lists each one you muted; press **Done** for each). Confirm polarity shows **inverted** (accepting the analysis re-inverts it; the subsonic HPF is set by the analysis for a single sealed rear sub).
 2. **Pick the Target Tone:**
-   In DBA wizard step 6 click **Play f1** (or **Play 2·f1** if your rear sub has cleaner output there, or a custom frequency to target a specific modal peak—or use REW's Signal Generator). The same tones are in **Calibrate → Test signals**.
+   In DBA Wizard step 6 click **Play f1** (or **Play 2·f1** if your rear sub has cleaner output there, or a custom frequency to target a specific modal peak—or use REW's Signal Generator). The same tones are in **Calibrate → Test Signals**.
 3. **Establish the Reference Level:**
    Watch REW's RTA / SPL meter in **Slow** or averaged mode (e.g., C-weighted SPL or a narrow RTA window with overlap so the readout doesn't jitter).
 4. **Coarse Bracket First:**
@@ -122,7 +126,7 @@ Live nulling fine-tunes **Rear Delay (ms)** and **Absorption Trim (dB)** in real
   With everything active, run a fresh REW sweep across `15–250 Hz` at the exact same mic position and volume. Compare **`Front Only`** vs. **`Front + Rear DBA Active`** in REW:
   - **`All SPL`:** The main longitudinal mode peak (`f1`, and `2*f1` if within the LPF) should drop cleanly (`5–12+ dB`).
   - **`Waterfall` / `Spectrogram`:** Bass decay tails in the `30–80 Hz` band should shorten significantly.
-  - *Gotcha:* Do **not** upload this combined verification sweep to the analyzer (DBA wizard step 5) unless you want Hydra Sound to overwrite your live-nulled rear delay and trim with fresh sweep estimates. The wizard warns and asks before it does.
+  - *Gotcha:* Do **not** upload this combined verification sweep to the analyzer (DBA Wizard step 5) unless you want Hydra Sound to overwrite your live-nulled rear delay and trim with fresh sweep estimates. The wizard warns and asks before it does.
 - **Automatic Persistence & Backup:**
   - Every nudge automatically saves to `/etc/hydrasound/config.json` and syncs to the Slave (and `SlaveHealthMonitor` automatically re-syncs the Slave if it ever drifts or reboots).
   - Finish the wizard (step 7 puts back everything it changed except the Room EQ bypass, which is held for the FIR measurement) and press **Save a backup**, or use **Maintain → Backup** (save on the box or download).
