@@ -15,6 +15,7 @@ from typing import Any, Literal
 from app.api import routes as classic
 from app.api.layouts import hidden_features
 from app.audio import multichannel as mc_audio
+from app.audio import profiles as dsp_profiles
 from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
 from app.audio.camilladsp import enforce_software_volume
@@ -476,9 +477,9 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     if new.multichannel.enabled and (not was_on or new.multichannel.device_id != cfg.multichannel.device_id):
         new.volume.usb_disabled_confirmed = False  # full level was confirmed for another device
         await asyncio.to_thread(set_up_if_new, new.multichannel.device_id, state.config_store.path.parent / "focusrite_snapshots")
-    for prof in cfg.profiles.profiles:
-        for bus_id in _role_changes(cfg, body):
-            prof.buses.pop(bus_id, None)  # stored for another driver; it could also unmute this one
+    gone = {b.id for b in cfg.outputs} - {b.id for b in new.outputs}
+    for bus_id in _role_changes(cfg, body) | gone:
+        dsp_profiles.forget_bus(cfg, bus_id)  # stored for another driver; it could also unmute this one
     cfg.outputs = new.outputs
     cfg.multichannel = new.multichannel
     remember_identity(cfg.multichannel)
@@ -665,6 +666,7 @@ class ProfileEdit(BaseModel):
     resample_rate: int | None = None
     dba_rear_enabled: bool = True
     fixed_volume: int | None = Field(default=None, ge=0, le=100)
+    own_subs: bool | None = None  # own subwoofer polarity, left/right delays and room cuts
 
 
 class ProfilesUpdate(BaseModel):
@@ -707,7 +709,7 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
         base = old.get(e.id)
         data = base.model_dump() if base else {"id": e.id}
         # A client that does not send the fixed volume leaves it as saved.
-        data.update(e.model_dump(exclude=set() if "fixed_volume" in e.model_fields_set else {"fixed_volume"}))
+        data.update(e.model_dump(exclude={"own_subs"} | (set() if "fixed_volume" in e.model_fields_set else {"fixed_volume"})))
         merged.append(DspProfile.model_validate(data))
     try:
         new_pc = ProfilesConfig(
@@ -717,6 +719,7 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
             input_map=body.input_map,
             profiles=merged,
             own_volume=cfg.profiles.own_volume,
+            shared_subs=cfg.profiles.shared_subs,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=[str(e["msg"]).removeprefix("Value error, ") for e in exc.errors()]) from exc
@@ -740,6 +743,14 @@ async def put_profiles(body: ProfilesUpdate, request: Request) -> dict:
     before = old.get(cfg.profiles.active_id)
     level_changed = was_enabled != new_pc.enabled or (before and before.fixed_volume) != (active and active.fixed_volume)
     cfg.profiles = new_pc
+    for e in body.profiles:
+        # The default profile is the one the others share with.
+        if e.own_subs is None or (e.own_subs and e.id == new_pc.default_id) or not new_pc.enabled:
+            continue
+        was = [b.model_dump() for b in cfg.outputs]
+        dsp_profiles.set_own_subs(cfg, e.id, e.own_subs)
+        if was != [b.model_dump() for b in cfg.outputs]:
+            live_changes.append("the subwoofers' shared settings")
     state.config_store.save(cfg)
     logger.info(
         "DSP profiles saved: %s, default=%s, inputs %s, profiles %s%s",

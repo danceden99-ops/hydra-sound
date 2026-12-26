@@ -142,10 +142,15 @@ function speakerSection(bus, edit) {
       gained ? num(`filter ${i + 1} gain`, band.gain, (v) => bandSet("gain", Math.max(-24, Math.min(12, v || 0))), { min: -24, max: 12, step: 0.5 }, "dB") : null,
       num(`filter ${i + 1} Q`, band.q, (v) => bandSet("q", Math.max(0.1, Math.min(20, v || 0.707))), { min: 0.1, max: 20, step: 0.1 }, "Q"),
       choose([["both", "Both"], ["left", "Left"], ["right", "Right"]], band.channel, (v) => bandSet("channel", v), { "aria-label": `${bus.name} filter ${i + 1} channel` }),
+      bus.crossover_role === "subwoofer" && band.type === "Peaking" && band.gain <= 0
+        ? h("label", { class: "xo-on small", title: "For the room, not the speaker. The next Subwoofer Tuning replaces it, and a DSP profile can have its own." }, checkbox(band.room_cut, (v) => bandSet("room_cut", v), { dataset: { roomCut: `${bus.id}:${i}` } }), " Room cut")
+        : null,
       h("button", { class: "btn btn-sm", type: "button", "aria-label": `${bus.name} remove filter ${i + 1}`, onclick: () => set((x) => { x.bands.splice(i, 1); }) }, "Remove")
     );
   };
   const reason = lowCutReason(bus);
+  const pc = state.config?.profiles;
+  const own = pc?.enabled && bus.crossover_role === "subwoofer" ? pc.profiles.find((p) => p.id === pc.active_id && p.own_subs) : null;
   return h(
     "div",
     { class: "xo-section spk-section", dataset: { speaker: bus.id } },
@@ -159,7 +164,7 @@ function speakerSection(bus, edit) {
       bus.crossover_role === "subwoofer" && bus.lfe
         ? field("LFE low-pass", num("LFE low-pass", bus.lfe_lowpass_hz ?? 120, (v) => edit((x) => { x.buses.find((y) => y.id === bus.id).lfe_lowpass_hz = Math.max(40, Math.min(200, v || 120)); }), { min: 40, max: 200, step: 5 }, "Hz"), "24 dB/oct. The LFE channel goes up to 120 Hz.")
         : null,
-      field("Speaker EQ", checkbox(eq.enabled, (v) => set((x) => { x.enabled = v; }), { dataset: { busSpeaker: bus.id } }), "What the speaker itself needs, in any room: low cut, tone correction, delays. Room EQ, its presets and DSP profiles do not change it."),
+      field("Speaker EQ", checkbox(eq.enabled, (v) => set((x) => { x.enabled = v; }), { dataset: { busSpeaker: bus.id } }), "What the speaker itself needs, in any room: low cut, tone correction, delays. Room EQ and its presets do not change it. A DSP profile can only have its own polarity, left/right delays and room cuts, for subwoofers."),
       field("Needs a low cut", checkbox(eq.require_low_cut, (v) => set((x) => { x.require_low_cut = v; }), { dataset: { busNeedsCut: bus.id } }), `For a passive subwoofer: this output stays silent unless a low cut at ${LOW_CUT_MIN_HZ} Hz or above, ${LOW_CUT_MIN_ORDER * 6} dB/oct or steeper, is on.`)
     ),
     eq.enabled
@@ -191,6 +196,7 @@ function speakerSection(bus, edit) {
           )
         )
       : null,
+    own ? h("p", { class: "note", dataset: { ownSubs: bus.id } }, `The profile ${own.name} is in use and has its own polarity, left/right delays and room cuts for this subwoofer. Changes to those stay in ${own.name}. Everything else here is the same in every profile.`) : null,
     reason ? h("p", { class: "note bad", id: `spk-safety-${bus.id}`, role: "alert" }, `Speaker protection: this output is muted \u2014 ${reason}.`) : null
   );
 }

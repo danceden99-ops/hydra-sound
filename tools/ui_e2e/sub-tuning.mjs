@@ -79,8 +79,33 @@ await shot("5-result");
 expect(/Bass level/.test(await p.textContent("#st-result")), "the change of the bass level is shown");
 await p.click("#st-undo");
 await p.waitForSelector("#st-undo", { state: "detached" }).catch(() => bad.push("undo leaves nothing to undo"));
+// Movies for two: a second seat, a check seat, and settings of their own for Home Theater.
+for (const place of ["second", "check"]) {
+  await p.selectOption("#st-position", place);
+  await p.click("#st-sweep");
+  await p.waitForFunction((id) => /\u2713/.test(document.querySelector(`#st-position option[value="${id}"]`)?.textContent || ""), place, { timeout: 180000 });
+}
+const outputs = async () => JSON.stringify((await (await p.request.get(`${BASE}/api/v2/config`)).json()).outputs);
+expect((await p.request.post(`${BASE}/api/v2/profiles/activate`, { data: { id: "home_theater" } })).status() === 409, "no profile switch while the session is open");
 await p.click("#st-end");
 await stage("idle");
+for (const id of ["home_theater", "music"]) expect((await p.request.post(`${BASE}/api/v2/profiles/activate`, { data: { id } })).ok(), `switch to ${id}`);
+const music = await outputs();
+expect(/"bus4"/.test(music), "the outputs can be read");
+await p.selectOption("#st-profile", "home_theater");
+expect((await p.inputValue("#st-seats")) === "two" && (await p.isChecked("#st-own")), "movies: two seats and own settings are proposed");
+await p.click("#st-optimize");
+await p.waitForSelector("#st-seat-table", { timeout: 90000 });
+expect((await p.$$("#st-seat-table tbody tr")).length === 3 && /check only/.test(await p.textContent('#st-seat-table [data-seat="check"]')), "every seat, before and after");
+expect(Boolean(await p.$("#st-check-seat")), "the check seat gets its own line");
+await shot("7-movies");
+await p.click("#st-apply");
+await p.waitForSelector("#st-undo:not([disabled])");
+expect((await outputs()) === music, "Music plays exactly as before");
+const saved = (await (await p.request.get(`${BASE}/api/v2/profiles`)).json()).settings.profiles.find((x) => x.id === "home_theater");
+expect(saved.own_subs && Boolean(saved.subs.bus4), "Home Theater has its own subwoofer settings");
+await p.click("#st-undo");
+await p.waitForSelector("#st-undo", { state: "detached" }).catch(() => bad.push("undo takes the movie settings back"));
 await p.waitForFunction(() => document.querySelector("#st-bar").hidden);
 await p.setViewportSize({ width: 390, height: 844 });
 await p.waitForTimeout(500);

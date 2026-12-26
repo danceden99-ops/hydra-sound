@@ -28,6 +28,7 @@ CUT_Q = (2.0, 3.0, 4.0, 5.0)  # narrower ones fit one point of the room only
 CUT_APART = 2 ** (1 / 3)  # two cuts closer than this are one deep cut
 CLEARLY = 0.2  # normal rear polarity must be this much better to be mentioned
 NEAR = 0.1
+SAME_DB = (3.0, -10.0, 8.0)  # the check seat: how much worse a hole or peak may get, and from where it matters
 WORST_WEIGHT = 0.5  # with several subs to set: how much the worst seat or side counts extra
 CUT_RANGE_HZ = (22.0, 75.0)
 MAX_CUTS = 3
@@ -64,6 +65,10 @@ class Model:
     main_shares: dict[str, tuple[float, ...]] = field(default_factory=lambda: {"left": (1.0, 0.0), "right": (0.0, 1.0)})
 
     floor_db: float | None = None  # below this bass level a guess costs extra
+    filter: np.ndarray | None = None  # room cuts, the same on every sub (the main speakers do not get them)
+
+    def with_cuts(self, cuts: list[dict]) -> Model:
+        return replace(self, floor_db=None, filter=cut_response(self.grid.f, cuts) if cuts else None)
 
     @property
     def sounds(self) -> int:
@@ -86,6 +91,8 @@ class Model:
                 for t, fac in factor.items():
                     if t in at:
                         total += self.shares[t][s] * fac * (at[t] if bins is None else at[t][bins])
+                if self.filter is not None:
+                    total *= self.filter if bins is None else self.filter[bins]
                 for side, main in self.mains[i].items() if i < len(self.mains) else ():
                     if part := self.main_shares[side][s]:
                         total += part * (main if bins is None else main[bins])
@@ -194,21 +201,38 @@ def _refine(model: Model, groups: dict[str, Group], score, steps) -> tuple[float
 
 def search(model: Model, groups: dict[str, Group], guesses: int = 3000, seeds: tuple[int, ...] = SEEDS) -> tuple[float, dict[str, Group]]:
     """The best settings found for the groups marked ``free``. ``groups`` is the starting point."""
-    return min((_search_once(model, groups, guesses, s) for s in seeds), key=lambda r: r[0])
+    return min((r for s in seeds for r in _search_once(model, groups, guesses, s)), key=lambda r: r[0])
 
 
-def _search_once(model: Model, groups: dict[str, Group], guesses: int, seed: int) -> tuple[float, dict[str, Group]]:
+def spare(model: Model, check: Model, found: list[tuple[float, dict[str, Group]]]) -> tuple[float, dict[str, Group]]:
+    """Of the settings that are nearly the best, the ones that are kindest to one more seat. That seat
+    never makes the result for the others noticeably worse."""
+    found = sorted(found, key=lambda r: r[0])
+    allowed = found[0][0] + NEAR
+
+    def kind(_model: Model, g: dict[str, Group]) -> float:
+        return _full(check, g) + 100 * max(0.0, _full(model, g) - allowed)
+
+    starts: list[dict[str, Group]] = []
+    for score, g in found:
+        if (score <= allowed and g not in starts) or not starts:
+            starts.append(g)
+    _value, best = min((_refine(model, g, kind, ((1.0, 1.0), (0.25, 0.5))) for g in starts[:3]), key=lambda r: r[0])
+    return _full(model, best), best
+
+
+def _search_once(model: Model, groups: dict[str, Group], guesses: int, seed: int) -> list[tuple[float, dict[str, Group]]]:
+    """Every good place this seed led to."""
     free = [gid for gid, g in groups.items() if g.free]
     if not free:
-        return _full(model, groups), dict(groups)
+        return [(_full(model, groups), dict(groups))]
     rng = np.random.default_rng(seed)
     pool = [groups] + [{**groups, **{gid: _guess(groups[gid], rng) for gid in free}} for _ in range(guesses)]
     scores = [_quick(model, p) for p in pool]
     ranked = sorted(range(len(pool)), key=scores.__getitem__)
     starts = [pool[i] for i in dict.fromkeys([0, *ranked[:10]])]
     rough = sorted((_refine(model, s, _quick, ((2.0, 2.0), (0.5, 1.0))) for s in starts), key=lambda r: r[0])
-    finals = [_refine(model, s, _full, ((1.0, 1.0), (0.25, 0.5))) for s in [groups, *(r[1] for r in rough[:4])]]
-    return min(finals, key=lambda r: r[0])
+    return [_refine(model, s, _full, ((1.0, 1.0), (0.25, 0.5))) for s in [groups, *(r[1] for r in rough[:4])]]
 
 
 def _tidy(g: Group, floor_trim: float) -> Group:
@@ -299,24 +323,116 @@ def other_low_pass(ir: Impulse, measured, lfe_hz: float) -> Impulse:
     return Impulse(np.fft.irfft(h, n)[: len(ir.data)], ir.fs, ir.t0)
 
 
+# ------------------------------------------------------------------ one seat at a time
+
+
+def seat_view(model: Model, groups: dict[str, Group]) -> dict[str, float]:
+    """The bass at one seat (20 to 80 Hz for holes and peaks): the worst of all sounds, against that
+    sound's own average."""
+    grid = model.grid
+    sums = model.sides(groups)
+    bins, smooth = grid._smoothing(20.0, 80.0, per_octave=24)
+    centres = 20.0 * 2 ** (np.arange(smooth.shape[0]) / 24)
+    hole, peak = (0.0, 0.0), (0.0, 0.0)
+    for s in sums:
+        line = 10 * np.log10(smooth @ (np.abs(s[bins]) ** 2) + 1e-30)
+        line = line - _level(grid, s[bins])
+        low, high = int(np.argmin(line)), int(np.argmax(line))
+        hole = min(hole, (float(line[low]), float(centres[low])))
+        peak = max(peak, (float(line[high]), float(centres[high])))
+    return _rounded(
+        {
+            "unevenness": float(np.mean([grid.unevenness(s) for s in sums])),
+            "hole_db": hole[0],
+            "hole_hz": hole[1],
+            "peak_db": peak[0],
+            "peak_hz": peak[1],
+            "level_db": float(np.mean([_level(grid, s[grid.score_bins]) for s in sums])),
+        }
+    )
+
+
+def got_worse(now: dict[str, float], then: dict[str, float]) -> list[str]:
+    """What became clearly worse at a seat, in words. Empty: nothing did."""
+    more, hole, peak = SAME_DB
+    out = []
+    if then["hole_db"] < min(hole, now["hole_db"] - more):
+        out.append(f"a hole of {-then['hole_db']:.0f} dB at {then['hole_hz']:.0f} Hz (now {-now['hole_db']:.0f} dB)")
+    if then["peak_db"] > max(peak, now["peak_db"] + more):
+        out.append(f"a peak of {then['peak_db']:.0f} dB at {then['peak_hz']:.0f} Hz (now {now['peak_db']:.0f} dB)")
+    if then["unevenness"] > now["unevenness"] + 1.0:
+        out.append(f"less even bass ({then['unevenness']:.1f}, now {now['unevenness']:.1f})")
+    if abs(change := then["level_db"] - now["level_db"]) > 5.0:
+        out.append(f"{abs(change):.0f} dB {'more' if change > 0 else 'less'} bass on average")
+    return out
+
+
 # ------------------------------------------------------------------ the whole job
 
 
-def optimize(model: Model, now: dict[str, Group], anchor: str, cuts: int = MAX_CUTS, any_rear_polarity: bool = False) -> dict[str, Any]:
-    """``now``: the settings in use; groups marked ``free`` are searched."""
+def _fit(model: Model, now: dict[str, Group], anchor: str, start: list[dict], cuts: int, seeds: tuple[int, ...]) -> tuple[Model, list[tuple[float, dict[str, Group]]], list[dict]]:
+    """Delays, levels and cuts from one starting point: the model with the cuts, the good settings (best
+    first) and the cuts."""
+
+    def ready(chosen: list[dict]) -> Model:
+        # Never much quieter than now, nor than the anchor alone: more subs should not give less bass.
+        m = model.with_cuts(chosen)
+        m.floor_db = max(metrics(m, now)["level_db"] - LOSS_FREE_DB, metrics(m, {anchor: now[anchor]})["level_db"] - 1.0)
+        return m
+
+    m = ready(start)
+    found = sorted((r for s in seeds for r in _search_once(m, now, 3000, s)), key=lambda r: r[0])
+    if cuts <= 0:
+        return m, found, start
+    chosen, best = list(start), found[0][1]
+    even = metrics(m, best)["unevenness"]
+    for cut in find_cuts(m, best, cuts - len(chosen)):
+        value = metrics(model.with_cuts([*chosen, cut]), best)["unevenness"]
+        if value < even - 0.1 and all(max(cut["freq"] / c["freq"], c["freq"] / cut["freq"]) >= CUT_APART for c in chosen):
+            chosen, even = [*chosen, cut], value  # keep only what really helps
+    for cut in list(chosen) if start else []:
+        fewer = [c for c in chosen if c != cut]
+        if (value := metrics(model.with_cuts(fewer), best)["unevenness"]) < even + 0.1:
+            chosen, even = fewer, value
+    if chosen == start:
+        return m, found, chosen
+    m = ready(chosen)
+    again = [_refine(m, g, _full, ((1.0, 1.0), (0.25, 0.5))) for _score, g in found[:3]]
+    return m, sorted(again, key=lambda r: r[0]), chosen
+
+
+def optimize(
+    model: Model,
+    now: dict[str, Group],
+    anchor: str,
+    cuts: int = MAX_CUTS,
+    any_rear_polarity: bool = False,
+    in_use: list[dict] | None = None,
+    keep_cuts: bool = False,
+    seats: dict[str, Model] | None = None,
+    check: Model | None = None,
+) -> dict[str, Any]:
+    """``now``: the settings in use; groups marked ``free`` are searched. ``in_use``: the room cuts that
+    play now; ``keep_cuts``: they stay. ``seats``: one model per place, for the table. ``check``: a seat
+    that only decides between settings that are nearly equal for the others."""
+    in_use = in_use or []
     warnings: list[str] = []
-    # Never much quieter than now, nor than the anchor alone: more subs should not give less bass.
-    model.floor_db = max(metrics(model, now)["level_db"] - LOSS_FREE_DB, metrics(model, {anchor: now[anchor]})["level_db"] - 1.0)
-    best_score, best = search(model, now)
+    # The cuts and the timing depend on each other. So the search starts without cuts, and once more with
+    # the ones in use: a new result is never worse than new delays with the old cuts.
+    starts = [in_use] if keep_cuts else [[], in_use] if in_use and len(in_use) <= cuts else [[]]
+    tries = [_fit(model, now, anchor, start, 0 if keep_cuts else cuts, SEEDS if i == 0 else SEEDS[:1]) for i, start in enumerate(starts)]
+    fitted, found_all, after_cuts = min(tries, key=lambda t: t[1][0][0])
+    best_score, best = spare(fitted, check.with_cuts(after_cuts), found_all) if check else found_all[0]
     best = {gid: _tidy(g, g.trim_range[0]) for gid, g in best.items()}
     alternative = None
     rear = now.get("rear")
     if rear is not None and rear.free and not any_rear_polarity:
-        other_score, other = search(model, {**best, "rear": replace(best["rear"], inverted=not best["rear"].inverted)}, guesses=600, seeds=(1,))
+        other_score, other = search(fitted, {**best, "rear": replace(best["rear"], inverted=not best["rear"].inverted)}, guesses=600, seeds=(1,))
         if other_score < best_score - CLEARLY:
             alternative = _view(_tidy(other["rear"], REAR_TRIM_DB[0]))
-    before, after = metrics(model, now), metrics(model, best)
-    if _full(model, now) <= _full(model, best) + 0.02:
+    playing = model.with_cuts(in_use)
+    before, final = metrics(playing, now), metrics(fitted, best)
+    if _full(playing, now) <= _full(replace(fitted, floor_db=None), best) + 0.02:
         warnings.append("The settings in use are already about as good as the best that was found.")
     for gid, g in best.items():
         if not g.free:
@@ -328,36 +444,27 @@ def optimize(model: Model, now: dict[str, Group], anchor: str, cuts: int = MAX_C
             if gid == "rear" or not top:
                 warnings.append(f"{{{gid}}}: the best level is at the {'top' if top else 'bottom'} of the range searched.")
     grid = model.grid
-    found: list[dict[str, float]] = []
-    sums = model.sides(best)
-    even = after["unevenness"]
-    for cut in find_cuts(model, best, cuts) if cuts > 0 else []:
-        h = cut_response(grid.f, [*found, cut])
-        value = float(np.mean([grid.unevenness(s * h) for s in sums]))
-        if value < even - 0.1:  # keep only what really helps
-            found, even = [*found, cut], value
     alone = {anchor: now[anchor]}
-    h = cut_response(grid.f, found)
     bins, smooth = grid._smoothing(16.0, 150.0, per_octave=24)
     lines = {
         "freqs_hz": [round(float(16.0 * 2 ** (i / 24)), 1) for i in range(smooth.shape[0])],
         "anchor": _curve(grid, model.sides(alone), bins, smooth),
-        "now": _curve(grid, model.sides(now), bins, smooth),
-        "predicted": _curve(grid, [s * h for s in sums], bins, smooth),
+        "now": _curve(grid, playing.sides(now), bins, smooth),
+        "predicted": _curve(grid, fitted.sides(best), bins, smooth),
     }
-    final = [s * h for s in sums]
-    lost = before["level_db"] - float(np.mean([_level(grid, s[grid.score_bins]) for s in final]))
+    lost = before["level_db"] - final["level_db"]
     if lost > LOSS_FREE_DB:
         warnings.append(f"The bass gets {lost:.0f} dB quieter on average. Look at the graph: if whole parts go down and not only peaks, choose fewer subwoofers or leave out the EQ cuts.")
     return {
-        "settings": {gid: {**_view(g), "delay_range_ms": delay_range(model, best, gid)} for gid, g in best.items() if g.free},
-        "cuts": found,
+        "settings": {gid: {**_view(g), "delay_range_ms": delay_range(fitted, best, gid)} for gid, g in best.items() if g.free},
+        "cuts": [] if keep_cuts else after_cuts,
         "metrics": {
             "anchor": _rounded(metrics(model, alone)),
             "now": _rounded(before),
-            "timing": _rounded(after),
-            "predicted": _rounded({"worst": max(grid.unevenness(s) for s in final), "unevenness": float(np.mean([grid.unevenness(s) for s in final])), "late_db": float(np.mean([grid.late_db(s) for s in final])), "level_db": float(np.mean([_level(grid, s[grid.score_bins]) for s in final]))}),
+            "timing": _rounded(metrics(model.with_cuts([]), best)),
+            "predicted": _rounded(final),
         },
+        "seats": {p: {"now": seat_view(m.with_cuts(in_use), now), "then": seat_view(m.with_cuts(after_cuts), best)} for p, m in (seats or {}).items()},
         "alternative_rear": alternative,
         "curves": lines,
         "warnings": warnings,

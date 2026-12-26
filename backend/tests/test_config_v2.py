@@ -68,6 +68,9 @@ def _without_added_keys(data: dict) -> dict:
             section = section.get(part, {})
         for key in keys:
             section.pop(key, None)
+    # v8.2.0: every EQ filter says whether it is a room cut (off in old files).
+    for band in [*out.get("dba", {}).get("peq_bands", []), *(b for p in out.get("eq", {}).get("presets", []) for b in p["bands"])]:
+        assert band.pop("room_cut", False) is False
     return out
 
 

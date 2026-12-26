@@ -21,6 +21,8 @@ export function mount(el) {
   let tune = null; // ids of the outputs to tune; null: all that can be
   let cuts = true;
   let useMains = true;
+  let ownSubs = true; // a movie profile gets its own polarity, left/right delays and EQ cuts
+  let seats = ""; // "main" or "two"; "": two for movies, once the second seat is measured
   let profile = "";
   let sending = false;
   let heard = false;
@@ -290,7 +292,7 @@ export function mount(el) {
     const names = view.positions.find((p) => p.id === position);
     return block(
       "5. Sweeps",
-      done.length ? `${done.length} of 3 positions` : "Not measured",
+      done.length ? `${done.length} ${done.length === 1 ? "place" : "places"} measured` : "Not measured",
       view.stale ? h("p", { class: "note warn", id: "st-stale" }, "A subwoofer\u2019s filters were changed after these sweeps. Measure again.") : null,
       h("p", {}, "Each subwoofer plays by itself, twice. Leave the room or sit still, and close doors and windows."),
       h("div", { class: "btnrow" }, h("select", { id: "st-position", "aria-label": "Microphone position", disabled: view.stage === "sweeping", onchange: (e) => { position = e.target.value; delete drawn.sweeps; draw(); } }, view.positions.map((p) => h("option", { value: p.id, selected: p.id === position }, `${p.label[0].toUpperCase()}${p.label.slice(1)}${p.place && p.id !== "seat" ? `: ${p.place.name}` : ""}${p.done ? " \u2713" : ""}`))), button("Measure all subs", () => act("sweep", { position }), { primary: true, id: "st-sweep", off: !free() || !view.microphone.loudness_known })),
@@ -298,7 +300,13 @@ export function mount(el) {
       room?.plan ? micMap.el : null,
       room?.plan && names?.place ? h("p", { class: "small", id: "st-place" }, `Noted: the microphone ${names.done ? "was" : "is"} at ${names.place.name || "the marked place"}.`) : null,
       !room?.plan && featureAvailable("rew_link") ? h("p", { class: "muted small" }, "To note on a floor plan where the microphone stands, add the plan on ", h("a", { href: "#/calibrate/rew" }, "REW Sweeps"), ".") : null,
-      h("p", { class: "muted small" }, "The main seat is enough. Two more positions, about 30 cm to each side, make the result hold for a wider area."),
+      h("p", { class: "muted small", id: "st-place-help" }, {
+        seat: "For one listener the main seat is enough.",
+        left: "Optional, for one listener: about 30 cm to the left of the main seat. The result then holds for a wider area.",
+        right: "Optional, for one listener: about 30 cm to the right of the main seat. The result then holds for a wider area.",
+        second: "For movies with two people: the other seat. It counts as much as the main seat when you tune for two, and not at all for one listener.",
+        check: "A seat that only must not get bad, for example in the back row. It never steers the result. It decides between settings that are equally good for the others, and Hydra warns if it gets worse.",
+      }[position]),
       busy
         ? h("ul", { class: "checks", id: "st-progress" }, view.progress.map((p) => h("li", { class: `check ${p.state === "done" ? (p.good === false ? "bad" : "ok") : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.state === "done" ? "\u2713" : p.state === "running" ? "\u25B6" : "\u2013"), h("span", {}, p.label))))
         : null,
@@ -347,7 +355,12 @@ export function mount(el) {
       return res;
     };
     const active = view.profiles.find((p) => p.active);
-    const movies = profile || (active && !active.music);
+    const target = view.profiles.find((p) => (p.active ? "" : p.id) === profile) || active;
+    const movies = Boolean(target && !target.music);
+    const musicName = view.profiles.find((p) => p.music)?.name || "Music";
+    const second = view.positions.find((p) => p.id === "second");
+    const seatMode = !second?.done ? "main" : seats || (movies ? "two" : "main");
+    const seatName = (p) => p?.place?.name || p?.label || "";
     return block(
       "6. Result",
       view.applied ? "Applied" : r ? "Found, not applied" : "",
@@ -358,8 +371,14 @@ export function mount(el) {
           h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-cuts", checked: cuts, onchange: (e) => { cuts = e.target.checked; } }), " Also propose EQ cuts (3 at most, never boosts)"),
           view.mains.length ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-use-mains", checked: useMains, onchange: (e) => { useMains = e.target.checked; } }), " Include the main speakers\u2019 REW sweeps") : null),
         view.profiles.length ? h("label", { class: "field" }, h("span", { class: "field-label" }, "For DSP profile"), h("select", { id: "st-profile", onchange: (e) => { profile = e.target.value; delete drawn.result; draw(); } }, view.profiles.map((p) => h("option", { value: p.active ? "" : p.id, selected: (p.active ? "" : p.id) === profile }, `${p.name}${p.active ? " (in use)" : ""}`)))) : null,
-        movies ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra then sets delays and the rear sub. Polarity, EQ cuts and the difference between left and right delays stay as Music needs them. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
-        h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
+        second?.done
+          ? h("label", { class: "field" }, h("span", { class: "field-label" }, "Tune for"), h("select", { id: "st-seats", onchange: (e) => { seats = e.target.value; } }, [["main", "One listener at the main seat"], ["two", `Two seats alike: ${seatName(view.positions[0])} and ${seatName(second)}`]].map(([v, label]) => h("option", { value: v, selected: v === seatMode }, label))))
+          : movies
+            ? h("p", { class: "muted small", id: "st-second-hint" }, "Two people? Measure the second seat in step 5 first. Then you can tune for both seats alike.")
+            : null,
+        movies ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-own", checked: ownSubs, onchange: (e) => { ownSubs = e.target.checked; } }), ` ${target.name} gets its own polarity, left/right delays and EQ cuts for the subwoofers. ${musicName} keeps its own. Without this they stay as ${musicName} has them.`) : null,
+        movies ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra leaves the level of the subs that play the LFE alone. Low cuts, boosts and crossovers never change. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
+        h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile, own_subs: movies ? ownSubs : null, seats: seatMode }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
       ],
       r
         ? [
@@ -369,6 +388,7 @@ export function mount(el) {
             r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked && r.cuts_possible ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
             h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness (22\u201355 Hz)", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
             h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better. The bass level is the average; taking peaks away lowers it a little."),
+            seatTable(r),
             r.loudness_db && Math.abs(r.loudness_db) >= 0.5 ? h("p", { class: `note${r.loudness_db > 1 ? " warn" : ""}`, id: "st-loudness" }, `After Apply everything plays ${louder(r.loudness_db)}, the main speakers too, because the subs\u2019 boost needs ${r.loudness_db > 0 ? "less" : "more"} room. The balance stays right. Check the fixed movie volume again.`) : null,
             bassChart(r.curves.freqs_hz, [[r.curves.now, "#8b949e", "Now"], [r.curves.predicted, "#39c5cf", "With these settings"]], "Bass at the seat now and with the settings that were found"),
             r.alternative_rear ? h("p", { class: "note" }, `The rear sub would also score well with normal polarity (${r.alternative_rear.left_ms} ms, ${r.alternative_rear.trim_db} dB), but then it is no longer a bass array. It is not applied from here.`) : null,
@@ -383,6 +403,23 @@ export function mount(el) {
         : null,
       view.check ? h("p", { class: view.check.matches ? "note" : "note warn", id: "st-check-result" }, view.check.matches ? `It matches: left within ${view.check.left.difference_db} dB and right within ${view.check.right.difference_db} dB of what was worked out.` : `It does not match (left ${view.check.left.difference_db} dB, right ${view.check.right.difference_db} dB apart). Was the microphone or an amplifier\u2019s level moved? Measure again, or press Undo.`) : null
     );
+  }
+
+  /** Before and after at every measured place, also those that do not count. */
+  function seatTable(r) {
+    if (!r.seats || r.seats.length < 2) return null;
+    const both = (a, b, n = 0) => `${fixed(a, n)} \u2192 ${fixed(b, n)}`;
+    return [
+      h("h4", {}, "Seat by seat, now and with these settings"),
+      h("div", { class: "as-tablewrap" }, h("table", { class: "lt-results", id: "st-seat-table" },
+        h("thead", {}, h("tr", {}, ["Seat", "Unevenness", "Deepest hole (dB)", "Highest peak (dB)", "Bass level"].map((t) => h("th", {}, t)))),
+        h("tbody", {}, r.seats.map((s) => {
+          const change = s.then.level_db - s.now.level_db;
+          return h("tr", { dataset: { seat: s.id } }, h("td", {}, s.name[0].toUpperCase() + s.name.slice(1), s.counts ? "" : h("span", { class: "muted small" }, s.id === "check" ? " (check only)" : " (not counted)")), h("td", {}, both(s.now.unevenness, s.then.unevenness, 1)), h("td", {}, `${both(s.now.hole_db, s.then.hole_db)} at ${fixed(s.then.hole_hz, 0)} Hz`), h("td", {}, `${both(s.now.peak_db, s.then.peak_db)} at ${fixed(s.then.peak_hz, 0)} Hz`), h("td", {}, `${change > 0 ? "+" : ""}${fixed(change)} dB`));
+        })))),
+      h("p", { class: "muted small" }, "Holes and peaks are between 20 and 80 Hz, compared with that seat\u2019s own average, for the worst of all sounds (left, right and, in movies, the LFE). The search also counts how fast the bass dies away, so one number can get a little worse while the whole gets better."),
+      r.check_note ? h("p", { class: r.check_ok ? "note good" : "note warn", id: "st-check-seat" }, r.check_note[0].toUpperCase() + r.check_note.slice(1)) : null,
+    ];
   }
 
   // ------------------------------------------------------------------ 7. REW

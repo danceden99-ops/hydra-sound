@@ -62,6 +62,7 @@ export function mountProfiles(host) {
           resample_rate: p.resample_rate,
           dba_rear_enabled: p.dba_rear_enabled,
           fixed_volume: p.fixed_volume ?? null,
+          own_subs: Boolean(p.own_subs),
         })),
       };
       const res = await put("/api/v2/profiles", body);
@@ -91,6 +92,7 @@ export function mountProfiles(host) {
     const ids = draft.profiles.map((p) => [p.id, p.name]);
     const active = data.status;
     const dbaMaster = state.config?.system?.node_role === "master" && state.config?.dba?.enabled;
+    const hasSubs = (state.config?.outputs || []).some((b) => b.crossover_role === "subwoofer");
     const used = new Set([draft.active_id, draft.default_id, ...Object.values(draft.input_map)]);
 
     const enabled = h("input", { type: "checkbox", id: "prof-enabled", checked: draft.enabled });
@@ -116,6 +118,13 @@ export function mountProfiles(host) {
           ? h("td", {}, (() => {
               const cb = h("input", { type: "checkbox", checked: p.dba_rear_enabled, "aria-label": `Rear DBA sub in ${p.name}` });
               cb.addEventListener("change", () => edit((d) => { d.profiles[i].dba_rear_enabled = cb.checked; }));
+              return cb;
+            })())
+          : null,
+        hasSubs
+          ? h("td", {}, p.id === draft.default_id ? h("span", { class: "muted small" }, "Shared") : (() => {
+              const cb = h("input", { type: "checkbox", checked: Boolean(p.own_subs), dataset: { ownSubs: p.id }, "aria-label": `Own subwoofer settings in ${p.name}` });
+              cb.addEventListener("change", () => edit((d) => { d.profiles[i].own_subs = cb.checked; }));
               return cb;
             })())
           : null,
@@ -166,14 +175,14 @@ export function mountProfiles(host) {
           "div",
           { class: "block-body" },
           h("p", { class: "muted small" },
-            "Separate DSP settings for music and for video. Whatever you change on the normal settings pages (Room EQ preset per output, trim, delay, outputs on or off, multichannel routing, the DBA rear sub's delay / polarity / PEQ) is kept in the profile that is active at the time. Crossover filters are the same in every profile."),
+            "Separate DSP settings for music and for video. Whatever you change on the normal settings pages (Room EQ preset per output, trim, delay, outputs on or off, multichannel routing, the DBA rear sub's delay / polarity / PEQ) is kept in the profile that is active at the time. Crossover filters, low cuts and boosts are the same in every profile."),
           h("label", { class: "field" }, h("span", { class: "field-label" }, "Use DSP profiles", help("Off: settings behave as before, nothing switches.")), h("span", { class: "switch" }, enabled, h("span", { class: "slider" }))),
           draft.enabled
             ? [
                 h("label", { class: "field" }, h("span", { class: "field-label" }, "Streaming sources use", help("Also used after a line input is released, and at startup.")), selectEl(ids, draft.default_id, (v) => edit((d) => { d.default_id = v; }), { id: "prof-default" })),
                 ...inputs,
                 h("table", { class: "proftable" },
-                  h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Latency"), h("th", {}, "Resampling"), dbaMaster ? h("th", {}, "Rear DBA sub") : null, h("th", {}, "Fixed volume %", help("Movie level. While the line / S/PDIF input plays in this profile the volume stays here and the Hydra volume control does not change it (mute still works). Set the loudness on the AVR. Empty: your normal volume.")), h("th", {}, ""))),
+                  h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Latency"), h("th", {}, "Resampling"), dbaMaster ? h("th", {}, "Rear DBA sub") : null, hasSubs ? h("th", {}, "Own sub settings", help("Subwoofer outputs only: this profile has its own polarity, left/right delays and room cuts, and changing them leaves the other profiles alone. Low cuts, boosts and crossovers are always shared. Switching this off drops the profile's own ones.")) : null, h("th", {}, "Fixed volume %", help("Movie level. While the line / S/PDIF input plays in this profile the volume stays here and the Hydra volume control does not change it (mute still works). Set the loudness on the AVR. Empty: your normal volume.")), h("th", {}, ""))),
                   h("tbody", {}, rows)),
                 addBtn,
                 (active.warnings || []).length ? h("ul", { class: "note warn" }, active.warnings.map((w) => h("li", {}, w))) : null,

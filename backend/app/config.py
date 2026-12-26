@@ -455,6 +455,15 @@ class EQBand(BaseModel):
     gain: float = Field(default=0.0, ge=-24.0, le=12.0)
     q: float = Field(default=1.0, ge=0.1, le=25.0)
     enabled: bool = True
+    # A cut for this room, not something the speaker needs. Subwoofer Tuning makes and replaces these,
+    # and a DSP profile may have its own (SubTuning). Only a cut can be one: a boost always stays shared.
+    room_cut: bool = False
+
+    @model_validator(mode="after")
+    def _only_cuts(self) -> EQBand:
+        if self.room_cut and (self.type != "Peaking" or self.gain > 0):
+            self.room_cut = False
+        return self
 
 
 class EQPreset(BaseModel):
@@ -908,6 +917,23 @@ class DspProfileBus(BaseModel):
     muted: bool = False
 
 
+class SubTuning(BaseModel):
+    """How one subwoofer output is fitted to the room: all that a profile may have of its own.
+
+    The low cut, boosts, crossover and protection are not here, so no profile can change them.
+    """
+
+    polarity_inverted: bool = False
+    left_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
+    right_delay_ms: float = Field(default=0.0, ge=0.0, le=100.0)
+    cuts: list[EQBand] = Field(default_factory=list, max_length=10)
+
+    @field_validator("cuts")
+    @classmethod
+    def _cuts_only(cls, v: list[EQBand]) -> list[EQBand]:
+        return [b.model_copy(update={"room_cut": True}) for b in v if b.type == "Peaking" and b.gain <= 0]
+
+
 class DspProfileRear(BaseModel):
     """The DBA rear subwoofer's DSP for one profile (run on the Slave; pushed on a switch).
 
@@ -959,6 +985,10 @@ class DspProfile(BaseModel):
     fixed_volume: int | None = Field(default=None, ge=0, le=100)
     matrix: dict[str, list[str]] | None = None  # multichannel routing (input -> buses)
     dba_rear: DspProfileRear | None = None  # DBA rear sub DSP (Master with DBA only)
+    # Subwoofer outputs: own polarity, left/right delays and room cuts, kept in ``subs`` while another
+    # profile is active. False: the ones all other profiles share.
+    own_subs: bool = False
+    subs: dict[str, SubTuning] = Field(default_factory=dict)
 
 
 def _default_profiles() -> list[DspProfile]:
@@ -980,6 +1010,8 @@ class ProfilesConfig(BaseModel):
     profiles: list[DspProfile] = Field(default_factory=_default_profiles)
     # Set only while a fixed volume is in force: the user's own volume, to come back to.
     own_volume: int | None = Field(default=None, ge=0, le=100)
+    # The shared subwoofer settings, kept here while a profile with its own is active.
+    shared_subs: dict[str, SubTuning] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _check_refs(self) -> ProfilesConfig:

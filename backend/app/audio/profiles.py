@@ -8,9 +8,11 @@ normal settings pages are the profile editor.
 A profile holds DSP choices only: per-bus Room EQ preset, trim, delay and mute (outputs on/off,
 AES67 buses included), the multichannel routing matrix, resampling, the latency mode, whether
 the DBA rear subwoofer gets audio and, on a DBA Master, the rear sub's own DSP (delay, trim,
-polarity, low/high-pass, PEQ), so one sub can be a DBA sub for music and a plain sub for video. It never holds crossover roles or filters, bus destinations or
-devices, so tweeter protection can not change with a switch (app.audio.multichannel still
-enforces it on every config build).
+polarity, low/high-pass, PEQ), so one sub can be a DBA sub for music and a plain sub for video. With
+``own_subs`` it also has its own polarity, left/right delays and room cuts for the subwoofer outputs
+(SubTuning); otherwise all profiles share those. It never holds crossover roles or filters, low cuts,
+boosts, bus destinations or devices, so speaker protection can not change with a switch
+(app.audio.multichannel still enforces it on every config build).
 
 Pure functions on HydraConfig; the async side (saving, re-applying audio, DBA) is
 app.audio.profile_switch.
@@ -27,7 +29,103 @@ from app.config import (
     DspProfileBus,
     DspProfileRear,
     HydraConfig,
+    SubTuning,
 )
+
+MAX_SPEAKER_BANDS = 10
+
+
+# ------------------------------------------------------------------ the subwoofers' own settings
+
+
+def _live_subs(cfg: HydraConfig) -> dict[str, SubTuning]:
+    return {
+        b.id: SubTuning(
+            polarity_inverted=b.polarity_inverted,
+            left_delay_ms=b.speaker_eq.left_delay_ms,
+            right_delay_ms=b.speaker_eq.right_delay_ms,
+            cuts=[x.model_copy() for x in b.speaker_eq.bands if x.room_cut],
+        )
+        for b in cfg.outputs
+        if b.crossover_role == "subwoofer"
+    }
+
+
+def _play_subs(cfg: HydraConfig, subs: dict[str, SubTuning]) -> list[str]:
+    """Put these into the live settings. Subwoofer outputs only, whatever was stored."""
+    changes = []
+    for b in cfg.outputs:
+        s = subs.get(b.id)
+        if s is None or b.crossover_role != "subwoofer":
+            continue
+        eq, before = b.speaker_eq, _live_subs(cfg)[b.id]
+        shared = [x for x in eq.bands if not x.room_cut]
+        eq.bands = [*shared, *(x.model_copy() for x in s.cuts)][: max(MAX_SPEAKER_BANDS, len(shared))]
+        b.polarity_inverted, eq.left_delay_ms, eq.right_delay_ms = s.polarity_inverted, s.left_delay_ms, s.right_delay_ms
+        now = _live_subs(cfg)[b.id]
+        if now != before:
+            changes.append(
+                f"{b.id}.sub inverted {before.polarity_inverted} -> {now.polarity_inverted}, "
+                f"left/right {before.left_delay_ms}/{before.right_delay_ms} -> {now.left_delay_ms}/{now.right_delay_ms} ms, "
+                f"room cuts {len(before.cuts)} -> {len(now.cuts)}"
+            )
+    return changes
+
+
+def _is_active(cfg: HydraConfig, profile_id: str) -> bool:
+    return not cfg.profiles.enabled or not profile_id or profile_id == cfg.profiles.active_id
+
+
+def _shared_is_live(cfg: HydraConfig) -> bool:
+    active = cfg.profiles.get(cfg.profiles.active_id)
+    return active is None or not active.own_subs
+
+
+def subs_of(cfg: HydraConfig, profile_id: str) -> dict[str, SubTuning]:
+    """The subwoofer settings that play in a profile (copies), wherever they are kept now."""
+    live, p = _live_subs(cfg), cfg.profiles.get(profile_id)
+    if _is_active(cfg, profile_id) or p is None:
+        return live
+    kept = p.subs if p.own_subs else {} if _shared_is_live(cfg) else cfg.profiles.shared_subs
+    return {i: (kept.get(i) or s).model_copy(deep=True) for i, s in live.items()}
+
+
+def set_subs(cfg: HydraConfig, profile_id: str, subs: dict[str, SubTuning]) -> None:
+    """Write them back to where ``subs_of`` found them (in place)."""
+    p = cfg.profiles.get(profile_id)
+    subs = {i: s.model_copy(deep=True) for i, s in subs.items()}
+    if _is_active(cfg, profile_id) or p is None or (not p.own_subs and _shared_is_live(cfg)):
+        _play_subs(cfg, subs)
+    elif p.own_subs:
+        p.subs = subs
+    else:
+        cfg.profiles.shared_subs = subs
+
+
+def set_own_subs(cfg: HydraConfig, profile_id: str, own: bool) -> None:
+    """Give a profile its own subwoofer settings (it starts with the shared ones), or let it share again
+    (its own are dropped). In place."""
+    pc, p = cfg.profiles, cfg.profiles.get(profile_id)
+    if p is None or p.own_subs == own:
+        return
+    if _is_active(cfg, profile_id):
+        if own:
+            pc.shared_subs = _live_subs(cfg)
+        else:
+            _play_subs(cfg, pc.shared_subs)
+            pc.shared_subs = {}
+        p.own_subs, p.subs = own, {}
+        return
+    start = subs_of(cfg, profile_id) if own else {}
+    p.own_subs, p.subs = own, start
+
+
+def forget_bus(cfg: HydraConfig, bus_id: str) -> None:
+    """The output has another speaker now: nothing kept for the old one may come back."""
+    for p in cfg.profiles.profiles:
+        p.buses.pop(bus_id, None)
+        p.subs.pop(bus_id, None)
+    cfg.profiles.shared_subs.pop(bus_id, None)
 
 
 def capture(cfg: HydraConfig, profile: DspProfile) -> DspProfile:
@@ -50,13 +148,16 @@ def capture(cfg: HydraConfig, profile: DspProfile) -> DspProfile:
     p.matrix = {k: list(v) for k, v in cfg.multichannel.matrix.items()} if cfg.multichannel.enabled else p.matrix
     if _dba_master(cfg):
         p.dba_rear = DspProfileRear.model_validate({f: getattr(cfg.dba, f) for f in DBA_REAR_PROFILE_FIELDS})
+    p.subs = _live_subs(cfg) if p.own_subs else {}
     p.captured = True
     return p
 
 
 def apply(cfg: HydraConfig, profile: DspProfile) -> list[str]:
-    """Write ``profile`` into the live settings of ``cfg`` (in place). Returns what changed, for the log."""
+    """Write ``profile`` into the live settings of ``cfg`` (in place). Returns what changed, for the log.
+    ``cfg.profiles.active_id`` is still the profile that is being left."""
     changes: list[str] = []
+    changes += _switch_subs(cfg, profile)
     a = cfg.audio
 
     def note(label: str, old, new) -> None:
@@ -103,6 +204,20 @@ def apply(cfg: HydraConfig, profile: DspProfile) -> list[str]:
                 note(f"dba.{f}", old, new)
                 setattr(cfg.dba, f, new)
     return changes
+
+
+def _switch_subs(cfg: HydraConfig, profile: DspProfile) -> list[str]:
+    pc = cfg.profiles
+    if profile.id == pc.active_id:
+        return []
+    if profile.own_subs and profile.subs:
+        if _shared_is_live(cfg):
+            pc.shared_subs = _live_subs(cfg)
+        return _play_subs(cfg, profile.subs)
+    if not profile.own_subs and not _shared_is_live(cfg):
+        shared, pc.shared_subs = pc.shared_subs, {}
+        return _play_subs(cfg, shared)
+    return []
 
 
 def _dba_master(cfg: HydraConfig) -> bool:

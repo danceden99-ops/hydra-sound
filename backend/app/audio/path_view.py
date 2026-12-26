@@ -92,7 +92,7 @@ def _speaker_eq(bus: OutputBusConfig) -> str:
             continue
         side = "" if b.channel == "both" else f" ({b.channel})"
         gain = {"Lowpass": " low-pass", "Highpass": " high-pass"}.get(b.type, f" {_db(b.gain)}")
-        parts.append(f"{_num(b.freq)} Hz{gain}{side}")
+        parts.append(f"{_num(b.freq)} Hz{gain}{side}{' (room cut)' if b.room_cut else ''}")
     return ". ".join(parts) or "None"
 
 

@@ -17,8 +17,10 @@ A DSP profile is a named set of DSP settings. There are two to start with, **Mus
   - Whether the rear subwoofer gets audio at all.
   - The rear sub's own DSP: delay, trim, polarity, low-pass, high-pass and PEQ. The same sub can be a DBA sub for music (inverted, absorption trim, modal PEQ) and a plain subwoofer for video (normal polarity, its own delay and PEQ). Hydra pushes the active profile's set to the Slave on every switch.
 
+- **Subwoofer outputs, only if you want it** (**Own sub settings** in the profile table, or proposed by Subwoofer Tuning): polarity, left/right delays and room cuts. Without it, all profiles share them. Switching it off drops the profile's own ones.
+
 ## What a profile never changes
-Crossover roles and filters, bus destinations (channel pairs, AES67 groups) and devices. Tweeter protection can't change with a switch. It is also enforced every time a CamillaDSP config is built.
+Low cuts, boosts and the other speaker EQ, crossover roles and filters, bus destinations (channel pairs, AES67 groups) and devices. Tweeter protection can't change with a switch. It is also enforced every time a CamillaDSP config is built.
 
 ## How you edit a profile
 - You edit the normal settings pages; the profiles page only holds the per-profile latency, resampling and rear-sub on/off.
@@ -55,5 +57,5 @@ The line input now also feeds the rear sub, through the same DAC + AES67 tee as 
 
 ## API
 - `GET /api/v2/profiles`: settings, status, summary.
-- `PUT /api/v2/profiles`: on/off, default profile, input map, names, and each profile's latency / resampling / rear sub on-off. Changes to the active profile apply at once.
+- `PUT /api/v2/profiles`: on/off, default profile, input map, names, and each profile's latency / resampling / rear sub on-off / own sub settings. Changes to the active profile apply at once.
 - `POST /api/v2/profiles/activate` `{"id": "home_theater"}`: switch now.

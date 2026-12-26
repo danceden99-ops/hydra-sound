@@ -44,8 +44,10 @@ logger = logging.getLogger(__name__)
 
 SETTINGS, SWEEPS, REAR_FILE = "measure_settings.json", "measure_sweeps.npz", "measure_rear.json"
 LFE_PORTS = {j.id for i in interfaces.CATALOG for j in i.inputs if j.lfe}
-POSITIONS = ("seat", "left", "right")
-POSITION_NAMES = {"seat": "main seat", "left": "a little to the left", "right": "a little to the right"}
+POSITIONS = ("seat", "left", "right", "second", "check")
+AROUND = ("seat", "left", "right")  # one listener: the main seat counts double, the places beside it once
+TWO_SEATS = ("seat", "second")  # two listeners who count the same
+POSITION_NAMES = {"seat": "main seat", "left": "a little to the left", "right": "a little to the right", "second": "second seat", "check": "check seat"}
 TARGET_SPL = 75.0
 LIMIT_SPL = 90.0
 LOWEST_SPL = 60.0
@@ -60,11 +62,13 @@ SUSPICIOUS_DB, IMPOSSIBLE_DB = 6.0, 10.0  # the user's meter against the microph
 QUIETEST_ROOM = 20.0  # dB C; no room and no measurement microphone is quieter
 LOUDER_DB = 1.0  # a change of everything's loudness that the user has to agree to
 KEEP_UNDO = 5
+KEEP_CUTS = 30
 PAIR_DB = 1.0  # left and right of a pair should be this close
 ROOM_ABOVE_DB, FAR_ABOVE_DB = 3.0, 15.0  # how much louder than the anchor another sub should be able to play
 FLASH = "Subwoofer tuning"
 OPEN = "Subwoofer Tuning is open. Press Resume music there first."
-SHARED = ("polarity_inverted", "enabled", "left_delay_ms", "right_delay_ms", "low_cut", "bands")  # the same in every profile
+SUB_FIELDS = ("polarity_inverted", "left_delay_ms", "right_delay_ms", "cuts")  # shared by the profiles, or a profile's own
+EQ_FIELDS = ("enabled", "low_cut", "bands")  # the speaker's: the same in every profile
 REAR_FIELDS = ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "peq_bands")
 
 
@@ -165,15 +169,31 @@ class Session:
         return self.state.config_store.get()
 
     def _without_own_cuts(self, cfg: HydraConfig) -> HydraConfig:
-        """The subs without the EQ cuts an earlier tuning added, so that a new one starts clean."""
+        """The subs without room cuts (an earlier tuning's), so that a new one starts clean."""
         c = cfg.model_copy(deep=True)
-        own = {_band_key(EQBand.model_validate(b)) for b in self.settings["own_cuts"]}
-        if own:
-            for b in c.outputs:
-                if b.crossover_role == "subwoofer":
-                    b.speaker_eq.bands = [x for x in b.speaker_eq.bands if _band_key(x) not in own]
-            c.dba.peq_bands = [x for x in c.dba.peq_bands if _band_key(x) not in own]
+        self._mark_own_cuts(c)
+        for b in c.outputs:
+            if b.crossover_role == "subwoofer":
+                b.speaker_eq.bands = [x for x in b.speaker_eq.bands if not x.room_cut]
+        c.dba.peq_bands = [x for x in c.dba.peq_bands if not x.room_cut]
         return c
+
+    def _mark_own_cuts(self, cfg: HydraConfig) -> None:
+        """Cuts from v8.1 and earlier, and rear cuts that came back through an older page, carry no mark."""
+        own = {_band_key(EQBand.model_validate(b)) for b in self.settings["own_cuts"]}
+        if not own:
+            return
+        rears = [cfg.dba, *(p.dba_rear for p in cfg.profiles.profiles if p.dba_rear is not None)]
+        for bands in [*(b.speaker_eq.bands for b in cfg.outputs if b.crossover_role == "subwoofer"), *(r.peq_bands for r in rears)]:
+            for x in bands:
+                x.room_cut = x.room_cut or (_band_key(x) in own and x.type == "Peaking" and x.gain <= 0)
+
+    def _cuts_in_use(self, cfg: HydraConfig) -> list[dict]:
+        """The room cuts that play now. Every sub has the same ones."""
+        c = cfg.model_copy(deep=True)
+        self._mark_own_cuts(c)
+        eq = next((b.speaker_eq for b in c.outputs if b.id == self.meta.get("anchor")), None)
+        return [{k: getattr(b, k) for k in ("freq", "gain", "q")} for b in eq.bands if b.room_cut and b.enabled] if eq and eq.enabled else []
 
     def _sound_id(self, cfg: HydraConfig) -> str:
         """Changes when something changes that the saved sweeps depend on."""
@@ -182,11 +202,11 @@ class Session:
         for b in c.outputs:
             if b.crossover_role == "subwoofer":
                 eq = b.speaker_eq
-                bands = [x.model_dump() for x in eq.bands if x.enabled] if eq.enabled else []
+                bands = [x.model_dump(exclude={"room_cut"}) for x in eq.bands if x.enabled] if eq.enabled else []
                 parts.append([b.id, b.channel_offset, b.mono, b.xo_highpass.model_dump(), b.xo_lowpass.model_dump(), eq.low_cut.model_dump() if eq.enabled and eq.low_cut.enabled else None, bands])
         d = c.dba
         if d.enabled:
-            parts.append(["rear", d.lowpass_hz, d.lowpass_slope, d.subsonic_hpf_enabled, d.subsonic_hpf_hz, [x.model_dump() for x in d.peq_bands if x.enabled]])
+            parts.append(["rear", d.lowpass_hz, d.lowpass_slope, d.subsonic_hpf_enabled, d.subsonic_hpf_hz, [x.model_dump(exclude={"room_cut"}) for x in d.peq_bands if x.enabled]])
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
     # ---------------------------------------------------------------- level
@@ -277,7 +297,7 @@ class Session:
             "mains": sorted(self.mains), "bridge": self.meta.get("bridge"),
             "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
-            "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
+            "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id, "own_subs": p.own_subs} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
             "main_speakers": [b.name for b in cfg.outputs if b.crossover_role not in ("subwoofer",)],
         }  # fmt: skip
         if rig is not None:
@@ -985,14 +1005,15 @@ class Session:
         """The profile whose own settings are meant, or "" with profiles off."""
         return (profile_id or cfg.profiles.active_id) if cfg.profiles.enabled else ""
 
-    def _keep_shared(self, cfg: HydraConfig, profile_id: str = "") -> bool:
-        """Polarity, left and right delays and EQ cuts belong to the speakers, so all profiles share them.
-        They are set for the music profile only; tuning another one, in use or not, leaves them alone."""
+    def _movies(self, cfg: HydraConfig, profile_id: str = "") -> bool:
+        """Another profile than the one for music. It leaves polarity, left and right delays and EQ cuts
+        alone, unless it has its own: the music profile and all others share theirs."""
         target = self._target_profile(cfg, profile_id)
         return bool(target) and target != cfg.profiles.default_id
 
-    def _groups(self, cfg: HydraConfig, tune: set[str] = frozenset(), keep_shared: bool = False) -> dict[str, opt.Group]:
-        """The settings in use, and which of them may be searched."""
+    def _groups(self, cfg: HydraConfig, tune: set[str] = frozenset(), keep_shared: bool = False, movies: bool = False) -> dict[str, opt.Group]:
+        """The settings in use, and which of them may be searched. In ``movies`` the rear sub may be a
+        plain sub: either polarity."""
         ids = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
         out = {}
         for b in cfg.outputs:
@@ -1005,12 +1026,12 @@ class Session:
             out[b.id] = opt.Group(b.id, b.delay_ms + left, b.delay_ms + right, b.trim_db, b.polarity_inverted, free, not keep_shared, not keep_shared, (max(-40.0, min(b.trim_db, top) - 12), top), left if keep_shared else 0.0)
         if any(t["id"] == REAR for t in self.meta["targets"]) and cfg.dba.rear_output_enabled:
             d = cfg.dba
-            out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, keep_shared, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
+            out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, movies, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
         return out
 
     def _model(self, positions: list[str] | None = None, mains: bool = True, lfe: set[str] = frozenset(), cfg: HydraConfig | None = None) -> opt.Model:
-        names = [p for p in (positions or POSITIONS) if p in self.sweeps]
-        if len(names) > 1 and "seat" in names:
+        names = [p for p in (positions or AROUND) if p in self.sweeps]
+        if positions is None and len(names) > 1 and "seat" in names:
             names.insert(0, "seat")  # the main seat counts double
         meta, ref = self.meta, self._reference()
         measured = {(key := t["bus_id"] or REAR): self._measured_group(key, ref) for t in meta["targets"]}
@@ -1035,9 +1056,12 @@ class Session:
             model.main_shares = {"left": (1.0, 0.0, 0.0, 1.0), "right": (0.0, 1.0, 0.0, 1.0)}
         return model
 
-    def _profile_cfg(self, profile_id: str) -> tuple[HydraConfig, bool]:
-        """The settings of a DSP profile. True: it is not the one in use."""
+    def _profile_cfg(self, profile_id: str, own: bool | None = None) -> tuple[HydraConfig, bool]:
+        """The settings of a DSP profile. True: it is not the one in use. ``own``: as if it had its own
+        subwoofer settings, or shared them. None: as it is."""
         cfg = self.cfg.model_copy(deep=True)
+        if own is not None and cfg.profiles.enabled:
+            dsp_profiles.set_own_subs(cfg, profile_id or cfg.profiles.active_id, own)
         if not profile_id or not cfg.profiles.enabled or profile_id == cfg.profiles.active_id:
             return cfg, False
         prof = next((p for p in cfg.profiles.profiles if p.id == profile_id), None)
@@ -1046,17 +1070,29 @@ class Session:
         dsp_profiles.apply(cfg, prof)
         return cfg, True
 
-    def optimize(self, tune: list[str], cuts: bool = True, profile_id: str = "", use_mains: bool = True) -> dict:
+    def seat_name(self, position: str) -> str:
+        place = self.place_of(position)
+        return (place or {}).get("name") or POSITION_NAMES[position]
+
+    def optimize(self, tune: list[str], cuts: bool = True, profile_id: str = "", use_mains: bool = True, own: bool | None = None, seats: str = "main") -> dict:
+        """``own``: a movie profile gets its own polarity, left/right delays and EQ cuts for the subs (None:
+        as it is now). ``seats``: "main" for one listener, "two" for the main and the second seat alike."""
         if "seat" not in self.sweeps:
             raise Refused("Measure at the main seat first.")
+        if seats == "two" and "second" not in self.sweeps:
+            raise Refused("Measure at the second seat first, or choose one listener.")
         if self.stage == "sweeping":
             raise Refused("Wait until the sweeps are finished.")
-        cfg, other = self._profile_cfg(profile_id)
+        movies = self._movies(self.cfg, profile_id)
+        if movies and own is None:
+            own = self.cfg.profiles.get(self._target_profile(self.cfg, profile_id)).own_subs
+        own = own if movies else None
+        cfg, other = self._profile_cfg(profile_id, own)
         bare = self._without_own_cuts(cfg)
         if self._sound_id(cfg) != self.meta.get("sound_id"):
             raise Refused("A subwoofer's crossover, speaker EQ or filter was changed after the sweeps. Measure again.")
-        keep = self._keep_shared(cfg, profile_id)
-        groups = self._groups(cfg, set(tune), keep)
+        keep = movies and not own
+        groups = self._groups(cfg, set(tune), keep, movies)
         if self.meta["anchor"] not in groups:
             raise Refused("The subwoofers that are lined up with the main speakers are muted in this profile. Unmute them first.")
         if not any(g.free for g in groups.values()):
@@ -1070,22 +1106,54 @@ class Session:
         for gid in lfe & set(groups):  # its loudness is set with the receiver's test tone, not here
             groups[gid] = replace(groups[gid], trim_range=(groups[gid].trim_db, groups[gid].trim_db))
         count = max(0, min(opt.MAX_CUTS, *room.values())) if want_cuts else 0
-        result = opt.optimize(self._model(mains=use_mains, lfe=lfe & set(groups), cfg=cfg), groups, self.meta["anchor"], count, any_rear_polarity=keep)
+        counted = [p for p in (TWO_SEATS if seats == "two" else AROUND) if p in self.sweeps]
+        measured = [p for p in POSITIONS if p in self.sweeps]
+        have_mains = [p for p in counted if p in self.mains]
+        # With the main speakers at one of two equal seats only, the two could not be compared.
+        with_mains = bool(use_mains and have_mains and (seats != "two" or len(have_mains) == len(counted)))
+
+        def model(positions: list[str] | None) -> opt.Model:
+            return self._model(positions, mains=with_mains, lfe=lfe & set(groups), cfg=cfg)
+
+        each = {p: model([p]) for p in measured}
+        result = opt.optimize(
+            model(counted if seats == "two" else None), groups, self.meta["anchor"], count, any_rear_polarity=movies,
+            in_use=self._cuts_in_use(cfg), keep_cuts=not want_cuts, seats=each, check=each.get("check") if movies or seats == "two" else None,
+        )  # fmt: skip
         result["warnings"] = [w.format_map(names) for w in result["warnings"]]
+        rows = result.pop("seats")
+        result["seats"] = [{"id": p, "name": self.seat_name(p), "counts": p in counted, **rows[p]} for p in measured]
+        result["seats_mode"] = seats
+        for p in counted:
+            if worse := [w for w in opt.got_worse(**rows[p]) if w.startswith(("a hole", "a peak"))]:
+                name = self.seat_name(p)
+                result["warnings"].append(f"{name[0].upper()}{name[1:]} gets {' and '.join(worse)}, although the result as a whole is better. Look at the table and listen there.")
+        result["check_note"] = ""
+        if "check" in rows:
+            worse, name = opt.got_worse(**rows["check"]), self.seat_name("check")
+            if worse:
+                result["check_note"] = f"{name} gets worse: {', and '.join(worse)}. It does not count in the search. Listen there before you keep these settings."
+            else:
+                result["check_note"] = f"{name} does not get clearly worse."
+            result["check_ok"] = not worse
+        if use_mains and have_mains and not with_mains:
+            result["warnings"].append("The main speaker sweeps are left out, because only one of the two seats has them.")
         bad = [q for q in self._bad_sweeps()]
         if bad:
             result["warnings"].insert(0, f"The two sweeps of {bad[0]} differ. Measure again in a quieter room.")
         if lfe & set(groups):
             result["warnings"].append(f"In this profile {' and '.join(names[b] for b in sorted(lfe & set(groups)))} plays only the LFE channel, so its level is left alone. Set that with the receiver's test tone.")
         if keep:
-            result["warnings"].append("Polarity, the difference between left and right delays, and EQ cuts belong to the speakers, so Music uses the same ones. They stay as they are here.")
+            result["warnings"].append(f"{self._profile_name(cfg, cfg.profiles.default_id)} uses the same polarity, difference between left and right delays, and EQ cuts. They stay as they are here.")
+        if own and lfe & set(groups) and result["cuts"]:
+            result["warnings"].append("The EQ cuts also make the LFE a little quieter. Check the subwoofer's level with the receiver's test tone after Apply.")
         full = [n for n, places in room.items() if places <= 0]
         if want_cuts and full:
             result["warnings"].append(f"No EQ cuts can be proposed: {' and '.join(full)} already has all of its filters in use, and every sub needs the same cuts.")
         elif want_cuts and count < opt.MAX_CUTS:
             result["warnings"].append(f"Only {count} EQ cut(s) could be proposed: the other filter places are in use.")
         result.update(cuts_possible=not full, for_profile=self._target_profile(cfg, profile_id), sound_id=self.meta.get("sound_id"), saved_at=self.meta.get("saved_at"))
-        result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=[p for p in POSITIONS if p in self.sweeps], cuts_asked=bool(want_cuts), made_at=_now(), with_mains=bool(use_mains and any(p in self.mains for p in self.sweeps)))
+        result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=counted, cuts_asked=bool(want_cuts), made_at=_now(), with_mains=with_mains, own_subs=own)
         now = self.cfg
         result["loudness_db"] = round(self._mains_db(self._applied(now, result), result["for_profile"]) - self._mains_db(now, result["for_profile"]), 1)
         self.settings["result"] = result
@@ -1109,14 +1177,22 @@ class Session:
         if subs is None:
             subs = {t["bus_id"] for t in self.meta.get("targets", []) if t["bus_id"]}
         stored, out = self._stored(cfg, profile), {}
+        prof = cfg.profiles.get(profile) if cfg.profiles.enabled and profile else None
+        if prof is not None:
+            out["mode||own_subs"] = prof.own_subs
+        tuned = dsp_profiles.subs_of(cfg, profile)
         for b in cfg.outputs:
             if b.id not in subs:
                 continue
             own = b if stored is None else stored.buses.get(b.id) if stored else None
             if own is not None:
                 out |= {f"own|{b.id}|{k}": getattr(own, k) for k in ("delay_ms", "trim_db")}
+            if b.id in tuned:
+                fit = tuned[b.id].model_dump()
+                out |= {f"sub|{b.id}|{k}": fit[k] for k in SUB_FIELDS}
             eq = b.speaker_eq.model_dump()
-            out |= {f"shared|{b.id}|{k}": b.polarity_inverted if k == "polarity_inverted" else eq[k] for k in SHARED}
+            eq["bands"] = [x for x in eq["bands"] if not x["room_cut"]]
+            out |= {f"eq|{b.id}|{k}": eq[k] for k in EQ_FIELDS}
         rear = cfg.dba if stored is None else stored.dba_rear if stored else None
         if rear is not None:
             data = rear.model_dump()
@@ -1126,24 +1202,33 @@ class Session:
     def _put(self, cfg: HydraConfig, profile: str, key: str, value) -> None:
         kind, bus_id, name = key.split("|")
         stored = self._stored(cfg, profile)
+        if kind == "mode":
+            dsp_profiles.set_own_subs(cfg, profile, value)
+            return
+        if name in ("bands", "cuts", "peq_bands"):
+            value = [EQBand.model_validate(b) for b in value]
+        if kind == "sub":
+            tuned = dsp_profiles.subs_of(cfg, profile)
+            setattr(tuned[bus_id], name, value)
+            dsp_profiles.set_subs(cfg, profile, tuned)
+            return
         if kind == "rear":
             target = cfg.dba if stored is None else stored.dba_rear
+        elif kind == "own":
+            target = next(b for b in cfg.outputs if b.id == bus_id) if stored is None else stored.buses[bus_id]
         else:
-            bus = next(b for b in cfg.outputs if b.id == bus_id)
-            target = bus if name == "polarity_inverted" or (kind == "own" and stored is None) else stored.buses[bus_id] if kind == "own" else bus.speaker_eq
-        if name.endswith("bands"):
-            value = [EQBand.model_validate(b) for b in value]
-        elif name == "low_cut":
-            value = type(target.low_cut).model_validate(value)
+            target = next(b for b in cfg.outputs if b.id == bus_id).speaker_eq
+            if name == "bands":
+                value = [*value, *(b for b in target.bands if b.room_cut)]
+            elif name == "low_cut":
+                value = type(target.low_cut).model_validate(value)
         setattr(target, name, value)
 
     def _applied(self, cfg: HydraConfig, res: dict) -> HydraConfig:
         """The settings with a result in them. ``cfg`` stays as it is."""
         new = cfg.model_copy(deep=True)
-        if res["profile_id"]:
-            self._apply_to_profile(new, res)
-        else:
-            self._apply_live(new, res)
+        self._mark_own_cuts(new)
+        self._put_result(new, res)
         return HydraConfig.model_validate(new.model_dump())
 
     def _mains_db(self, cfg: HydraConfig, profile: str = "") -> float:
@@ -1174,7 +1259,7 @@ class Session:
         if res["profile_id"] and res["profile_id"] == self._target_profile(cfg):
             return "The profile was changed after this result was found. Press Find the best settings again."
         try:
-            now = self._profile_cfg(res["profile_id"])[0]
+            now = self._profile_cfg(res["profile_id"], res.get("own_subs"))[0]
         except Refused as exc:
             return str(exc)
         if not self.sweeps or res["saved_at"] != self.meta.get("saved_at") or self._sound_id(now) != res["sound_id"]:
@@ -1202,18 +1287,19 @@ class Session:
         before, after = self._values(old, profile), self._values(cfg, profile)
         changes = {k: [v, after[k]] for k, v in before.items() if after.get(k) != v}
         notes = []
-        if not res["profile_id"]:
-            if REAR in res["settings"] and not self._keep_shared(cfg):
-                self._mark_plan(cfg)
-            others = [p.name for p in cfg.profiles.profiles if p.captured and p.id != profile] if cfg.profiles.enabled else []
-            if others and any(k.startswith("shared|") and not k.endswith(("|bands", "|low_cut", "|enabled")) for k in changes):
+        if not res["profile_id"] and REAR in res["settings"] and not self._movies(cfg):
+            self._mark_plan(cfg)
+        if cfg.profiles.enabled and not res.get("own_subs"):
+            others = [p.name for p in cfg.profiles.profiles if p.captured and p.id != profile and not p.own_subs]
+            if others and any(k.startswith("sub|") and not k.endswith("|cuts") for k in changes):
                 notes.append(f"{' and '.join(others)} uses the same polarity and left/right delays. Tune it again after this one.")
         if changes:  # pressed twice: the settings from before the first time stay in the list
             entry = {"at": _now(), "profile": profile, "changes": changes, "own_cuts": self.settings["own_cuts"], "applied": self.settings["applied"], "loudness_db": louder}
             self.settings["history"] = [*self.settings["history"], entry][-KEEP_UNDO:]
         self.settings.update(applied={"at": _now(), "settings": res["settings"], "cuts": res["cuts"], "profile_id": res["profile_id"], "loudness_db": louder, "notes": notes}, check=None)
-        if not res["profile_id"] and res["cuts_asked"]:
-            self.settings["own_cuts"] = [EQBand(type="Peaking", **c).model_dump() for c in res["cuts"]]
+        if res["cuts_asked"]:  # known for good: an older page can send them back without their mark
+            made = [EQBand(type="Peaking", room_cut=True, **c).model_dump() for c in res["cuts"]]
+            self.settings["own_cuts"] = [*(b for b in self.settings["own_cuts"] if b not in made), *made][-KEEP_CUTS:]
         return await self._take_effect(cfg, "applied")
 
     def _mark_plan(self, cfg: HydraConfig) -> None:
@@ -1222,61 +1308,74 @@ class Session:
 
         cal.store_for(self.state.config_store.path).mark("dba_calibrated", cal.dba_alignment(cfg))
 
-    def _apply_live(self, cfg: HydraConfig, res: dict) -> None:
-        subs = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
-        keep = self._keep_shared(cfg)
+    def _put_result(self, cfg: HydraConfig, res: dict) -> None:
+        """Write a result where its profile keeps its values: live, or in the profile's stored copy."""
+        target, stored = res["for_profile"], self._stored(cfg, res["for_profile"])
+        if (own := res.get("own_subs")) is not None:
+            dsp_profiles.set_own_subs(cfg, target, own)
+        keep = self._movies(cfg, target) and not own
+        cuts = [EQBand(type="Peaking", room_cut=True, **c) for c in res["cuts"]]
+        measured = {t["bus_id"] for t in self.meta["targets"] if t["bus_id"]}
         for b in cfg.outputs:
-            s = res["settings"].get(b.id)
-            if b.id not in subs:
+            level = b if stored is None else stored.buses.get(b.id)
+            if b.id not in measured or level is None:
                 continue
-            eq = b.speaker_eq
-            if s and b.id != self.meta["anchor"] and keep:
-                b.delay_ms, b.trim_db = round(max(0.0, s["left_ms"] - (eq.left_delay_ms if eq.enabled else 0.0)), 2), s["trim_db"]
+            eq, s = b.speaker_eq, res["settings"].get(b.id) if b.id != self.meta["anchor"] else None
+            tuned = dsp_profiles.subs_of(cfg, target)
+            if keep:
+                if s:
+                    level.delay_ms, level.trim_db = round(max(0.0, s["left_ms"] - (tuned[b.id].left_delay_ms if eq.enabled else 0.0)), 2), s["trim_db"]
                 continue
-            if not eq.enabled and (res["cuts"] or (s and s["left_ms"] != s["right_ms"])):
-                # Switched off with old values in it: those must not come alive now.
-                eq.enabled, eq.left_delay_ms, eq.right_delay_ms, eq.low_cut.enabled = True, 0.0, 0.0, False
-                for band in eq.bands:
-                    band.enabled = False
-            if s and b.id != self.meta["anchor"]:
+            if not eq.enabled and (cuts or (s and s["left_ms"] != s["right_ms"])):
+                self._wake(cfg, b)
+                tuned = dsp_profiles.subs_of(cfg, target)
+            fit = tuned[b.id]
+            if s:
                 base = min(s["left_ms"], s["right_ms"])
-                b.delay_ms, b.trim_db, b.polarity_inverted = round(base, 2), s["trim_db"], s["inverted"]
-                eq.left_delay_ms, eq.right_delay_ms = round(s["left_ms"] - base, 2), round(s["right_ms"] - base, 2)
-        if REAR in res["settings"]:
-            s = res["settings"][REAR]
-            cfg.dba.rear_delay_ms, cfg.dba.absorption_trim_db, cfg.dba.polarity_inverted = s["left_ms"], s["trim_db"], s["inverted"]
-        if res["cuts_asked"]:
-            clean = self._without_own_cuts(cfg)
-            new = [EQBand(type="Peaking", **c) for c in res["cuts"]]
-            for b, bare in zip(cfg.outputs, clean.outputs, strict=True):
-                if b.id in subs:
-                    b.speaker_eq.bands = [*bare.speaker_eq.bands, *new]
-            if any(t["id"] == REAR for t in self.meta["targets"]):
-                cfg.dba.peq_bands = [*clean.dba.peq_bands, *new]
-
-    def _apply_to_profile(self, cfg: HydraConfig, res: dict) -> None:
-        prof = next(p for p in cfg.profiles.profiles if p.id == res["profile_id"])
-        for b in cfg.outputs:
-            s = res["settings"].get(b.id)
-            if s and b.id in prof.buses:
-                own = b.speaker_eq.left_delay_ms if b.speaker_eq.enabled else 0.0
-                prof.buses[b.id].delay_ms, prof.buses[b.id].trim_db = round(max(0.0, s["left_ms"] - own), 2), s["trim_db"]
-        if REAR in res["settings"] and prof.dba_rear is not None:
-            s, rear = res["settings"][REAR], prof.dba_rear
+                level.delay_ms, level.trim_db, fit.polarity_inverted = round(base, 2), s["trim_db"], s["inverted"]
+                fit.left_delay_ms, fit.right_delay_ms = round(s["left_ms"] - base, 2), round(s["right_ms"] - base, 2)
+            if res["cuts_asked"]:
+                fit.cuts = [c.model_copy() for c in cuts]
+            dsp_profiles.set_subs(cfg, target, tuned)
+        rear = cfg.dba if stored is None else stored.dba_rear
+        if rear is None:
+            return
+        if s := res["settings"].get(REAR):
             rear.rear_delay_ms, rear.absorption_trim_db, rear.polarity_inverted = s["left_ms"], s["trim_db"], s["inverted"]
+        if res["cuts_asked"] and any(t["id"] == REAR for t in self.meta["targets"]):
+            bands = [*(b for b in rear.peq_bands if not b.room_cut), *cuts]
+            if len(bands) <= 3:  # more only when the rear sub is off here, so its places were not counted
+                rear.peq_bands = bands
+
+    @staticmethod
+    def _wake(cfg: HydraConfig, bus) -> None:
+        """Switch a speaker EQ on that was off with old values in it: those must not come alive, in any profile."""
+        eq = bus.speaker_eq
+        eq.enabled, eq.left_delay_ms, eq.right_delay_ms, eq.low_cut.enabled = True, 0.0, 0.0, False
+        eq.bands = [b for b in eq.bands if not b.room_cut]
+        for band in eq.bands:
+            band.enabled = False
+        for kept in [cfg.profiles.shared_subs, *(p.subs for p in cfg.profiles.profiles)]:
+            if bus.id in kept:
+                kept[bus.id] = kept[bus.id].model_copy(update={"left_delay_ms": 0.0, "right_delay_ms": 0.0, "cuts": []})
 
     def _undone(self, cfg: HydraConfig, entry: dict) -> tuple[HydraConfig, int]:
         """The settings without one Apply, and how many values were left alone because the user changed
         them since. The values are put back where they are now: live, or in the profile's stored copy."""
         new = cfg.model_copy(deep=True)
-        subs = {k.split("|")[1] for k in entry["changes"]}  # the sweeps may be deleted by now
+        changes = dict(entry["changes"])
+        subs = {k.split("|")[1] for k in changes}  # the sweeps may be deleted by now
         now, kept = self._values(new, entry["profile"], subs), 0
-        for key, (old, applied) in entry["changes"].items():
+        if (mode := changes.pop("mode||own_subs", None)) and now.get("mode||own_subs") == mode[1]:
+            self._put(new, entry["profile"], "mode||own_subs", mode[0])
+            if not mode[0]:  # back to the shared ones, which Apply never touched
+                changes = {k: v for k, v in changes.items() if not k.startswith("sub|")}
+        for key, (old, applied) in changes.items():
             if key not in now:
                 kept += 1
             elif now[key] == applied:
                 self._put(new, entry["profile"], key, old)
-            elif key.endswith("bands"):  # filters added by hand since then stay
+            elif key.endswith(("bands", "cuts")):  # filters added by hand since then stay
                 added = [b for b in applied if b not in old]
                 bands = [b for b in now[key] if b not in added]
                 self._put(new, entry["profile"], key, [*bands, *(b for b in old if b not in applied and b not in bands)])
@@ -1347,7 +1446,7 @@ class Session:
         groups = self._groups(cfg)
         if not self._has_rear:
             groups.pop(REAR, None)
-        cuts = [{k: b[k] for k in ("freq", "gain", "q")} for b in self.settings["own_cuts"]]
+        cuts = self._cuts_in_use(cfg)
         rig = self._rig_now()
         drive = min(rig.max_drive_db, *(self.meta["level_db"][t.id] - rig.common_db for t in self.plan.targets)) - 6 - self.settings["check_softer_db"]
         x = sw.ess(self.plan.rate)

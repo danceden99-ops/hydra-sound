@@ -60,8 +60,8 @@ hears. Set them first, then leave them alone.
    - a rear DBA sub within 6 dB of them.
 
    Then mark the knobs with tape.
-5. **Sweeps.** Press **Measure all subs**. Each sub plays twice. If you like, repeat with the microphone about 30 cm to
-   the left and to the right. The main seat counts double (see "Microphone places" below).
+5. **Sweeps.** Press **Measure all subs**. Each sub plays twice. One place is enough for one listener. For two seats, or
+   to keep an eye on another one, see "Microphone places" below.
 6. **Result.** Press **Find the best settings**, look at the table and the graph, then **Apply**. **Check with a sweep**
    plays all subs together and compares the bass with what was worked out. The boost of a sub needs room that all
    outputs share, so Apply or Undo can make everything a little louder or quieter. Hydra says so, and asks before it
@@ -73,20 +73,31 @@ Do the same after you turned a knob or swapped a wire: Hydra cannot notice that 
 
 ## Microphone places
 
-- **Every place you measure steers the result.** The main seat counts double, the other two places once each. The names
-  "a little to the left" and "a little to the right" are labels only: the place is wherever you put the microphone.
-- **You can measure more places after Apply** (v8.1.0 and later): Hydra keeps the settings each place was measured
-  with. In v8.0.1, press **Delete all sweeps** after Apply and measure every place again.
-- **One sub or one seat cannot be left out later.** To tune for fewer places, delete all sweeps and measure again.
+| Place | Use it for | How it counts |
+|---|---|---|
+| Main seat | Always | One listener: double. Two seats: the same as the second seat |
+| A little to the left, a little to the right | One listener, optional, about 30 cm to each side | One listener: once each. Two seats: not at all |
+| Second seat | Movies with two people | Two seats: the same as the main seat. One listener: not at all |
+| Check seat | A seat that only must not get bad, such as the back row | It never steers the result (see below) |
+
+- In the Result step, **Tune for** chooses between one listener and two seats alike. With the second seat measured, two
+  seats is proposed for a movie profile and one listener for the music profile.
+- **The check seat** only decides between settings that are practically equal for the seats that count, and only when you
+  tune a movie profile or two seats. Hydra warns when that seat gets a clearly deeper hole, a higher peak, less even bass
+  or a very different amount of bass.
+- **Seat by seat** in the result shows every measured place, now and with the new settings.
+- **You can measure more places after Apply** (v8.1.0 and later): Hydra keeps the settings each place was measured with.
+- **To measure a place again**, choose it and press **Measure all subs**. The new sweeps replace the old ones there.
+- With main speaker sweeps from REW: for two seats they are used only if both seats have them.
 
 ### Example: music for one seat, movies for two
 
 1. Microphone at the main seat. **Measure all subs**, choose the music profile, **Find the best settings**, **Apply**.
-2. Microphone at the second seat, choose **A little to the left**, **Measure all subs**.
-3. **For DSP profile: Home Theater**, **Find the best settings**, **Apply**.
+2. Microphone at the other seat, choose **Second seat**, **Measure all subs**.
+3. Optional: microphone in the back row, choose **Check seat**, **Measure all subs**.
+4. **For DSP profile: Home Theater**, **Tune for: Two seats alike**, **Find the best settings**, **Apply**.
 
-To tune music again for one seat only, press **Delete all sweeps** first, then do all three steps again. To check a further seat that should not steer the result,
-sweep it in REW and compare it with a REW sweep from the main seat.
+Music can be tuned again at any time: the second seat and the check seat do not change it.
 
 ### Floor plan (v8.1.0 and later)
 
@@ -133,11 +144,22 @@ If the box restarts during a session, the microphone input, the rear sub and pla
 
 ## DSP profiles
 
-Settings are found for the profile in use. You can choose another one, such as Home Theater. For every profile except the
-one for music (the one streaming sources use), only delays, levels and the rear sub are set, whether that profile is in
-use or not. EQ cuts, polarity and the difference between left and right delays belong to the speakers and are shared by
-all profiles. So tune music first, then movies, and movies again after you changed music. Use a profile once before you
+Settings are found for the profile in use. You can choose another one, such as Home Theater. Use a profile once before you
 tune it. A result can only be applied to the profile it was found for.
+
+Tune the music profile first (the one streaming sources use). For every other profile there is a choice:
+
+| **... gets its own polarity, left/right delays and EQ cuts** | What Hydra sets for that profile |
+|---|---|
+| On (proposed) | Everything in "What is tuned" above, for this profile only. Music does not change, and movies do not have to be tuned again after you changed music. |
+| Off | Delays, levels and the rear sub. Polarity, the difference between left and right delays, and EQ cuts are the ones Music has. Tune this profile again after you changed music. |
+
+- **Never per profile:** low cuts, boosts (such as a sub's 18 Hz lift), crossovers, the mono setting and the speaker
+  protection. They belong to the speaker.
+- The EQ cuts of a tuning are marked **Room cut** in the speaker EQ on Output & DSP. You can tick that yourself for a cut
+  that is there for the room. The next tuning replaces it. A boost cannot be a room cut.
+- To go back to the shared settings, clear the box and tune again, or switch off **Own sub settings** under
+  **Output & DSP → DSP profiles**. **Undo** works as well.
 
 **Subs that play the LFE in movies** (output option **Plays the LFE in movies**, with the LFE on the line input): in the
 movie profile they get only the LFE channel, not the front left and right bass. The search knows this. It sets their

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/api/measure", tags=["measure"])
 logger = logging.getLogger(__name__)
 
-Position = Literal["seat", "left", "right"]
+Position = Literal["seat", "left", "right", "second", "check"]
 
 
 def _session(request: Request) -> sessions.Session:
@@ -186,12 +186,14 @@ class Optimize(BaseModel):
     cuts: bool = True
     profile_id: str = Field(default="", max_length=32)
     use_mains: bool = True
+    own_subs: bool | None = None  # a movie profile gets its own polarity, left/right delays and EQ cuts
+    seats: Literal["main", "two"] = "main"
 
 
 @router.post("/optimize")
 async def optimize(body: Optimize, request: Request) -> dict:
     s = _session(request)
-    result = await _do(asyncio.to_thread(s.optimize, body.tune, body.cuts, body.profile_id, body.use_mains))
+    result = await _do(asyncio.to_thread(s.optimize, body.tune, body.cuts, body.profile_id, body.use_mains, body.own_subs, body.seats))
     return {"result": result, "view": s.view(_page(request))}
 
 
