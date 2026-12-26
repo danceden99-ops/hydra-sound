@@ -79,6 +79,7 @@ def build_log_header(
     slimproto_build_options: list[str] | None = None,
     pi_model: str = "",
     now: datetime | None = None,
+    status_screen: str = "",
 ) -> list[str]:
     """Lines (each starting with '# ') describing the system the log came from."""
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
@@ -104,6 +105,8 @@ def build_log_header(
             f"alsa_cards=[{_alsa_cards()}]"
         ),
     ]
+    if status_screen:
+        lines.append(f"# hdmi status screen: {status_screen}")
     try:
         from app.audio.alsa import list_audio_devices, list_capture_devices
 

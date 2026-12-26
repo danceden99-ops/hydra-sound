@@ -12,7 +12,7 @@ const errs = [];
 const writes = [];
 p.on("pageerror", (e) => errs.push(e.message));
 p.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
-p.on("request", (r) => { if (r.method() !== "GET") writes.push(new URL(r.url()).pathname); });
+p.on("request", (r) => { if (r.method() !== "GET" && !r.url().endsWith("/api/kiosk/activity")) writes.push(new URL(r.url()).pathname); });
 p.on("dialog", (d) => d.accept());
 const config = async () => JSON.stringify(await (await fetch(`${BASE}/api/config`)).json());
 const text = async (sel) => (await p.textContent(sel)) || "";

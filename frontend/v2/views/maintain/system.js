@@ -1,24 +1,26 @@
 // Maintain -> System: software source, OS options, SSH and power.
 
 import { get, post, put } from "../../core/api.js";
-import { actionButton, card, errText } from "../../core/actions.js";
+import { actionButton, card, errText, every } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
-import { block, select, text } from "../../core/forms.js";
+import { block, select, text, toggle } from "../../core/forms.js";
 import { rerender } from "../../core/render.js";
 import { value } from "../../core/pending.js";
 import { subscribe } from "../../core/store.js";
 
 export function mount(root) {
   const repo = h("div", { class: "blocks", id: "system-repo" });
+  const screen = h("div", { class: "blocks", id: "system-screen" });
   const os = h("div", { id: "system-os" });
   const ssh = h("div", { id: "system-ssh" });
   const power = h("div", { id: "system-power" });
-  clear(root, h("h2", {}, "System"), h("div", { class: "blocks" }, repo, os, ssh, power));
+  clear(root, h("h2", {}, "System"), h("div", { class: "blocks" }, repo, screen, os, ssh, power));
 
   // ---- software source (Apply bar)
   function buildRepo(target = repo) {
     clear(target, block({
       sections: ["system"],
+      skip: ["system.status_display"], // drawn in its own card below
       id: "repo",
       title: "Software source and system",
       summary: `${value("system.github_repo") || "no repository"} \u00b7 ${value("system.length_unit") === "m" ? "meters" : "feet"}`,
@@ -29,6 +31,41 @@ export function mount(root) {
     }));
   }
   buildRepo();
+
+  // ---- status screen on HDMI (Apply bar for the switch; the rest only reads)
+  const screenState = h("p", { class: "muted small", id: "screen-state", role: "status" }, "Looking for a display\u2026");
+  const picture = h("div", { id: "screen-picture" });
+  let pictureUrl = "";
+  const drop = () => { if (pictureUrl) URL.revokeObjectURL(pictureUrl); pictureUrl = ""; };
+  const preview = actionButton("Show the picture here", async () => {
+    const res = await fetch("/api/kiosk/preview.png", { cache: "no-store" });
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.detail || "The picture could not be drawn");
+    drop();
+    pictureUrl = URL.createObjectURL(await res.blob());
+    clear(picture, h("img", { src: pictureUrl, alt: "The status screen as a display on this box shows it now", style: "width:100%;max-width:960px;margin-top:12px;border:1px solid var(--border);border-radius:8px;display:block;" }));
+  }, { id: "screen-preview" });
+  function buildScreen(target = screen) {
+    clear(target, block({
+      id: "status-screen",
+      title: "Status screen on HDMI",
+      summary: value("system.status_display") === false ? "Off" : "On when a display is plugged in",
+      basic: [
+        toggle("@system.status_display", "Show the status on a plugged-in display", { hint: "Plug a monitor or TV into this box: it shows what plays, the signal path and every box, without touch or mouse. In a system with several boxes each of them shows the main box\u2019s status. After 10 minutes without music and without anybody using it, a screen saver starts. Switch it off to see the text console on HDMI instead." }),
+        h("div", { class: "field wide" }, screenState, h("div", { class: "rowactions" }, preview), picture),
+      ],
+    }));
+  }
+  buildScreen();
+  const lookAtScreen = async () => {
+    try {
+      const d = await get("/api/kiosk/display");
+      const whose = d.shows ? (d.found ? ` It shows the status of ${d.shows}.` : ` It waits for ${d.shows}.`) : "";
+      screenState.textContent = !d.supported ? "This box has no display output that Hydra can use." : d.error ? `The display cannot be used: ${d.error}` : !d.connected ? "No display is plugged in." : d.showing ? `${d.showing} is showing the status screen.${whose}` : d.enabled ? "A display is plugged in. The picture starts in a moment." : "A display is plugged in, but the status screen is off.";
+    } catch (err) {
+      screenState.textContent = errText(err);
+    }
+  };
+  const stopLooking = every(lookAtScreen, 5000);
 
   // ---- OS optimizations (live action: it changes boot and OS settings)
   (async () => {
@@ -107,7 +144,14 @@ export function mount(root) {
       }, { id: "power-shutdown", kind: "btn-danger" }))));
 
   const off = subscribe((kind) => {
-    if (kind === "pending" || kind === "config") rerender(repo, buildRepo);
+    if (kind === "pending" || kind === "config") {
+      rerender(repo, buildRepo);
+      if (kind === "config" || !screen.contains(document.activeElement)) buildScreen();
+    }
   });
-  return off;
+  return () => {
+    off();
+    stopLooking();
+    drop();
+  };
 }

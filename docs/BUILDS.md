@@ -25,6 +25,7 @@ Standard and Lite are new in v7.4 and have not been tried on hardware yet.
 | Cluster Manager | Yes | Yes | No | Yes | Yes |
 | IR remote, Home Assistant | Yes | Yes | Yes | No | Yes |
 | Updates, backup, logs | Yes | Yes | Yes | Yes | Yes |
+| Status screen on HDMI | Yes | Yes | Yes | Yes | Yes |
 
 ## Memory
 
@@ -35,6 +36,8 @@ Standard and Lite are new in v7.4 and have not been tried on hardware yet.
 | Lite | about 370 MB | 1 GB | Estimate from the Full measurement |
 | DBA Slave | about 400 MB | 1 GB | Rough: an ODROID-C2 used about 20% of 2 GB |
 | AES67 Bridge | about 290 MB | 1 GB | Estimate from the Full measurement |
+
+The status screen on HDMI adds about 60 MB, only while a display is plugged in. If a box runs out of memory, Linux ends the status screen first, not the music.
 
 Lite never compiles software on the Pi: if a prebuilt download fails, try again later. In Standard and Lite, a Scarlett that is chosen as the output is still set up automatically, but there are no Focusrite screens.
 

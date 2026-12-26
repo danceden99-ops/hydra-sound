@@ -18,6 +18,7 @@ from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
 from app.api.confidence import peer_router as confidence_peer_router
 from app.api.confidence import router as confidence_router
+from app.api.kiosk import router as kiosk_router
 from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
 from app.api.rew_link import router as rew_link_router
@@ -52,6 +53,9 @@ from app.audio.profiles import status as dsp_profile_status
 from app.config import ConfigStore
 from app.features import feature_available
 from app.ir.controller import IRManager
+from app.kiosk import status as kiosk_status
+from app.kiosk.source import MainBox
+from app.kiosk.supervisor import DisplaySupervisor
 from app.measure.session import recover as recover_measure
 from app.network.dba_discovery import DBADiscoveryManager, SlaveHealthMonitor
 from app.network.lan_guard import LanGuard
@@ -85,6 +89,16 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+
+class _QuietDisplays(logging.Filter):
+    """Displays ask once a second. That does not belong in the system journal."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/api/kiosk/" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietDisplays())
 
 
 def crossover_safety(cfg) -> list[dict]:
@@ -257,6 +271,9 @@ async def lifespan(app: FastAPI):
     measure_recovery = asyncio.create_task(recover_measure(app.state))
     equipment_task = asyncio.create_task(equipment.run(app.state))
     dac_task = asyncio.create_task(dac_watch.run(config_store.get))
+    app.state.kiosk_idle, app.state.kiosk_main, app.state.kiosk_cover = kiosk_status.Idle(), MainBox(), kiosk_status.Cover()
+    app.state.kiosk_display = DisplaySupervisor()
+    kiosk_tasks = [asyncio.create_task(kiosk_status.watch(app.state)), asyncio.create_task(app.state.kiosk_display.run(app.state))]
     app.state.rew_link = None  # one per event loop
     rew_task = asyncio.create_task(rew_link.get(app.state).run()) if feature_available(config_store.get(), "rew_link") else None
 
@@ -642,6 +659,9 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    for task in kiosk_tasks:
+        task.cancel()
+    await asyncio.gather(*kiosk_tasks, return_exceptions=True)
     idle_watchdog_task.cancel()
     health_task.cancel()
     cluster_manager.stop()
@@ -723,6 +743,7 @@ app.include_router(measure_router)
 app.include_router(rew_link_router)
 app.include_router(room_plan_router)
 app.include_router(confidence_peer_router)
+app.include_router(kiosk_router)
 
 
 @app.websocket("/ws/status")

@@ -5,7 +5,7 @@ import { mountLedgerStrip } from "./core/calibration.js";
 import { mountUsbSafetyStrip } from "./core/usb-safety.js";
 import { mountCrossoverSafetyStrip } from "./core/crossover-safety.js";
 import { mountVolumeFallbackStrip } from "./core/volume-fallback.js";
-import { get, getManifest } from "./core/api.js";
+import { get, getManifest, post } from "./core/api.js";
 import { focusField, mountSearch } from "./core/search.js";
 import { clear, h } from "./core/dom.js";
 import { focusFromHash, resolveRoute, routeFromHash, visibleNav } from "./core/nav.js";
@@ -155,6 +155,15 @@ async function refreshMenu() {
     /* the next change tries again */
   }
 }
+/** Somebody uses this page: the status screens on HDMI stay awake. At most once in 30 seconds. */
+let told = -Infinity;
+function tellInUse() {
+  if (performance.now() - told < 30000) return;
+  told = performance.now();
+  post("/api/kiosk/activity").catch(() => {});
+}
+for (const kind of ["pointerdown", "keydown", "wheel"]) window.addEventListener(kind, tellInUse, { passive: true, capture: true });
+
 window.addEventListener("hydra:menu", refreshMenu);
 window.addEventListener("hydra:audio-rescanned", refreshMenu);
 subscribe((kind) => kind === "config" && state.manifest && refreshMenu());

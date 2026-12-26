@@ -1237,6 +1237,7 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
             if "slimproto" in renderers
             else None,
             pi_model=str(get_pi_hardware_info().get("model", "")),
+            status_screen=state.kiosk_display.summary(cfg),
         )
     except Exception as exc:  # never let a diagnostics problem block the log download
         header = [f"# (diagnostic header unavailable: {exc})"]

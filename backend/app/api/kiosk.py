@@ -1,0 +1,78 @@
+"""`/api/kiosk/*`: the status screen on HDMI. Display only: nothing here changes the sound."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from app.api.routes import get_audio_health
+from app.kiosk import status
+from app.kiosk.supervisor import render_preview
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
+
+router = APIRouter(prefix="/api/kiosk", tags=["kiosk"])
+_own: dict = {"at": 0.0, "value": None}
+
+
+async def _own_screen(state) -> dict:
+    """Once a second at most, however many displays ask."""
+    now = time.monotonic()
+    if _own["value"] is None or now - _own["at"] >= 0.8 or _own.get("state") is not state:
+        await status.tick(state)
+        _own.update(value=status.build(state, await get_audio_health(state, state.config_store.get())), at=now, state=state)
+    return _own["value"]
+
+
+@router.get("/screen")
+async def get_screen(request: Request, hops: int = Query(0, ge=0, le=8)) -> dict:
+    """What a display on this box shows: the main box's status."""
+    state = request.app.state
+    found = await state.kiosk_main.screen(state, state.config_store.get(), hops)
+    return found if found is not None else await _own_screen(state)
+
+
+@router.get("/art/{art}")
+async def get_art(art: str, request: Request, hops: int = Query(0, ge=0, le=8)) -> Response:
+    """The cover of what plays now. Only that one, whatever is asked for."""
+    if len(art) != 16 or not art.isalnum():
+        raise HTTPException(status_code=404, detail="No such cover.")
+    state = request.app.state
+    data = await state.kiosk_main.art(state, state.config_store.get(), art, hops)
+    if data is None:
+        url = state.orchestrator.stream.artwork_url
+        data = await state.kiosk_cover.get(url) if status.art_id(url) == art else b""
+    if not data:
+        raise HTTPException(status_code=404, detail="No such cover.")
+    return Response(data, media_type="application/octet-stream", headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/activity")
+async def activity(request: Request) -> dict:
+    """Somebody uses this box's web page: no screen saver for the next minutes."""
+    request.app.state.kiosk_idle.touch()
+    return {"ok": True}
+
+
+@router.get("/display")
+async def get_display(request: Request) -> dict:
+    """Is a display connected to this box, and does it show the status?"""
+    return request.app.state.kiosk_display.view(request.app.state)
+
+
+@router.get("/preview.png")
+async def preview(request: Request, saver: bool = False) -> Response:
+    """The picture as a display on this box would show it now, for a look without one."""
+    screen = {**await get_screen(request, 0)}
+    screen["saver"] = saver
+    try:
+        cover = (await get_art(screen["art"], request, 0)).body if screen.get("art") else b""
+    except HTTPException:
+        cover = b""
+    try:
+        png = await asyncio.to_thread(render_preview, screen, bytes(cover))
+    except Exception as exc:
+        logging.getLogger(__name__).warning("status screen: no preview: %s", exc)
+        raise HTTPException(status_code=500, detail="The picture could not be drawn. See the log.") from exc
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})

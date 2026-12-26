@@ -52,6 +52,7 @@ APT_PKGS=(
   alsa-utils libasound2-dev libasound2-plugins avahi-daemon avahi-utils libnss-mdns network-manager
   linuxptp ethtool
   curl git build-essential pkg-config iw
+  fonts-droid-fallback  # Chinese, Japanese and Korean titles on the HDMI status screen
 )
 if [[ "$STREAMING" == 1 ]]; then
   APT_PKGS+=(shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad)

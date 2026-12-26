@@ -45,7 +45,7 @@ def _snapshots_were_taken_on_a_usb_dac(monkeypatch):
 V1_DUMPS = FIXTURES / "config_v1"
 # Keys added since the goldens were made (additive; old files simply get the default).
 ADDED_KEYS = {
-    "system": {"ui_preference", "ui_preference_chosen", "length_unit", "dba_slave_max_trim_db"},
+    "system": {"ui_preference", "ui_preference_chosen", "length_unit", "dba_slave_max_trim_db", "status_display"},
     "renderers.vban": {"rate_match"},
     "renderers.usb_input": {"input_port"},
     "renderers.aes67": {"rate_match", "sub_receiver"},

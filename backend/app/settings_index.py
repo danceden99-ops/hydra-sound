@@ -175,6 +175,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "system.disable_wifi_bt": ("Turn off Wi-Fi and Bluetooth", ""),
     "system.zram_enabled": ("Compressed swap in RAM (zram)", ""),
     "system.headless_gpu_mem": ("Minimal GPU memory", ""),
+    "system.status_display": ("Status screen on HDMI", "A display plugged into this box shows what plays."),
     "system.length_unit": ("Length unit (feet or meters)", "Used for the room dimensions in the DBA wizard. Feet is the default; values are stored in meters."),
 }
 SECRET = re.compile(r"(^|_)(password|token)$")

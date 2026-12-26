@@ -56,6 +56,14 @@ if (manifest.profile !== PROFILE) fail(`manifest profile is ${manifest.profile},
       if (await page.$(gone)) fail(`v2: ${gone} should not be on Output & DSP`);
     }
   }
+  // The status screen on HDMI: every build has it, and shows its picture without a display.
+  await page.goto(`${BASE}/v2/#/maintain/system`);
+  await page.waitForSelector("#screen-preview", { timeout: 10000 }).then(async () => {
+    await page.click("#screen-preview");
+    await page.waitForFunction(() => document.querySelector("#screen-picture img")?.naturalWidth === 1920, null, { timeout: 15000 });
+    if (!/display/.test(await page.textContent("#screen-state"))) fail("v2: the System page says nothing about a display");
+    if (process.env.SHOTS) await page.locator("#system-screen").screenshot({ path: `${process.env.SHOTS}/system-screen-${PROFILE}.png` });
+  }).catch((err) => fail(`v2: no picture of the status screen (${err.message.split("\n")[0]})`));
   if (errors.length) fail(`v2: ${errors.join(" | ")}`);
   await ctx.close();
 }

@@ -258,6 +258,12 @@ class ClusterManager:
                 if uid != me and (now - float(info.get("last_seen", 0.0))) <= max_age_s
             ]
 
+    def current_leader(self) -> dict[str, Any] | None:
+        """The Leader this box heard last, also when it is quiet now. None: none since Hydra started."""
+        with self._lock:
+            found = max(self._other_leaders.values(), key=lambda x: float(x.get("last_seen", 0.0)), default=None)
+            return dict(found) if found else None
+
     def _beacon_loop(self) -> None:
         sock = None
         try:
