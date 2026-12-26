@@ -6,13 +6,14 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import measure_sim as sim
 import numpy as np
 import pytest
-from app.audio import focusrite, interfaces
+from app.audio import focusrite, interfaces, room_plan
 from app.audio import multichannel as mc
 from app.config import ConfigStore
 from app.measure import mic as mics
@@ -516,3 +517,25 @@ def test_in_movies_the_lfe_subs_play_only_the_lfe(world) -> None:
 
 def opt_db(h) -> float:
     return float(20 * np.log10(np.abs(h[0])))
+
+
+def test_the_microphones_place_on_the_floor_plan_is_kept_with_the_sweeps(world) -> None:
+    plan = json.loads((Path(__file__).resolve().parents[2] / "tools" / "ui_e2e" / "room.json").read_text(encoding="utf-8"))
+    s = world.s
+    with pytest.raises(sessions.Refused, match="no floor plan"):
+        s.set_place("left", {"x": 110, "y": 30})
+    assert s.view()["positions"][0]["place"] is None and s.view()["room"] == 0
+    room_plan.save(s.folder, room_plan.parse(plan))
+    assert s.view()["positions"][0]["place"]["name"] == "MLP"  # the main seat needs no click
+    s.set_place("left", {"x": 111, "y": 31})
+    assert s.view()["positions"][1]["place"] == {"x": 110, "y": 30, "spot": "front2", "name": "Front 2"}
+    _measured(world, ("seat", "left"))
+    s.set_place("left", {"x": 110, "y": 100})
+    assert s.view()["positions"][1]["place"]["name"] == "about 3.3 ft from MLP"
+    again = sessions.Session(world.state, sim.launcher(world.room))
+    assert again.meta["places"]["left"]["y"] == 100 and again.meta["places"]["seat"]["spot"] == "mlp" and again.meta["plan_unit"] == "in"
+    assert set(again.meta["speakers_at"]) <= {t["id"] for t in again.meta["targets"]}
+    s.set_place("left", None)
+    assert s.view()["positions"][1]["place"] is None
+    s.forget(None)
+    assert not s.settings["places"]

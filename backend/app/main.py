@@ -21,6 +21,7 @@ from app.api.confidence import router as confidence_router
 from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
 from app.api.rew_link import router as rew_link_router
+from app.api.room_plan import router as room_plan_router
 from app.api.routes import get_active_test_tone_file, get_audio_health, router
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
@@ -699,6 +700,7 @@ app.include_router(audio_path_router)
 app.include_router(confidence_router)
 app.include_router(measure_router)
 app.include_router(rew_link_router)
+app.include_router(room_plan_router)
 app.include_router(confidence_peer_router)
 
 

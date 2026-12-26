@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from app.audio import multichannel
+from app.audio import multichannel, room_plan
 from app.audio.dba_optimizer import LOW_SNR_DB, _no_timing, decode_impulse
 from app.audio.rew_client import REWClient, normalize_rew_base_url
 from app.config import HydraConfig, OutputBusConfig
@@ -279,12 +279,35 @@ def snapshot(cfg: HydraConfig) -> str:
     return ", ".join(parts)
 
 
+def _position_id(room: room_plan.Room | None, position: str, mic: dict | None) -> str:
+    """The entry in the list of positions: a seat on the floor plan has its own."""
+    seat = room.seat(mic["spot"]) if room and mic and mic["spot"] and position == "other" else None
+    return f"{room_plan.SPOT}{seat.id}" if seat else position
+
+
+def _mic_of(room: room_plan.Room | None, position: str, mic: dict | None) -> dict | None:
+    """Where to draw the microphone. "Main seat" needs no click."""
+    if room is None:
+        return None
+    if mic:
+        return mic
+    seat = room.main_seat if position == "seat" else None
+    return {"x": seat.x, "y": seat.y, "spot": seat.id} if seat else None
+
+
+def positions(room: room_plan.Room | None) -> list[dict[str, str]]:
+    seats = [{"id": f"{room_plan.SPOT}{s.id}", "name": s.name} for s in room.spots if s.kind == "seat" and not s.main] if room else []
+    out = [{"id": k, "name": v} for k, v in POSITIONS.items()]
+    return [*out[:-1], *seats, out[-1]]
+
+
 # ------------------------------------------------------------------ the link
 
 
 class RewLink:
     def __init__(self, folder: Path, get_config) -> None:
         self.path = folder / FILE
+        self.home = folder
         self._config = get_config
         self.folder = folder / FOLDER
         self._tries: dict[str, int] = {}
@@ -306,7 +329,7 @@ class RewLink:
         self.enabled = saved.get("enabled") is True
         self.url = saved["url"] if isinstance(saved.get("url"), str) else ""
         nxt = saved.get("next") if isinstance(saved.get("next"), dict) else {}
-        self.next = {"speaker": str(nxt.get("speaker") or ""), "position": nxt.get("position") if nxt.get("position") in POSITIONS else "seat", "place": str(nxt.get("place") or "")[:60], "dba": _flag(nxt.get("dba")), "fir": _flag(nxt.get("fir"))}
+        self.next = {"speaker": str(nxt.get("speaker") or ""), "position": nxt.get("position") if nxt.get("position") in POSITIONS else "seat", "place": str(nxt.get("place") or "")[:60], "dba": _flag(nxt.get("dba")), "fir": _flag(nxt.get("fir")), "mic": room_plan.clean_point(nxt.get("mic")), "speaker_at": room_plan.clean_point(nxt.get("speaker_at"))}
         sweeps = saved.get("sweeps") if isinstance(saved.get("sweeps"), dict) else {}
         self.sweeps: dict[str, dict] = {str(k): v for k, v in sweeps.items() if isinstance(v, dict)}
         removed = saved.get("removed")
@@ -345,26 +368,30 @@ class RewLink:
         self._seen, self._open, self._rows, self._settings = None, [], {}, {}
         self._ok, self._error, self._told = False, "", ""
 
-    def _checked(self, speaker: str, position: str) -> None:
+    def _checked(self, speaker: str, position: str, place: str, mic: dict | None) -> dict:
+        """The part of a label that says what was measured, and where."""
         if speaker and speaker not in speakers(self._config()):
             raise ValueError("This system has no such speaker.")
+        room = room_plan.load(self.home)
+        position, place, mic = room_plan.locate(room, position, place, mic)
         if position and position not in POSITIONS:
             raise ValueError("Unknown microphone position.")
+        return {"speaker": speaker, "position": position, "place": place.strip()[:60] if position == "other" else "", "mic": mic, "speaker_at": room_plan.speaker_at(room, speaker, speakers(self._config()))}
 
-    def set_next(self, speaker: str, position: str, place: str = "", dba: bool | None = None, fir: bool | None = None) -> None:
-        self._checked(speaker, position)
-        self.next = {"speaker": speaker, "position": position or "seat", "place": place.strip()[:60] if position == "other" else "", "dba": dba, "fir": fir}
+    def set_next(self, speaker: str, position: str, place: str = "", dba: bool | None = None, fir: bool | None = None, mic: dict | None = None) -> None:
+        self.next = {**self._checked(speaker, position or "seat", place, mic), "dba": dba, "fir": fir}
         self._save()
 
-    def label(self, uuid: str, speaker: str, position: str, place: str = "", dba: bool | None = None, fir: bool | None = None) -> None:
-        self._checked(speaker, position)
+    def label(self, uuid: str, speaker: str, position: str, place: str = "", dba: bool | None = None, fir: bool | None = None, mic: dict | None = None) -> None:
+        label = self._checked(speaker, position, place, mic)
         if uuid not in self._rows and uuid not in self.sweeps:
             raise KeyError(uuid)
         entry = self.sweeps.get(uuid, {})
-        entry.update(self._rows.get(uuid, {}), speaker=speaker, position=position, place=place.strip()[:60] if position == "other" else "", dba=dba, fir=fir)
+        entry.update(self._rows.get(uuid, {}), **label, dba=dba, fir=fir)
         entry["new"] = False
         self.sweeps[uuid] = entry
         self._tries.pop(uuid, None)
+        self._write_label(uuid)
         self._save()
         self._wake.set()  # copy it to this box
 
@@ -398,6 +425,20 @@ class RewLink:
             logger.warning("REW link: the copy of %r cannot be read (%s)", self.sweeps[uuid].get("title"), exc)
             return None
 
+    def _write_label(self, uuid: str) -> None:
+        """What the user said about the sweep, inside Hydra's copy of it, so the file explains itself."""
+        data, entry = self.stored(uuid), self.sweeps.get(uuid, {})
+        if data is None:
+            return
+        names = speakers(self._config())
+        room = room_plan.load(self.home)
+        data["label"] = {k: entry.get(k) for k in ("title", "date", "speaker", "position", "place", "mic", "speaker_at", "dba", "fir")}
+        data["label"].update(speaker_name=names.get(entry.get("speaker") or "", ""), unit=room.unit if room else None)
+        try:
+            write_safely(self._file(uuid), gzip.compress(json.dumps(data).encode(), 6))
+        except OSError as exc:
+            logger.warning("REW link: the label of %r was not added to its file (%s)", entry.get("title"), exc)
+
     async def _copy_one(self, client: REWClient) -> None:
         """Copy one sweep that is on the list and open in REW."""
         uuid = next((u for u, e in self.sweeps.items() if u in self._rows and not e.get("stored") and e.get("timing") is not None and self._tries.get(u, 0) < TRIES), None)
@@ -419,6 +460,7 @@ class RewLink:
                 self._file(uuid).unlink(missing_ok=True)
                 return
             entry["stored"] = True
+            self._write_label(uuid)
             logger.info("REW link: copied %r to this box", entry["title"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             problem = str(exc) or type(exc).__name__
@@ -522,6 +564,8 @@ class RewLink:
                 "speaker": self.next["speaker"] if known else "",
                 "position": self.next["position"] if len(made) == 1 else "",
                 "place": self.next["place"] if len(made) == 1 else "",
+                "mic": self.next["mic"] if len(made) == 1 else None,
+                "speaker_at": self.next["speaker_at"] if known else None,
                 "dba": dba,
                 "fir": fir,
                 "new": True,
@@ -531,16 +575,23 @@ class RewLink:
             logger.info("REW link: new sweep %r, speaker %s, microphone %s", now[uuid]["title"], self.sweeps[uuid]["speaker"] or "not chosen", self.sweeps[uuid]["position"] or "not chosen")
         if made:
             # The next sweep is usually another speaker: no label is better than a wrong one.
-            self.next = {**self.next, "speaker": "", "dba": None, "fir": None}
+            self.next = {**self.next, "speaker": "", "speaker_at": None, "dba": None, "fir": None}
         if made or changed:
             self._save()
 
     # -------------------------------------------------------------- the page
 
+    def _next_view(self, room: room_plan.Room | None, names: dict[str, str]) -> dict:
+        n = self.next
+        mic = _mic_of(room, n["position"], n["mic"])
+        speaker = n["speaker"] if n["speaker"] in names else ""
+        return {**n, "speaker": speaker, "mic": mic, "position_id": _position_id(room, n["position"], mic), "distance": room_plan.distance(room, mic, room_plan.speaker_at(room, speaker, names))}
+
     def view(self) -> dict:
         self._viewed = time.monotonic()
         cfg = self._config()
         names = speakers(cfg)
+        room = room_plan.load(self.home)
         rows = []
         order = [*(u for u in self.sweeps if u not in self._rows), *self._open]  # REW's order, newest last
         for uuid in order:
@@ -555,6 +606,8 @@ class RewLink:
             hint = suggest(entry.get("title", ""), cfg)
             position = entry.get("position") or ""
             place = entry.get("place") or ""
+            mic = _mic_of(room, position, entry.get("mic"))
+            speaker_at = room_plan.speaker_at(room, speaker, names)
             rows.append({
                 **{k: entry.get(k) for k in ("title", "date", "file", "start_hz", "end_hz", "snr_db", "timing", "mic_cal")},
                 "uuid": uuid,
@@ -568,6 +621,9 @@ class RewLink:
                 "position": position,
                 "position_name": (place or POSITIONS["other"]) if position == "other" else POSITIONS.get(position, ""),
                 "place": place,
+                "position_id": _position_id(room, position, mic),
+                "mic": mic,
+                "distance": room_plan.distance(room, mic, speaker_at),
                 "dba": entry.get("dba"),
                 "fir": entry.get("fir"),
                 "suggest": hint,
@@ -582,11 +638,12 @@ class RewLink:
             "state": "off" if not self.enabled else "connected" if self._ok else "lost" if self._error else "connecting",
             "error": self._error if self.enabled else "",
             "revision": self.revision,
-            "next": self.next if self.next["speaker"] in names or not self.next["speaker"] else {**self.next, "speaker": ""},
+            "next": self._next_view(room, names),
+            "room": room_plan.revision(self.home),
             "has_dba": _has_rear(cfg),
             "now": {"dba": _rear_on(cfg), "fir": _eq_on(cfg)},  # what the boxes for the next sweep start with
             "speakers": [{"id": k, "name": v} for k, v in names.items()],
-            "positions": [{"id": k, "name": v} for k, v in POSITIONS.items()],
+            "positions": positions(room),
             "settings": self._settings if self._ok else {},
             "setup": check_setup(self._settings, self.next["speaker"], _rear_on(cfg) if self.next["dba"] is None else self.next["dba"]) if self._ok else [],
             "hydra_setup": check_hydra(cfg, self.next["speaker"], self.next["dba"], self.next["fir"]) if self.enabled else [],

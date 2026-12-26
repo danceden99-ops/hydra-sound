@@ -21,12 +21,22 @@ class LinkRequest(BaseModel):
     url: str | None = Field(default=None, max_length=200)
 
 
+class Point(BaseModel):
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+
+
 class LabelRequest(BaseModel):
     speaker: str = Field(default="", max_length=60)
-    position: str = Field(default="", max_length=20)
+    position: str = Field(default="", max_length=60)  # or "spot:<id>", a seat on the floor plan
     place: str = Field(default="", max_length=60)
     dba: bool | None = None  # was the rear DBA sub on; None: not known (next sweep: as Hydra is then)
     fir: bool | None = None  # was Room EQ / FIR on
+    mic: Point | None = None  # a click on the floor plan; decides the position
+
+
+def _mic(body: LabelRequest) -> dict | None:
+    return body.mic.model_dump() if body.mic else None
 
 
 def _do(request: Request, name: str, *args, **kwargs) -> dict:
@@ -57,12 +67,12 @@ async def set_link(body: LinkRequest, request: Request) -> dict:
 @router.put("/next")
 async def set_next(body: LabelRequest, request: Request) -> dict:
     """What the next sweep will measure, and where the microphone is."""
-    return _do(request, "set_next", body.speaker, body.position, body.place, body.dba, body.fir)
+    return _do(request, "set_next", body.speaker, body.position, body.place, body.dba, body.fir, _mic(body))
 
 
 @router.put("/sweeps/{uuid}")
 async def label_sweep(uuid: str, body: LabelRequest, request: Request) -> dict:
-    return _do(request, "label", uuid, body.speaker, body.position, body.place, body.dba, body.fir)
+    return _do(request, "label", uuid, body.speaker, body.position, body.place, body.dba, body.fir, _mic(body))
 
 
 @router.delete("/sweeps/{uuid}")

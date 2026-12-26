@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from app.audio import room_plan
 from app.audio.eq import default_impulses_dir
 from app.config import ConfigStore, HydraConfig
 from app.layouts import LayoutError, LayoutStore
@@ -62,7 +63,7 @@ def create_backup_bytes(
     app_version: str,
     git_tag: str = "",
 ) -> tuple[str, bytes]:
-    """Create a zip archive containing manifest, config.json, layouts.json and Room EQ impulse files."""
+    """Create a zip archive containing manifest, config.json, layouts.json, room_plan.json and Room EQ impulse files."""
     cfg = config_store.get()
     impulses_dir = default_impulses_dir()
     impulse_files = _collect_impulse_files(cfg, impulses_dir)
@@ -84,6 +85,8 @@ def create_backup_bytes(
         zf.writestr("config.json", cfg.storage_json())
         if layouts is not None:
             zf.writestr("layouts.json", layouts)
+        if (plan := config_store.path.parent / room_plan.FILE).is_file():
+            zf.write(plan, arcname=room_plan.FILE)
         for imp in impulse_files:
             zf.write(imp, arcname=f"impulses/{imp.name}")
     return filename, buf.getvalue()
@@ -235,6 +238,12 @@ def restore_backup_bytes(
             except (LayoutError, UnicodeDecodeError, OSError) as exc:
                 layouts_error = str(exc)
                 logger.warning("Backup restore: the Audio Setup layouts were not restored (%s)", exc)
+
+        if room_plan.FILE in names:
+            try:
+                room_plan.save(config_store.path.parent, room_plan.parse(json.loads(zf.read(room_plan.FILE))))
+            except (ValueError, OSError) as exc:
+                logger.warning("Backup restore: the floor plan was not restored (%s)", exc)
 
     logger.info(
         "Backup restored: from %s, %d impulse file(s), layouts %s",

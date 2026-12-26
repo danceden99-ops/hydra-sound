@@ -73,6 +73,42 @@ await inRew({ add: { title: "Left 2 DBA off" } });
 await p.waitForTimeout(5000);
 expect((await chosen("#opt-left")) === own, "your own choice is not changed back");
 
+// The floor plan: added once, then clicked to say where the microphone was and what was measured.
+await p.goto(`${BASE}/v2/#/calibrate/rew`);
+await p.waitForSelector("#rl-plan-file", { state: "attached" });
+await p.setInputFiles("#rl-plan-file", new URL("room.json", import.meta.url).pathname);
+await p.waitForSelector("#rl-next-map svg");
+await p.click('#rl-next-map [data-spot="front2"]');
+expect(await has("#rl-next-map", "Click a seat"), "the plan stays");
+await p.waitForFunction(() => document.querySelector("#rl-next-position")?.value === "spot:front2", null, { timeout: 5000 }).catch(() => bad.push("a click on a seat sets the microphone"));
+await p.click('#rl-next-map [data-spot="left"]');
+await p.click('#rl-next-map [data-speaker="left_subs"]');
+await p.waitForFunction(() => document.querySelector("#rl-next-speaker")?.value === "left_subs", null, { timeout: 5000 }).catch(() => bad.push("a click on a speaker asks which, then sets it"));
+await p.click('#rl-next-map [data-spot="dba"]');
+await p.waitForFunction(() => document.querySelector("#rl-next-speaker")?.value === "rear", null, { timeout: 5000 }).catch(() => bad.push("one choice needs no second click"));
+await p.focus('#rl-next-map [data-spot="mlp"]');
+await p.keyboard.press("Enter");
+await p.waitForFunction(() => document.querySelector("#rl-next-position")?.value === "seat", null, { timeout: 5000 }).catch(() => bad.push("the keyboard works too"));
+await p.click(`${card} [data-k="plan"]`);
+await p.waitForSelector(`${card} .rm-pic`);
+const box = await p.$eval(`${card} .rm-pic`, (s) => { s.scrollIntoView({ block: "center" }); const r = s.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+await p.mouse.click(box.x + box.w * 0.3, box.y + box.h * 0.8);
+expect(await has(card, "Somewhere else") && await p.waitForFunction(() => /ft from MLP/.test(document.querySelector('#rl-list .rl-card [data-k="place"]')?.value || ""), null, { timeout: 5000 }).then(() => true, () => false), "a click anywhere is noted as such");
+await p.click(`${card} [data-spot="front2"]`);
+await p.click(`${card} [data-spot="right"]`);
+await p.click(`${card} [data-speaker="right_subs"]`);
+expect(await has(card, "Microphone to speaker: about"), "the distance on the plan is shown");
+await shot("rew-5-plan");
+await p.goto(`${BASE}/v2/#/calibrate/dba`);
+await p.waitForSelector("#opt-left optgroup", { state: "attached" });
+await p.click("#opt-left-plan");
+await p.waitForSelector("#opt-left-map svg");
+await p.click('#opt-left-map [data-spot="mlp"]');
+await p.waitForFunction(() => document.querySelector('#opt-left-map [data-spot="mlp"]')?.getAttribute("aria-pressed") === "true", null, { timeout: 5000 }).catch(() => bad.push("the wizard's sweep can be placed too"));
+await shot("rew-6-wizard");
+await p.goto(`${BASE}/v2/#/calibrate/rew`);
+await p.waitForSelector(card);
+
 // Off again: REW is left alone, Hydra's copies stay usable.
 await p.goto(`${BASE}/v2/#/calibrate/rew`);
 await p.waitForSelector(card);

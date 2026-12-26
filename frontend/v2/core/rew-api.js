@@ -3,6 +3,7 @@
 
 import { ApiError, get, put } from "./api.js";
 import { clear, h } from "./dom.js";
+import { loadRoom, roomPicker } from "./room-map.js";
 import { featureAvailable } from "./store.js";
 
 const REW_URL_KEY = "hydra.rewUrl";
@@ -195,5 +196,55 @@ export function sweepField(label, select, connector, next) {
       if (mine === run) clear(out, h("p", { class: "note small warn" }, err?.message || String(err)));
     }
   };
-  return h("div", { class: "field" }, h("label", { class: "field-label", for: select.id }, label), select, featureAvailable("rew_link") ? start : null, out);
+  const has = featureAvailable("rew_link");
+  return h("div", { class: "field" }, h("label", { class: "field-label", for: select.id }, label), select, has ? start : null, out, has ? planFor(select, connector) : null);
+}
+
+/** The chosen sweep on the floor plan, where its labels can be set by clicking. Nothing without a plan. */
+function planFor(select, connector) {
+  let open = false;
+  let room = null;
+  let row = null;
+  const note = h("p", { class: "note small" });
+  const toggle = h("button", { class: "linklike", type: "button", id: `${select.id}-plan`, hidden: true, "aria-expanded": "false" }, "Show on floor plan");
+  const picker = roomPicker({
+    id: `${select.id}-map`,
+    onChange: async (change) => {
+      if (!row) return;
+      const label = { speaker: row.speaker, position: row.position_id ?? row.position, place: row.place, dba: row.dba, fir: row.fir, mic: row.mic };
+      const next = change.mic ? { mic: change.mic, position: "other", place: "" } : change;
+      try {
+        await put(`/api/rew/link/sweeps/${encodeURIComponent(row.uuid)}`, { ...label, ...next });
+        await connector.refresh();
+        await show();
+      } catch (err) {
+        clear(note, err?.message || String(err));
+        note.hidden = false;
+      }
+    },
+  });
+  async function show() {
+    picker.el.hidden = !open;
+    note.hidden = true;
+    toggle.textContent = open ? "Hide the floor plan" : "Show on floor plan";
+    toggle.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    try {
+      const link = await get("/api/rew/link");
+      room = await loadRoom(link.room);
+      row = link.sweeps.find((x) => x.uuid === select.value) || null;
+      if (row) picker.draw(room, row);
+      picker.el.hidden = !row;
+      clear(note, row ? "" : select.value ? "This sweep is not on Hydra’s list. Label it on Calibrate → REW Sweeps." : "Choose a sweep first.");
+      note.hidden = !!row;
+    } catch (err) {
+      clear(note, err?.message || String(err));
+      note.hidden = false;
+    }
+  }
+  toggle.onclick = () => { open = !open; show(); };
+  select.addEventListener("change", show);
+  loadRoom().then((r) => { toggle.hidden = !r.plan; }).catch(() => {});
+  picker.el.hidden = note.hidden = true;
+  return h("div", { class: "rm-wrap" }, toggle, note, picker.el);
 }

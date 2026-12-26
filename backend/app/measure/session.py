@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 
-from app.audio import interfaces
+from app.audio import interfaces, rew_link, room_plan
 from app.audio import multichannel as mc_mod
 from app.audio import profiles as dsp_profiles
 from app.audio.dba_optimizer import Impulse, check_timing, decode_impulse
@@ -270,7 +270,8 @@ class Session:
             "target_spl": self.settings["target_spl"], "limit_spl": LIMIT_SPL,
             "targets": [{"id": t.id, "label": t.label} for t in self.plan.targets] if self.plan else self.meta.get("targets", []),
             "noise": self.noise, "anchor": self.plan.anchor if self.plan else self.meta.get("anchor"),
-            "positions": [{"id": p, "label": POSITION_NAMES[p], "done": p in self.sweeps, "sweeps": self._sweep_view(p)} for p in POSITIONS],
+            "positions": [{"id": p, "label": POSITION_NAMES[p], "done": p in self.sweeps, "sweeps": self._sweep_view(p), "place": self.place_of(p)} for p in POSITIONS],
+            "room": room_plan.revision(self.folder),
             "saved_at": self.meta.get("saved_at"), "match": self.match_view(),
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
             "mains": sorted(self.mains), "bridge": self.meta.get("bridge"),
@@ -710,10 +711,53 @@ class Session:
         )  # fmt: skip
         self.meta.setdefault("quality", {}).update(quality)
         self.meta["level_db"] = {**self.meta.get("level_db", {}), **drives}
+        self._note_places()
         self.settings.update(result=None, check_softer_db=0.0)
         self._save()
         await asyncio.to_thread(self._save_sweeps)
         self.message = f"All subs are measured at the {POSITION_NAMES[position]}." if position == "seat" else f"Measured: {POSITION_NAMES[position]}."
+
+    # ---------------------------------------------------------------- where the microphone was
+    def place_of(self, position: str) -> dict | None:
+        """What the user clicked on the floor plan for this position. A note; no calculation uses it."""
+        noted = (self.settings.get("places") or {}).get(position)
+        room = room_plan.load(self.folder)
+        if noted or room is None:
+            return noted
+        seat = room.main_seat if position == "seat" else None
+        return {"x": seat.x, "y": seat.y, "spot": seat.id, "name": seat.name} if seat else None
+
+    def set_place(self, position: str, mic: dict | None) -> None:
+        if position not in POSITIONS:
+            raise Refused("Unknown microphone position.")
+        if self.stage == "sweeping":
+            raise Refused("Wait until the sweeps are finished.")
+        places = dict(self.settings.get("places") or {})
+        if mic is None:
+            places.pop(position, None)
+        else:
+            room = room_plan.load(self.folder)
+            if room is None:
+                raise Refused("There is no floor plan.")
+            _, text, at = room_plan.locate(room, "other", "", mic)
+            seat = room.seat(at["spot"]) if at["spot"] else None
+            places[position] = {**at, "name": seat.name if seat else text}
+        self.settings["places"] = places
+        self._save()
+        if position in self.sweeps:
+            self._note_places()
+            self._save_sweeps()
+
+    def _note_places(self) -> None:
+        """Keep the plan positions with the sweeps: microphone per position, speaker per sub."""
+        room = room_plan.load(self.folder)
+        if room is None:
+            return
+        names = rew_link.speakers(self.cfg)
+        ids = {t["id"]: REAR if t["id"] == REAR else f"sub:{t['bus_id']}:{t['side']}" for t in self.meta.get("targets", [])}
+        self.meta["places"] = {p: at for p in self.sweeps if (at := self.place_of(p))}
+        self.meta["speakers_at"] = {t: at for t, key in ids.items() if (at := room_plan.speaker_at(room, key, names))}
+        self.meta["plan_unit"] = room.unit
 
     # ---------------------------------------------------------------- matching the knobs
     def match(self, targets: list[str] | None = None) -> None:
@@ -869,10 +913,12 @@ class Session:
             raise Refused("Wait until the sweeps are finished.")
         if position is None:
             self.sweeps, self.mains, self.meta = {}, {}, {}
+            self.settings["places"] = {}
             (self.folder / SWEEPS).unlink(missing_ok=True)
         else:
             self.sweeps.pop(position, None)
             self.mains.pop(position, None)
+            (self.settings.get("places") or {}).pop(position, None)
             self._save_sweeps()
         self.settings["result"] = None
         self._save()

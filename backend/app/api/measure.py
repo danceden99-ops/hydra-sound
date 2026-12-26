@@ -157,6 +157,21 @@ async def sweep(body: Sweep, request: Request) -> dict:
     return await _sound(request, sessions.Session.sweep, body.position)
 
 
+class Point(BaseModel):
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+
+
+class Place(BaseModel):
+    position: Position = "seat"
+    mic: Point | None = None  # a click on the floor plan; None: take the note away
+
+
+@router.post("/place")
+async def place(body: Place, request: Request) -> dict:
+    return await _call(request, sessions.Session.set_place, body.position, body.mic.model_dump() if body.mic else None)
+
+
 class Forget(BaseModel):
     position: Position | None = None
 

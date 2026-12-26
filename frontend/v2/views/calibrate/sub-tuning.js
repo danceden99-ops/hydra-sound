@@ -5,6 +5,8 @@ import { api, get, post } from "../../core/api.js";
 import { bassChart } from "../../core/bass-chart.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { createRewConnector, populateRewSelect, sweepField } from "../../core/rew-api.js";
+import { featureAvailable } from "../../core/store.js";
+import { loadRoom, roomPicker } from "../../core/room-map.js";
 
 const COLORS = ["#58a6ff", "#39c5cf", "#d29922", "#e3b341", "#bc8cff", "#3fb950"];
 const BASE = "/api/measure";
@@ -25,6 +27,8 @@ export function mount(el) {
   let gone = false;
   let failed = 0;
   const drawn = {}; // block -> what it was drawn from, so typing is never interrupted
+  let room = null; // the floor plan, if the user has one
+  const micMap = roomPicker({ id: "st-map", speakers: false, onChange: ({ mic }) => mic && act("place", { position, mic }) });
 
   const stopButton = h("button", { class: "st-stop", type: "button", id: "st-stop", onclick: () => stop() }, "STOP");
   const stopText = h("span", { id: "st-now", role: "status" });
@@ -111,7 +115,9 @@ export function mount(el) {
     part("mic", [s, view.microphone.file, view.microphone.gain, view.targets, view.noise, view.max_drive_db], microphone);
     part("loud", [s, view.noise, view.microphone.meter_delta_db, view.microphone.loudness_known], loudness);
     part("match", [s === "sweeping", free(), view.match, view.progress, view.microphone.loudness_known, view.positions[0].done], match);
-    part("sweeps", [s === "sweeping", free(), view.progress, view.positions, view.stale, curves?.key, view.microphone.loudness_known], sweeps);
+    part("sweeps", [s === "sweeping", free(), view.progress, view.positions, view.stale, curves?.key, view.microphone.loudness_known, view.room, !!room?.plan], sweeps);
+    if (room?.plan) micMap.draw(room, { mic: view.positions.find((p) => p.id === position)?.place || null });
+    if (room?.revision !== view.room) loadRoom(view.room).then((found) => { if (!gone && found !== room) { room = found; draw(); } }).catch(() => {});
     part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
     part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent], rew);
     meter();
@@ -287,8 +293,11 @@ export function mount(el) {
       done.length ? `${done.length} of 3 positions` : "Not measured",
       view.stale ? h("p", { class: "note warn", id: "st-stale" }, "A subwoofer\u2019s filters were changed after these sweeps. Measure again.") : null,
       h("p", {}, "Each subwoofer plays by itself, twice. Leave the room or sit still, and close doors and windows."),
-      h("div", { class: "btnrow" }, h("select", { id: "st-position", "aria-label": "Microphone position", disabled: view.stage === "sweeping", onchange: (e) => { position = e.target.value; delete drawn.sweeps; draw(); } }, view.positions.map((p) => h("option", { value: p.id, selected: p.id === position }, `${p.label[0].toUpperCase()}${p.label.slice(1)}${p.done ? " \u2713" : ""}`))), button("Measure all subs", () => act("sweep", { position }), { primary: true, id: "st-sweep", off: !free() || !view.microphone.loudness_known })),
+      h("div", { class: "btnrow" }, h("select", { id: "st-position", "aria-label": "Microphone position", disabled: view.stage === "sweeping", onchange: (e) => { position = e.target.value; delete drawn.sweeps; draw(); } }, view.positions.map((p) => h("option", { value: p.id, selected: p.id === position }, `${p.label[0].toUpperCase()}${p.label.slice(1)}${p.place && p.id !== "seat" ? `: ${p.place.name}` : ""}${p.done ? " \u2713" : ""}`))), button("Measure all subs", () => act("sweep", { position }), { primary: true, id: "st-sweep", off: !free() || !view.microphone.loudness_known })),
       !view.microphone.loudness_known ? h("p", { class: "note warn" }, "Load the calibration file or set the loudness first.") : null,
+      room?.plan ? micMap.el : null,
+      room?.plan && names?.place ? h("p", { class: "small", id: "st-place" }, `Noted: the microphone ${names.done ? "was" : "is"} at ${names.place.name || "the marked place"}.`) : null,
+      !room?.plan && featureAvailable("rew_link") ? h("p", { class: "muted small" }, "To note on a floor plan where the microphone stands, add the plan on ", h("a", { href: "#/calibrate/rew" }, "REW Sweeps"), ".") : null,
       h("p", { class: "muted small" }, "The main seat is enough. Two more positions, about 30 cm to each side, make the result hold for a wider area."),
       busy
         ? h("ul", { class: "checks", id: "st-progress" }, view.progress.map((p) => h("li", { class: `check ${p.state === "done" ? (p.good === false ? "bad" : "ok") : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.state === "done" ? "\u2713" : p.state === "running" ? "\u25B6" : "\u2013"), h("span", {}, p.label))))

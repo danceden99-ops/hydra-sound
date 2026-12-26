@@ -61,7 +61,8 @@ hears. Set them first, then leave them alone.
 
    Then mark the knobs with tape.
 5. **Sweeps.** Press **Measure all subs**. Each sub plays twice. If you like, repeat with the microphone about 30 cm to
-   the left and to the right. The main seat counts double.
+   the left and to the right. The main seat counts double. Measure every place you want in one result **before** you
+   press Apply (see "Microphone places" below).
 6. **Result.** Press **Find the best settings**, look at the table and the graph, then **Apply**. **Check with a sweep**
    plays all subs together and compares the bass with what was worked out. The boost of a sub needs room that all
    outputs share, so Apply or Undo can make everything a little louder or quieter. Hydra says so, and asks before it
@@ -70,6 +71,30 @@ hears. Set them first, then leave them alone.
 
 Do this before you measure for Room EQ. If you change a sub's crossover or speaker EQ later, measure again.
 Do the same after you turned a knob or swapped a wire: Hydra cannot notice that by itself.
+
+## Microphone places
+
+- **Every place you measure steers the result.** The main seat counts double, the other two places once each. The names
+  "a little to the left" and "a little to the right" are labels only: the place is wherever you put the microphone.
+- **Measure all places before you press Apply.** Apply can change levels and the rear sub's settings, and sweeps taken
+  after that do not fit the older ones. Press **Delete all sweeps** first and measure every place again.
+- **One sub or one seat cannot be left out later.** To tune for fewer places, delete all sweeps and measure again.
+
+### Example: music for one seat, movies for two
+
+1. Microphone at the main seat. **Measure all subs**, choose the music profile, **Find the best settings**, **Apply**.
+2. **Delete all sweeps.** The applied settings stay.
+3. Microphone at the main seat, **Measure all subs**. Microphone at the second seat, choose **A little to the left**,
+   **Measure all subs**.
+4. **For DSP profile: Home Theater**, **Find the best settings**, **Apply**.
+
+If you tune music again, do steps 2 to 4 again afterwards. To check a further seat that should not steer the result,
+sweep it in REW and compare it with a REW sweep from the main seat.
+
+### Floor plan (v8.1.0 and later)
+
+With a floor plan loaded on **Calibrate → REW Sweeps**, you can click where the microphone stands. Hydra saves that
+with the sweeps as a note. It never changes a calculation.
 
 ## STOP
 

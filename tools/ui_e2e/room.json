@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "Test room",
+  "unit": "in",
+  "outline": [[0, 0], [240, 0], [240, 150], [0, 150]],
+  "shapes": [{"kind": "furniture", "x": 80, "y": 0, "w": 40, "h": 100}, {"kind": "screen", "x": 236, "y": 30, "w": 4, "h": 90, "label": "Screen"}],
+  "spots": [
+    {"id": "mlp", "kind": "seat", "name": "MLP", "x": 110, "y": 60, "main": true},
+    {"id": "front2", "kind": "seat", "name": "Front 2", "x": 110, "y": 30},
+    {"id": "left", "kind": "speaker", "name": "Left speaker", "x": 215, "y": 20, "plays": ["left_subs", "left_main"], "label": "left"},
+    {"id": "right", "kind": "speaker", "name": "Right speaker", "x": 215, "y": 130, "plays": ["right_subs", "right_main"], "label": "left"},
+    {"id": "dba", "kind": "speaker", "name": "DBA rear sub", "x": 20, "y": 30, "plays": ["rear"]}
+  ]
+}
