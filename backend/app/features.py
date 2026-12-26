@@ -309,13 +309,17 @@ def feature_available(cfg: HydraConfig, feature_id: str) -> bool:
     return unavailable_reason(cfg, feature) is None
 
 
-def build_manifest(cfg: HydraConfig) -> dict:
-    """Assemble the payload for GET /api/ui/manifest."""
+def build_manifest(cfg: HydraConfig, hidden: dict[str, str] | None = None) -> dict:
+    """Assemble the payload for GET /api/ui/manifest.
+
+    ``hidden``: features of this profile that are of no use on this box now (feature id -> why). They
+    leave the menu; their API keeps working.
+    """
     features: list[dict] = []
     available_by_page: dict[str, bool] = {}
     reason_by_page: dict[str, str] = {}
     for f in FEATURES:
-        reason = unavailable_reason(cfg, f)
+        reason = unavailable_reason(cfg, f) or (hidden or {}).get(f.id)
         available = reason is None
         entry: dict = {
             "id": f.id,

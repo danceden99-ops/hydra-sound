@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from app.audio import path_view
 from app.features import feature_available
 from app.layouts import LayoutError, LayoutStore
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -37,6 +38,12 @@ def _store(request: Request) -> LayoutStore:
     if store is None or store.path.parent != directory:
         store = state.layout_store = LayoutStore(directory)
     return store
+
+
+def hidden_features(request: Request) -> dict[str, str]:
+    """Pages left out of the menu because this box has no use for them now (see ``build_manifest``)."""
+    view = path_view.visibility(request.app.state.config_store.get(), _store(request).always_show())
+    return {} if view["shown"] else {"audio_setup": view["reason"]}
 
 
 def _do(call, *args):

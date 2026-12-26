@@ -104,7 +104,7 @@ async function focusAndClean(path) {
   const found = entry && entry.form === false ? false : await focusField(path, viewEl);
   history.replaceState(null, "", `#/${current}`); // drop ?focus so Back/refresh do not re-trigger it
   if (!found) {
-    const label = entry ? entry.label : path;
+    const label = entry ? entry.label : path.startsWith("bus:") ? "That output" : path;
     viewEl.querySelector("#route-note")?.remove();
     viewEl.prepend(
       h("p", { class: "note", id: "route-note" }, entry && entry.form === false ? `${label} is on this page, in its own panel.` : `${label} is not shown right now: its source may be off, or another option hides it.`)
@@ -139,5 +139,22 @@ async function start() {
   });
 }
 
-subscribe(() => {});
+/** The menu follows the box: a page can appear when an interface or Multichannel is switched on. */
+let menuCheck = 0;
+async function refreshMenu() {
+  const mine = ++menuCheck;
+  try {
+    const next = await getManifest();
+    if (mine !== menuCheck || JSON.stringify(next) === JSON.stringify(state.manifest)) return;
+    state.manifest = next;
+    state.settings = await get("/api/v2/settings").catch(() => state.settings);
+    renderNav(current);
+    emit("manifest");
+  } catch {
+    /* the next change tries again */
+  }
+}
+window.addEventListener("hydra:menu", refreshMenu);
+window.addEventListener("hydra:audio-rescanned", refreshMenu);
+subscribe((kind) => kind === "config" && state.manifest && refreshMenu());
 start();

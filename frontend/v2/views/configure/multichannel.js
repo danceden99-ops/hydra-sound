@@ -5,9 +5,9 @@
 // Edits are one pending change ("multichannel": the whole draft) applied by the Apply bar
 // (section "multichannel" of POST /api/v2/apply); the draft is checked as you edit.
 
-import { get, post } from "../../core/api.js";
+import { get, post, put } from "../../core/api.js";
 import { cachedDevices, loadDevices } from "../../core/audio-info.js";
-import { clear, h } from "../../core/dom.js";
+import { clear, h, toast } from "../../core/dom.js";
 import { help } from "../../core/forms.js";
 import { setValue } from "../../core/pending.js";
 import { featureAvailable, state } from "../../core/store.js";
@@ -476,6 +476,30 @@ export function mountMultichannel(host) {
     clear(host, h("section", { class: "block", id: "block-speaker" }, h("header", {}, h("h3", {}, "Speaker on the output")), h("div", { class: "block-body" }, h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit)))));
   }
 
+  // Audio Setup shows itself with a multi-output interface or Multichannel on. This opens it without.
+  let setupPage = null;
+  async function loadSetupPage() {
+    try {
+      setupPage = await get("/api/v2/audio-path/visibility");
+      draw();
+    } catch {
+      /* not offered in this install profile */
+    }
+  }
+  function setupSwitch() {
+    if (!setupPage || (setupPage.shown && !setupPage.always)) return null;
+    const box = checkbox(setupPage.always, async (v) => {
+      try {
+        setupPage = await put("/api/v2/audio-path/visibility", { always: v });
+        window.dispatchEvent(new Event("hydra:menu"));
+      } catch (err) {
+        toast(`Not saved: ${err.message}`, "error");
+      }
+      draw();
+    }, { id: "mc-show-setup" });
+    return h("div", { class: "fields" }, field("Always show the Audio Setup page", h("span", { class: "switch" }, box, h("span", { class: "slider" })), "The picture of inputs, outputs and cables. It appears by itself when an interface with several outputs is connected or Multichannel is on. This only changes the menu, at once."));
+  }
+
   function draw() {
     const d = currentDraft();
     // Standard and Lite have one plain output: only the speaker on it is set here.
@@ -492,7 +516,7 @@ export function mountMultichannel(host) {
     );
     if (!on) {
       const main = d.buses[0];
-      clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."), main ? [h("h4", {}, "Speaker on the output"), h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit))] : null)));
+      clear(host, h("section", { class: "block", id: "block-multichannel" }, head, h("div", { class: "block-body" }, intro, h("p", { class: "muted small" }, "Off: one input plays to one output (the device above)."), setupSwitch(), main ? [h("h4", {}, "Speaker on the output"), h("div", { class: "mcbus", dataset: { bus: main.id } }, speakerSection(main, edit))] : null)));
       check(d);
       return;
     }
@@ -541,6 +565,7 @@ export function mountMultichannel(host) {
 
   loadDevices().then(render).catch(() => {});
   render();
+  if (featureAvailable("multichannel")) loadSetupPage();
   return render;
 }
 

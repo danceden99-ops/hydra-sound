@@ -15,7 +15,7 @@ for profile in full standard lite dba_slave aes67_bridge; do
     fail=1
     echo "--- server log ($profile) ---"; tail -30 "$tmp/server.log"
   fi
-  if [ "$profile" = full ] && ! { node tools/ui_e2e/parity.mjs "http://localhost:$PORT" && node tools/ui_e2e/multichannel.mjs "http://localhost:$PORT" && node tools/ui_e2e/crossover.mjs "http://localhost:$PORT" && node tools/ui_e2e/profiles.mjs "http://localhost:$PORT" && node tools/ui_e2e/setup.mjs "http://localhost:$PORT" && node tools/ui_e2e/speaker.mjs "http://localhost:$PORT"; }; then
+  if [ "$profile" = full ] && ! { node tools/ui_e2e/setup.mjs "http://localhost:$PORT" && node tools/ui_e2e/parity.mjs "http://localhost:$PORT" && node tools/ui_e2e/multichannel.mjs "http://localhost:$PORT" && node tools/ui_e2e/crossover.mjs "http://localhost:$PORT" && node tools/ui_e2e/profiles.mjs "http://localhost:$PORT" && node tools/ui_e2e/speaker.mjs "http://localhost:$PORT"; }; then
     fail=1
     echo "--- server log (parity) ---"; tail -30 "$tmp/server.log"
   fi
@@ -23,6 +23,17 @@ for profile in full standard lite dba_slave aes67_bridge; do
   wait "$pid" 2>/dev/null || true
   rm -rf "$tmp"
 done
+tmp="$(mktemp -d)"  # a simulated 16i16 with the planned speakers
+python tools/ui_e2e/audio_path_server.py "$PORT" "$tmp" >"$tmp/server.log" 2>&1 &
+pid=$!
+for _ in $(seq 1 60); do curl -fs "http://localhost:$PORT/api/ui/manifest" >/dev/null 2>&1 && break; sleep 1; done
+if ! node tools/ui_e2e/audio-path.mjs "http://localhost:$PORT"; then
+  fail=1
+  echo "--- server log (audio path) ---"; tail -30 "$tmp/server.log"
+fi
+kill "$pid" 2>/dev/null || true
+wait "$pid" 2>/dev/null || true
+rm -rf "$tmp"
 if command -v camilladsp >/dev/null 2>&1; then  # plays real sweeps through a simulated room
   tmp="$(mktemp -d)"
   python tools/ui_e2e/sub_tuning_server.py "$PORT" "$tmp" >"$tmp/server.log" 2>&1 &

@@ -236,9 +236,9 @@ def _kind(path: str, prop: dict) -> dict | None:
     return None
 
 
-def settings_index(cfg: HydraConfig) -> dict:
+def settings_index(cfg: HydraConfig, hidden: dict[str, str] | None = None) -> dict:
     """Every setting available in this install profile, with its page and edit kind."""
-    manifest = build_manifest(cfg)
+    manifest = build_manifest(cfg, hidden)
     available = {f["id"] for f in manifest["features"] if f.get("available")}
     fields: list[dict] = []
     for sec in SECTIONS:

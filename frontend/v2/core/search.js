@@ -103,14 +103,16 @@ export function mountSearch(button) {
 /** After a page renders: scroll to the field for `path`, open its Advanced section, flash it. */
 export async function focusField(path, root, { wait = 1500 } = {}) {
   let el = null;
+  // "bus:bus2" is an output's whole panel (from the Audio Setup picture).
+  const target = path.startsWith("bus:") ? `[data-bus="${CSS.escape(path.slice(4))}"]` : `.field[data-path="${CSS.escape(path)}"]`;
   for (let i = 0; i <= wait / 100 && !el; i++) {
-    el = root.querySelector(`.field[data-path="${CSS.escape(path)}"]`);
+    el = root.querySelector(target);
     if (!el) await new Promise((r) => setTimeout(r, 100));
   }
   if (!el) return false;
   const details = el.closest("details");
   if (details) details.open = true;
-  el.scrollIntoView({ block: "center", behavior: "instant" in document.documentElement.style ? "instant" : "auto" });
+  el.scrollIntoView({ block: path.startsWith("bus:") ? "start" : "center", behavior: "instant" in document.documentElement.style ? "instant" : "auto" });
   el.classList.add("flash");
   setTimeout(() => el.classList.remove("flash"), 2500);
   el.querySelector("input, select, textarea")?.focus({ preventScroll: true });

@@ -11,7 +11,7 @@ Standard and Lite are new in v7.4 and have not been tried on hardware yet.
 | AES67 receiver | Yes | Yes | Yes | Rear feed only | Yes |
 | Line / S/PDIF / USB input | Yes | Yes | No | No | Yes |
 | 2-channel DAC or HDMI output | Yes | Yes | Yes | Yes | Yes |
-| Focusrite setup page (Audio Setup) | Yes | No | No | No | No |
+| Audio Setup page (picture of inputs, outputs and cables; needs an interface with several outputs) | Yes | No | No | No | No |
 | Focusrite panel (interface detected) | Yes | No | No | Yes | Yes |
 | Multichannel and active crossovers | Yes | No | No | No | No |
 | Volume control | Yes | Yes | Yes | Set from the Master | Yes |

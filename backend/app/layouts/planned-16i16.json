@@ -340,7 +340,9 @@
    "room_eq": "None",
    "level": "-2 dB, no delay",
    "note": "Planned: muted until you confirm the wiring. A 68 uF capacitor also protects the tweeters.",
-   "variants": []
+   "variants": [],
+   "output": "spdif",
+   "role": "tweeter"
   },
   {
    "id": "wo",
@@ -357,7 +359,9 @@
    "room_eq": "None",
    "level": "-4 dB, no delay",
    "note": "Starting value from the nanoDIGI. Measure again after the switch.",
-   "variants": []
+   "variants": [],
+   "output": "line_1_2",
+   "role": "woofer"
   },
   {
    "id": "svs",
@@ -374,7 +378,9 @@
    "room_eq": "41 Hz -5 dB, Q 5.5",
    "level": "-3 dB. Right sub 9 ms later",
    "note": "Starting value from the nanoDIGI. Measure again after the switch.",
-   "variants": []
+   "variants": [],
+   "output": "line_3_4",
+   "role": "subwoofer"
   },
   {
    "id": "hsuf",
@@ -405,7 +411,9 @@
      "crossover": "Low-pass 120 Hz, because LFE reaches that high. 65 Hz in music",
      "level": "Own LFE level and delay, set by measuring"
     }
-   ]
+   ],
+   "output": "adat_out_1_2",
+   "role": "subwoofer"
   },
   {
    "id": "hsur",
@@ -436,7 +444,9 @@
      "crossover": "Low-pass 120 Hz, because LFE reaches that high. 65 Hz in music",
      "level": "Own LFE level and delay, set by measuring. Inverted by its swapped wires"
     }
-   ]
+   ],
+   "output": "adat_out_1_2",
+   "role": "subwoofer"
   },
   {
    "id": "dba",
@@ -481,5 +491,6 @@
    ],
    "live_level": "dba"
   }
- ]
+ ],
+ "main_box": "i16"
 }

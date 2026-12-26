@@ -13,6 +13,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.audio_path import router as audio_path_router
 from app.api.calibration import ledger_for_status
 from app.api.calibration import router as calibration_router
 from app.api.confidence import peer_router as confidence_peer_router
@@ -688,6 +689,7 @@ app.include_router(v2_router)
 app.include_router(setup_router)
 app.include_router(calibration_router)
 app.include_router(layouts_router)
+app.include_router(audio_path_router)
 app.include_router(confidence_router)
 app.include_router(measure_router)
 app.include_router(confidence_peer_router)

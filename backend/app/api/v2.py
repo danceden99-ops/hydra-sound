@@ -13,6 +13,7 @@ from datetime import UTC
 from typing import Any, Literal
 
 from app.api import routes as classic
+from app.api.layouts import hidden_features
 from app.audio import multichannel as mc_audio
 from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
@@ -91,7 +92,7 @@ async def get_config_v2(request: Request) -> dict:
 @router.get("/settings")
 async def get_settings_index(request: Request) -> dict:
     """Every simple setting with its page and edit kind (settings search, generated forms)."""
-    return settings_index(request.app.state.config_store.get())
+    return settings_index(request.app.state.config_store.get(), hidden_features(request))
 
 
 @router.get("/outputs")

@@ -1,9 +1,11 @@
-// Configure -> Audio Setup: draws a saved layout (boxes, cables, speakers per mode).
-// Shows and saves only. It calls /api/v2/layouts and nothing that changes sound.
+// Configure -> Audio Setup. "What plays" draws the real settings (path-view.js). "Cables and ports"
+// draws a saved layout: boxes, cables and speakers per mode. This file shows and saves layouts only;
+// it calls /api/v2/layouts and the choice of the wiring list, and nothing that changes sound.
 
 import { api, get, post, put } from "../../core/api.js";
 import { errText } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { mountPath } from "./path-view.js";
 
 const MAX_FILE = 200_000;
 
@@ -37,28 +39,52 @@ const matches = (when, now) => Object.entries(when || {}).every(([k, v]) => now[
 
 // Kept while moving between pages: which layout, mode and speaker are on screen.
 const shown = { layout: "current", mode: "music", speaker: "" };
+let visited = false;
+
+const VIEWS = [["path", "What plays"], ["cables", "Cables and ports"]];
+let current = "path"; // kept while moving between pages
+// Saves go one after another, so a quick second click cannot overtake the first.
+let saving = Promise.resolve();
 
 export function mount(el) {
+  const tabs = h("div", { class: "as-seg", role: "group", "aria-label": "Audio Setup view" });
+  const box = h("div", {});
+  let teardown = () => {};
+  function open(id) {
+    current = id;
+    teardown();
+    clear(box);
+    const host = h("div", { class: "as-page" });
+    box.append(host);
+    clear(tabs, VIEWS.map(([v, label]) => h("button", { type: "button", id: `as-view-${v}`, "aria-pressed": String(v === current), onclick: () => v !== current && open(v) }, label)));
+    teardown = id === "path" ? mountPath(host, { ready: () => saving, openCables: () => (open("cables"), tabs.querySelector("#as-view-cables").focus()) }) : mountCables(host);
+  }
+  clear(el, h("div", { class: "as-page" }, h("div", { class: "as-head" }, h("h2", {}, "Audio Setup"), h("span", { class: "spacer" }), tabs), box));
+  open(current);
+  return () => teardown();
+}
+
+function mountCables(el) {
   let data = null;
   let alive = true;
   const body = h("div", { class: "as-page" });
   const file = h("input", { type: "file", accept: ".json,application/json", id: "as-file", hidden: true, onchange: importFile });
   clear(el, body, file);
-  body.append(h("h2", {}, "Audio Setup"), h("p", { class: "muted" }, "Loading\u2026"));
+  body.append(h("p", { class: "muted" }, "Loading\u2026"));
 
   async function load() {
     try {
       const res = await get("/api/v2/layouts");
       if (!alive) return;
+      if (!data && !visited && res.wiring) shown.layout = res.wiring; // their own system first
+      visited = true;
       data = res;
       draw();
     } catch (err) {
-      if (alive) clear(body, h("h2", {}, "Audio Setup"), h("p", { class: "note warn" }, `Could not load the layouts: ${errText(err)}`));
+      if (alive) clear(body, h("p", { class: "note warn" }, `Could not load the layouts: ${errText(err)}`));
     }
   }
 
-  // Saves go one after another, so a quick second click cannot overtake the first.
-  let saving = Promise.resolve();
   function save(path, payload) {
     draw();
     saving = saving
@@ -129,6 +155,7 @@ export function mount(el) {
         picker("Show the path for", "mode", layout.modes.map((m) => [m.id, m.name]), mode.id, (id) => ((shown.mode = id), draw()))
       ),
       h("div", { class: `as-status ${layout.status.tone}`, id: "as-status" }, h("strong", {}, layout.status.title), " ", h("span", { class: "muted" }, layout.status.text)),
+      wiring(layout),
       chains(layout, mode, now),
       choices(layout, mode),
       h("div", { class: "as-main" }, table(speakers, speaker), speaker ? detail(layout, speaker) : null),
@@ -143,11 +170,22 @@ export function mount(el) {
     return h(
       "div",
       { class: "as-head" },
-      h("h2", {}, "Audio Setup"),
+      h("p", { class: "muted small as-intro" }, "Saved layouts: which cable goes where. They are drawings, not your settings.", layout.builtin ? " This one comes with Hydra Sound as an example." : ""),
       h("span", { class: "spacer" }),
       h("a", { class: "btn", id: "as-export", href: `/api/v2/layouts/${encodeURIComponent(layout.id)}/export`, download: `hydra-layout-${layout.id}.json` }, "Export layout"),
       h("button", { class: "btn", type: "button", id: "as-import", dataset: { key: "import" }, onclick: () => file.click() }, "Import layout\u2026"),
       layout.builtin ? null : h("button", { class: "btn btn-danger", type: "button", id: "as-remove", onclick: () => remove(layout) }, "Remove")
+    );
+  }
+
+  function wiring(layout) {
+    if (!layout.main_box) return null;
+    const mine = data.wiring === layout.id;
+    return h(
+      "div",
+      { class: "ap-wiring", id: "as-wiring" },
+      h("label", {}, h("input", { type: "checkbox", id: "as-wiring-on", checked: mine, dataset: { key: "wiring" }, onchange: (e) => ((data.wiring = e.target.checked ? layout.id : null), save("/api/v2/audio-path/wiring", { layout: data.wiring })) }), " My system is wired like this"),
+      h("span", { class: "muted small" }, "\u201cWhat plays\u201d then shows these cable numbers and warns when a setting does not match the wiring.")
     );
   }
 

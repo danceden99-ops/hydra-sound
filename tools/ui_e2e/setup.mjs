@@ -1,5 +1,6 @@
-// CI check for Configure -> Audio Setup: layouts, modes, ticks, choices, export and import.
-// It also checks that nothing on the page writes anywhere but /api/v2/layouts. Usage: node setup.mjs <base-url>
+// CI check for Configure -> Audio Setup -> Cables and ports: layouts, modes, ticks, choices, export and
+// import, and the switch that shows the page on a box with one output. It also checks that nothing
+// here writes anywhere but /api/v2/layouts. The picture of the real settings: audio-path.mjs. Usage: node setup.mjs <base-url>
 import { chromium } from "playwright-core";
 import { readFileSync } from "node:fs";
 
@@ -20,7 +21,17 @@ const before = await config();
 const text = async (sel) => (await p.textContent(sel)) || "";
 const saved = () => p.waitForResponse((r) => r.request().method() === "PUT");
 
-await p.goto(`${BASE}/v2/#/configure/setup`);
+// One output: the page is not in the menu until it is asked for.
+const inMenu = () => p.$('#nav a[href="#/configure/setup"]');
+await p.goto(`${BASE}/v2/#/configure/output`);
+await p.waitForSelector("#mc-show-setup", { state: "attached" });
+expect(!(await inMenu()), "a box with one output does not list Audio Setup");
+await p.click(".switch:has(#mc-show-setup)");
+expect(await p.waitForSelector('#nav a[href="#/configure/setup"]', { timeout: 5000 }).then(() => true, () => false), "the switch puts it in the menu at once");
+await p.click('#nav a[href="#/configure/setup"]');
+await p.waitForSelector("#ap-outputs .ap-row");
+expect((await p.$$("#ap-outputs .ap-row")).length === 1, "one output is drawn");
+await p.click("#as-view-cables");
 await p.waitForSelector("#as-speakers");
 expect(/In use now/.test(await text("#as-status")), "current layout is shown first");
 expect((await p.$$("#as-speakers tbody tr")).length === 6, "six speakers");
@@ -41,6 +52,7 @@ done = saved();
 await p.check('[data-cable="i16:3"]');
 await done;
 await p.reload();
+await p.click("#as-view-cables");
 await p.waitForSelector("#as-speakers");
 await p.click('[data-layout="planned-16i16"]');
 await p.click('[data-mode="movies"]');
@@ -57,7 +69,12 @@ await p.waitForSelector("#as-remove", { state: "detached" });
 await p.setViewportSize({ width: 390, height: 800 });
 await p.waitForTimeout(200);
 expect(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scrolling of the page on a phone");
-expect(writes.every((x) => x.startsWith("/api/v2/layouts")), `only layout requests write: ${writes.join(", ")}`);
+expect(writes.every((x) => x.startsWith("/api/v2/layouts") || x === "/api/v2/audio-path/visibility"), `only layout requests write: ${writes.join(", ")}`);
+await p.setViewportSize({ width: 1360, height: 900 });
+await p.goto(`${BASE}/v2/#/configure/output`);
+await p.waitForSelector("#mc-show-setup", { state: "attached" });
+await p.click(".switch:has(#mc-show-setup)");
+expect(await p.waitForSelector('#nav a[href="#/configure/setup"]', { state: "detached", timeout: 5000 }).then(() => true, () => false), "and takes it out again");
 expect((await config()) === before, "the config is unchanged");
 expect(!errs.length, `page errors: ${errs.join(" | ")}`);
 await browser.close();

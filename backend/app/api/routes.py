@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from app.api.layouts import hidden_features
 from app.audio.alsa import (
     format_named_alsa_device,
     get_device_capabilities,
@@ -179,7 +180,7 @@ class InstallReleaseRequest(BaseModel):
 @router.get("/ui/manifest")
 async def get_ui_manifest(request: Request) -> dict:
     """Feature manifest: profile + hardware + enabled state, for the v2 navigation."""
-    return build_manifest(request.app.state.config_store.get())
+    return build_manifest(request.app.state.config_store.get(), hidden_features(request))
 
 
 @router.get("/status")

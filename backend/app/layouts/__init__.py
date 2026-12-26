@@ -5,8 +5,8 @@ speakers, per mode. ``devices.json`` is the catalog of port panels. The built-in
 to this file; imported ones, the cable ticks and the movie choices are kept in ``layouts.json``
 beside the config.
 
-This module only reads and writes that file. It never touches the config or the audio path: the
-translator that turns a layout into Hydra settings does not exist yet.
+This module only reads and writes that file. It never touches the config or the audio path.
+``app.audio.path_view`` compares the layout chosen as the wiring list with the real settings.
 """
 
 from __future__ import annotations
@@ -128,6 +128,10 @@ class Speaker(_Model):
     level: str | None = Field(default=None, max_length=200)
     note: str = _text(300, "")
     live_level: Literal["dba"] | None = None  # show the value saved on this box, if it has one
+    # Which jack of the main box feeds it (app.audio.interfaces, "line_1_2"), and which driver it is:
+    # what the page compares with the real settings.
+    output: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,24}$")
+    role: Literal["tweeter", "midrange", "woofer", "subwoofer"] | None = None
     variants: list[Variant] = Field(default_factory=list, max_length=12)
 
 
@@ -144,6 +148,8 @@ class Layout(_Model):
     idle: list[Idle] = Field(default_factory=list, max_length=12)
     chains: list[Chain] = Field(max_length=16)
     speakers: list[Speaker] = Field(max_length=24)
+    # The box Hydra plays through. Only a layout that names it can be used as the wiring list.
+    main_box: str | None = Field(default=None, pattern=_ID)
     # Only in exported files: the user's cable ticks and choices travel with the layout.
     checked: list[str] | None = Field(default=None, max_length=60)
     chosen: dict[str, str] | None = None
@@ -154,6 +160,8 @@ class Layout(_Model):
         boxes = {b.id: b for b in self.boxes}
         if len(boxes) != len(self.boxes):
             raise ValueError("two boxes have the same id")
+        if self.main_box is not None and self.main_box not in boxes:
+            raise ValueError("the main box is not one of the boxes")
         for box in self.boxes:
             if box.device not in devices:
                 raise ValueError(f"unknown device '{box.device}'")
@@ -197,7 +205,8 @@ class LayoutError(ValueError):
 
 
 class LayoutStore:
-    """``layouts.json``: imported layouts, cable ticks and choices."""
+    """``layouts.json``: imported layouts, cable ticks and choices, the layout that is this
+    system's wiring list, and whether the page is always shown."""
 
     def __init__(self, directory: Path) -> None:
         self.path = directory / "layouts.json"
@@ -218,7 +227,17 @@ class LayoutStore:
             for key in ("checked", "chosen", "imported"):
                 if isinstance(raw.get(key), type(data[key])):
                     data[key] = raw[key]
+            data.update(self._extras(raw))
         return data
+
+    @staticmethod
+    def _extras(raw: dict) -> dict:
+        out: dict = {}
+        if isinstance(raw.get("wiring"), str):
+            out["wiring"] = raw["wiring"]
+        if raw.get("always_show") is True:
+            out["always_show"] = True
+        return out
 
     def _write(self, data: dict) -> None:
         if self.path.exists():
@@ -274,7 +293,7 @@ class LayoutStore:
         ):
             raise LayoutError("layouts.json is damaged.")
         with self._lock:
-            self._write({"version": 1, "checked": checked, "chosen": chosen, "imported": imported})
+            self._write({"version": 1, "checked": checked, "chosen": chosen, "imported": imported, **self._extras(raw)})
 
     # -------------------------------------------------------------- what the page needs
 
@@ -292,7 +311,36 @@ class LayoutStore:
                     "chosen": {c.id: saved[c.id] if layout.has_option(c.id, saved.get(c.id, "")) else c.default for c in layout.choices},
                 }
             )
-        return {"layouts": rows, "devices": catalog()["devices"]}
+        return {"layouts": rows, "devices": catalog()["devices"], "wiring": data.get("wiring") if any(r["id"] == data.get("wiring") for r in rows) else None}
+
+    def wiring(self) -> Layout | None:
+        """The layout chosen as this system's wiring list."""
+        data = self._read()
+        try:
+            return self._find(data, data["wiring"]) if data.get("wiring") else None
+        except KeyError:
+            return None
+
+    def set_wiring(self, layout_id: str | None) -> None:
+        with self._lock:
+            data = self._read()
+            data.pop("wiring", None)
+            if layout_id is not None:
+                if self._find(data, layout_id).main_box is None:
+                    raise LayoutError("This layout does not say which box Hydra plays through, so it cannot be compared with the settings.")
+                data["wiring"] = layout_id
+            self._write(data)
+
+    def always_show(self) -> bool:
+        return bool(self._read().get("always_show"))
+
+    def set_always_show(self, on: bool) -> None:
+        with self._lock:
+            data = self._read()
+            data.pop("always_show", None)
+            if on:
+                data["always_show"] = True
+            self._write(data)
 
     def set_checked(self, layout_id: str, cable: str, checked: bool) -> None:
         with self._lock:
@@ -367,4 +415,6 @@ class LayoutStore:
             data["imported"] = kept
             data["checked"].pop(layout_id, None)
             data["chosen"].pop(layout_id, None)
+            if data.get("wiring") == layout_id:
+                data.pop("wiring")
             self._write(data)
