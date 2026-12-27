@@ -113,6 +113,10 @@ async def watch(state) -> None:
     while True:
         try:
             await tick(state)
+            from app.kiosk import rest  # here: rest builds on this module
+
+            # The movie timers run also while no display asks.
+            await rest.update(state, getattr(state.kiosk_main, "_last", None))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

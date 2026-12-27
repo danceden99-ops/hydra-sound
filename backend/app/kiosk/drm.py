@@ -72,6 +72,14 @@ class FbCmd(c.Structure):
     _fields_ = [("fb_id", u32), ("width", u32), ("height", u32), ("pitch", u32), ("bpp", u32), ("depth", u32), ("handle", u32)]
 
 
+class GetProperty(c.Structure):
+    _fields_ = [("values_ptr", u64), ("enum_blob_ptr", u64), ("prop_id", u32), ("flags", u32), ("name", c.c_char * 32), ("count_values", u32), ("count_enum_blobs", u32)]
+
+
+class SetProperty(c.Structure):
+    _fields_ = [("value", u64), ("prop_id", u32), ("connector_id", u32)]
+
+
 class DirtyFb(c.Structure):
     _fields_ = [("fb_id", u32), ("flags", u32), ("color", u32), ("num_clips", u32), ("clips_ptr", u64)]
 
@@ -85,6 +93,8 @@ GET_RESOURCES, SET_CRTC = _iowr(0xA0, CardRes), _iowr(0xA2, Crtc)
 GET_ENCODER, GET_CONNECTOR = _iowr(0xA6, GetEncoder), _iowr(0xA7, GetConnector)
 ADD_FB, DIRTY_FB = _iowr(0xAE, FbCmd), _iowr(0xB1, DirtyFb)
 CREATE_DUMB, MAP_DUMB = _iowr(0xB2, CreateDumb), _iowr(0xB3, MapDumb)
+GET_PROPERTY, SET_PROPERTY = _iowr(0xAA, GetProperty), _iowr(0xAB, SetProperty)
+DPMS_ON, DPMS_OFF = 0, 3
 
 
 # ------------------------------------------------------------------ what is plugged in
@@ -163,6 +173,7 @@ class Display:
             raise DisplayError("That display socket does not exist.")
         if conn.connection != CONNECTED:
             raise DisplayError("No display is connected.")
+        self._connector = cid
         modes, encoders = (ModeInfo * conn.count_modes)(), (u32 * conn.count_encoders)()
         self._call(GET_CONNECTOR, GetConnector(connector_id=cid, modes_ptr=c.addressof(modes), count_modes=len(modes), encoders_ptr=c.addressof(encoders), count_encoders=len(encoders)))
         mode = choose_mode(list(modes))
@@ -199,6 +210,19 @@ class Display:
         for i in range(max(0, -y), min(height, self.height - y)):
             to, start = (y + i) * self.pitch + left * 4, i * row + skip
             self._map[to : to + size] = pixels[start : start + size]
+
+    def power(self, on: bool) -> None:
+        """Sleep and wake, with the display driver's power control (DPMS). OSError if it cannot."""
+        count = self._call(GET_CONNECTOR, GetConnector(connector_id=self._connector))
+        ids, values = (u32 * count.count_props)(), (u64 * count.count_props)()
+        modes, encoders = (ModeInfo * max(1, count.count_modes))(), (u32 * max(1, count.count_encoders))()
+        self._call(GET_CONNECTOR, GetConnector(connector_id=self._connector, props_ptr=c.addressof(ids), prop_values_ptr=c.addressof(values), count_props=len(ids),
+                                               modes_ptr=c.addressof(modes), count_modes=len(modes), encoders_ptr=c.addressof(encoders), count_encoders=len(encoders)))  # fmt: skip
+        for pid in ids:
+            if self._call(GET_PROPERTY, GetProperty(prop_id=pid)).name == b"DPMS":
+                self._call(SET_PROPERTY, SetProperty(value=DPMS_ON if on else DPMS_OFF, prop_id=pid, connector_id=self._connector))
+                return
+        raise OSError("this display driver has no power control")
 
     def changed(self) -> None:
         """Some drivers copy the buffer and must be told; the others do not know the question."""

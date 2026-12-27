@@ -21,23 +21,29 @@ You can plug the display into any box. It always shows the main box's status:
 
 All boxes need v8.2.0 or newer. If the main box does not answer, the display says so and tries again by itself.
 
-## Screen saver
+## Sleep, wake and dimming
 
-After 10 minutes the sentence "no active hydrasound sessions" moves slowly over a black screen. The 10 minutes start again when:
+Each box decides for its own display.
 
-- music plays or is paused, or the line input carries sound
-- somebody uses the main box's web page
-- the volume, mute or profile changes, for example with a remote
+| Box and profile | The display |
+|---|---|
+| Master, leader or single box, music | Awake while music streams, the line input carries sound, or somebody uses the web page. Asleep after 10 minutes without that. Paused music counts as idle. |
+| Master, leader or single box, movie profile | 2 minutes bright, then 5 minutes dimmed, then asleep, also while the movie plays. A change of the settings or use of the web page starts this again. The volume does not. |
+| Follower or rear box | Awake while sound passes through it, or somebody uses its page or the main box’s page. Asleep 1 minute after that. |
 
-A line input that is switched on but silent does not count as a session. The main box decides, so all displays change together.
+Leaving a movie profile returns to the music rules. A monitor that is playing the box's sound over HDMI is never dimmed or put to sleep. After a wake the picture can take a few seconds to appear.
 
-During normal use the picture moves by a few pixels every two minutes. This protects displays that can burn in.
+"Somebody uses the web page" means a click, key or scroll. A page that is only left open does not count.
 
 ## Settings
 
 **Maintain → System → Status screen on HDMI**
 
 - The switch turns the status screen on or off for this box. It is on after an update.
+- **Put the display to sleep when idle:** off shows the moving sentence "no active hydrasound sessions" instead.
+- **Colours of the dimmed screen:** one warm colour (the start setting), no colours, half, quarter, or full colours.
+- **Backlight of the dimmed screen** and **of the bright screen:** only for monitors that allow it over HDMI (DDC/CI). The dimmed one is a share of the bright one. Your monitor's own level comes back when the screen is bright again, unless you set a bright level here.
+- **Try the dimmed screen** and **Try the bright screen:** show the choices on the display for 30 seconds, also before you press Apply.
 - The line below says whether a display is plugged in and working.
 - **Show the picture here** shows the same picture in your browser, also without a display.
 

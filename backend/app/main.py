@@ -54,6 +54,7 @@ from app.config import ConfigStore
 from app.features import feature_available
 from app.ir.controller import IRManager
 from app.kiosk import status as kiosk_status
+from app.kiosk.rest import Rest
 from app.kiosk.source import MainBox
 from app.kiosk.supervisor import DisplaySupervisor
 from app.measure.session import recover as recover_measure
@@ -273,6 +274,7 @@ async def lifespan(app: FastAPI):
     dac_task = asyncio.create_task(dac_watch.run(config_store.get))
     app.state.kiosk_idle, app.state.kiosk_main, app.state.kiosk_cover = kiosk_status.Idle(), MainBox(), kiosk_status.Cover()
     app.state.kiosk_display = DisplaySupervisor()
+    app.state.kiosk_rest = Rest()
     kiosk_tasks = [asyncio.create_task(kiosk_status.watch(app.state)), asyncio.create_task(app.state.kiosk_display.run(app.state))]
     app.state.rew_link = None  # one per event loop
     rew_task = asyncio.create_task(rew_link.get(app.state).run()) if feature_available(config_store.get(), "rew_link") else None

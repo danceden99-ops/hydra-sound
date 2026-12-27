@@ -176,6 +176,10 @@ LABELS: dict[str, tuple[str, str]] = {
     "system.zram_enabled": ("Compressed swap in RAM (zram)", ""),
     "system.headless_gpu_mem": ("Minimal GPU memory", ""),
     "system.status_display": ("Status screen on HDMI", "A display plugged into this box shows what plays."),
+    "system.screen_sleep": ("Put the display to sleep when idle", "Off: a moving sentence is shown instead."),
+    "system.screen_dim_look": ("Colours of the dimmed screen", "Used in a movie profile after the first 2 minutes."),
+    "system.screen_dim_backlight": ("Backlight of the dimmed screen", "Percent of the bright level. Only monitors that allow it over HDMI."),
+    "system.screen_backlight": ("Backlight of the bright screen", "Percent; 0 leaves it as set on the monitor."),
     "system.length_unit": ("Length unit (feet or meters)", "Used for the room dimensions in the DBA wizard. Feet is the default; values are stored in meters."),
 }
 SECRET = re.compile(r"(^|_)(password|token)$")
