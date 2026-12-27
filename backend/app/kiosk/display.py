@@ -45,6 +45,11 @@ def _get(url: str, timeout: float = 6.0) -> bytes:
         return res.read(8 * 1024 * 1024)
 
 
+def tell(text: str, bad: bool = False) -> None:
+    """One line for Hydra's log. ``supervisor`` passes on what starts with these words."""
+    print(f"{'problem' if bad else 'event'}: {text}", flush=True)
+
+
 def png() -> None:
     from app.kiosk import draw, looks
 
@@ -84,6 +89,7 @@ class Screen:
         self.display, self.url, self.fetch, self.clock = display, url, fetch, clock
         self.backlight = backlight
         self.asleep, self.no_sleep = False, False
+        self.trouble = ""  # the last error of the power control, so that it is told once
         self.shown: object = None
         self.cover_id, self.cover, self.cover_tried = "", b"", 0.0
         self.data: dict | None = None
@@ -145,10 +151,13 @@ class Screen:
         try:
             self.display.power(not sleep)
         except OSError as exc:
-            print(f"the display cannot be put to sleep: {exc}", flush=True)
-            self.no_sleep = True
+            text = f"the display cannot be {'put to sleep' if sleep else 'woken'}: {exc}"
+            if text != self.trouble:
+                tell(text, True)
+            self.trouble, self.no_sleep = text, True
             return False
-        self.asleep, self.saver, self.shown = sleep, None, None
+        self.asleep, self.saver, self.shown, self.trouble = sleep, None, None, ""
+        tell("the monitor is put to sleep" if sleep else "the monitor is awake again")
         if not sleep and self.backlight:
             self.backlight.asked = None  # ask again: some monitors forget while asleep
         return sleep
@@ -185,7 +194,7 @@ def run(url: str, card: str, connector: str) -> int:
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     ddc = panel.Ddc(card, connector)
-    screen = Screen(display, url, backlight=panel.Backlight(ddc, _backlight_note()))
+    screen = Screen(display, url, backlight=panel.Backlight(ddc, _backlight_note(), tell))
     asked, last = -1e9, time.monotonic()
     try:
         while not stop:

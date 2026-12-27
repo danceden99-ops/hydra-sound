@@ -65,7 +65,19 @@ Leaving a movie profile returns to the music rules. A monitor that is playing th
 [display] HDMI status screen: not active (no display plugged in). Memory: 472 of 8062 MB used, 530 MB while it was on.
 ```
 
-The first line is written when Hydra starts without a display. The second comes about 20 seconds after the picture appears. The numbers here are examples. A downloaded log also has one line at the top with the state at that moment.
+The first line is written when Hydra starts without a display. The second comes about 20 seconds after the picture appears. The numbers here are examples. A downloaded log also has two lines at the top with the state and the screen settings at that moment.
+
+Every change of the screen is written once, with the reason. So a movie can be followed from start to sleep:
+
+```
+[display] Screen: bright (movie profile started)
+[display] Screen: bright -> dim (movie timer, 2 minutes after: movie profile started)
+[display] HDMI-A-1: backlight: asked for 3 of 100 (50% of the bright picture), the monitor reports 3
+[display] Screen: dim -> sleep (movie timer, 7 minutes after: movie profile started)
+[display] HDMI-A-1: the monitor is put to sleep
+```
+
+"Screen" lines are what Hydra decided. Lines with the socket's name (HDMI-A-1) are what was done on the monitor, or why it failed. The backlight lines show the level that was asked for and the one the monitor reports afterwards. A monitor that does not answer over DDC/CI is named once. Changed screen settings are written with their old and new values. These lines are only written on the box that has the display, except the settings.
 
 ## If the display stays dark
 

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
 from app.config import HydraConfig
-from app.kiosk import display, looks, panel, rest
+from app.kiosk import display, looks, panel, rest, source, status, supervisor
 from PIL import Image
 
 
@@ -212,3 +214,194 @@ def test_the_page_answers(tmp_path, monkeypatch) -> None:
         assert client.get("/api/kiosk/screen").json()["panel"]["look"] == "grey"
         assert client.post("/api/kiosk/try", json={"look": "pink"}).status_code == 422
         assert client.get("/api/kiosk/preview.png", params={"look": "warm"}).content.startswith(b"\x89PNG")
+
+
+# ------------------------------------------------------------------ the log
+
+
+@pytest.fixture
+def box(monkeypatch, caplog):
+    """A box whose display is on, with a clock that the test moves. ``tick`` asks as often as the display does."""
+    caplog.set_level(logging.INFO)
+    cfg, clock = HydraConfig(), Clock()
+    cfg.profiles.enabled = True
+    stream = SimpleNamespace(active_source=None, state="idle")
+    state = SimpleNamespace(
+        config_store=SimpleNamespace(get=lambda: cfg), orchestrator=SimpleNamespace(locked_by="", stream=stream),
+        kiosk_rest=rest.Rest(clock), kiosk_display=SimpleNamespace(run_shown=1),
+    )  # fmt: skip
+    main: list = [None]
+    monkeypatch.setattr(source, "main_box", lambda *_a: main[0])
+    peak: list = [None]
+
+    async def level():
+        return peak[0]
+
+    monkeypatch.setattr(status, "line_peak_db", level)
+
+    def tick(seconds: int = 1, answer: dict | None = None) -> list[str]:
+        async def go() -> None:
+            for i in range(seconds):
+                clock.t += 1
+                if i % 5 == 0:
+                    await rest.keep_time(state)
+                await rest.update(state, answer)
+
+        asyncio.run(go())
+        found = [r.getMessage().removeprefix("[display] ") for r in caplog.records]
+        caplog.clear()
+        return found
+
+    return SimpleNamespace(cfg=cfg, state=state, stream=stream, rest=state.kiosk_rest, main=main, peak=peak, tick=tick)
+
+
+def test_the_log_shows_a_movie_from_start_to_sleep(box) -> None:
+    assert box.tick() == ["Screen: bright (Hydra started)"]
+    box.stream.active_source, box.stream.state = "usb_input", "playing"
+    box.peak[0] = -20.0
+    assert box.tick(100) == []  # asked a hundred times, nothing changed
+    box.cfg.profiles.active_id = "home_theater"
+    assert box.tick() == ["Screen: bright (movie profile started)"]
+    assert box.tick(118) == []
+    assert box.tick(3) == ["Screen: bright -> dim (movie timer, 2 minutes after: movie profile started)"]
+    assert box.tick(296) == []
+    assert box.tick(5) == ["Screen: dim -> sleep (movie timer, 7 minutes after: movie profile started)"]
+    assert box.tick(3600) == []
+    box.cfg.volume.current_volume += 5
+    assert box.tick(5) == []
+    box.cfg.dba.rear_delay_ms += 1
+    assert box.tick(5) == ["Screen: sleep -> bright (setting changed)"]
+    box.rest.touch()
+    assert box.tick(130) == ["Screen: bright -> dim (movie timer, 2 minutes after: web page used)"]
+    box.cfg.profiles.active_id = "music"
+    assert box.tick(5) == ["Screen: dim -> bright (movie profile ended)"]
+
+
+def test_the_log_gives_the_reason_in_music(box) -> None:
+    box.tick()
+    assert box.tick(601) == ["Screen: bright -> sleep (idle timeout, 10 minutes after: Hydra started)"]
+    box.stream.active_source, box.stream.state = "spotify", "playing"
+    assert box.tick(900) == ["Screen: sleep -> bright (music playing)"]
+    box.stream.state = "paused"
+    assert box.tick(1000) == ["Screen: bright -> sleep (idle timeout, 10 minutes after: music playing)"]
+    box.stream.active_source, box.stream.state, box.peak[0] = "usb_input", "playing", -90.0
+    assert box.tick(20) == []
+    box.peak[0] = -20.0
+    assert box.tick(20) == ["Screen: sleep -> bright (line input)"]
+    box.peak[0] = -90.0
+    assert len(box.tick(700)) == 1
+    box.rest.touch()
+    assert box.tick(5) == ["Screen: sleep -> bright (web page used)"]
+    box.rest.try_out({"stage": "dim", "look": "warm", "backlight": 0, "dim_backlight": 50}, 30)
+    assert box.tick(40) == ["Screen: bright -> dim (try-out button)", "Screen: dim -> bright (try-out ended; web page used)"]
+    box.cfg.audio.device_name, box.stream.state = "vc4-hdmi-0", "idle"
+    box.tick(700)
+    box.stream.state = "playing"  # a silent line input keeps the HDMI sound open
+    assert box.tick(3) == ["Screen: sleep -> bright (sound plays over HDMI)"]
+
+
+def test_the_log_of_a_follower_and_of_a_box_without_a_display(box) -> None:
+    box.main[0] = ("the master", "http://x")
+    heard, gone = {"mode": "status", "browsed_s": rest.LONG_AGO}, {"mode": "message"}
+    box.stream.active_source, box.stream.state, box.peak[0] = "aes67", "playing", -30.0
+    assert box.tick(5, heard) == ["Screen: bright (sound playing)"]
+    box.peak[0] = -120.0
+    assert box.tick(70, heard) == ["Screen: bright -> sleep (sound stopped, 1 minute ago)"]
+    assert box.tick(5, gone) == ["Screen: sleep -> bright (main box unreachable)"]
+    assert box.tick(700, gone) == ["Screen: bright -> sleep (sound stopped, 10 minutes ago, main box unreachable)"]
+    assert box.tick(5, heard | {"browsed_s": 3}) == ["Screen: sleep -> bright (the main box's web page used)"]
+    # Unplugged: silent. Plugged in again: the state once more.
+    box.state.kiosk_display.run_shown = 0
+    assert box.tick(200, heard) == [] and "state: no display is on" in box.rest.summary(box.cfg)
+    box.state.kiosk_display.run_shown = 2
+    assert len(box.tick(5, heard)) == 1
+
+
+def test_the_log_shows_new_settings_with_their_values(box) -> None:
+    from app.audio.alsa import list_audio_devices  # noqa: F401  (the header reads it)
+    from app.system.logheader import build_log_header
+
+    box.tick()
+    box.cfg.system.screen_dim_look, box.cfg.system.screen_backlight = "grey", 80
+    assert box.tick(10) == ["Screen settings: screen_dim_look warm -> grey, screen_backlight 0 (as set on the monitor) -> 80%"]
+    box.cfg.system.screen_sleep = False
+    assert box.tick(10) == ["Screen settings: screen_sleep on -> off"]
+    assert box.tick(700) == ["Screen: bright -> sleep (switched off in the settings: the moving sentence) (idle timeout, 10 minutes after: Hydra started)"]
+    head = build_log_header(box.cfg, {}, {}, {}, status_screen="active", screen_state=box.rest.summary(box.cfg))
+    at = head.index("# hdmi status screen: active")
+    assert head[at + 1].startswith("#   screen settings: status_display on, screen_sleep off, screen_dim_look grey, screen_dim_backlight 50%, screen_backlight 80% | state: sleep")
+
+
+def test_the_display_program_tells_what_the_monitor_did(tmp_path, capsys) -> None:
+    monitor = Monitor()
+    screen = display.Screen(monitor, "http://x", backlight=panel.Backlight(monitor, tmp_path / "note", display.tell))
+
+    def show(stage: str) -> list[str]:
+        screen.data = {"v": 1, "mode": "message", "name": "", "title": "t", "detail": "", "saver": False, "saver_text": "quiet",
+                       "panel": {"stage": stage, "sleep": True, "look": "warm", "backlight": 0, "dim_backlight": 50}}  # fmt: skip
+        for _ in range(8):
+            screen.paint()
+        return capsys.readouterr().out.splitlines()
+
+    assert show("bright") == []  # its own level already
+    assert show("dim") == ["event: backlight: asked for 3 of 100 (50% of the bright picture), the monitor reports 3"]
+    assert show("sleep") == ["event: the monitor is put to sleep"]
+    assert show("bright") == ["event: the monitor is awake again", "event: backlight: asked for 6 of 100 (the monitor's own level is back), the monitor reports 6"]
+    show("dim")
+    screen.wake()
+    assert capsys.readouterr().out.splitlines() == ["event: backlight: asked for 6 (the monitor's own level is back), the monitor reports 6"]
+
+    monitor.write = lambda *_a: None  # it answers and does nothing
+    assert show("dim") == ["problem: backlight: asked for 3 of 100 (50% of the bright picture), the monitor reports 6"]
+    monitor.read = lambda *_a: None
+    assert show("bright") == ["problem: the monitor does not answer over DDC/CI, so its backlight stays as it is"]
+
+    def broken(_on: bool) -> None:
+        raise OSError("no power control")
+
+    monitor.power = broken
+    assert show("sleep") == ["problem: the display cannot be put to sleep: no power control"]
+    assert show("sleep") == []
+
+
+def test_a_monitor_that_cannot_be_woken_is_told_once(capsys) -> None:
+    monitor = Monitor()
+    screen = display.Screen(monitor, "http://x")
+    screen._power(True)
+
+    def broken(_on: bool) -> None:
+        raise OSError("stuck")
+
+    monitor.power = broken
+    for _ in range(5):
+        screen._power(False)
+    assert capsys.readouterr().out.splitlines() == ["event: the monitor is put to sleep", "problem: the display cannot be woken: stuck"]
+
+
+def test_what_the_program_tells_goes_to_the_log(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    code = "print('showing 1920x1080');print('event: the monitor is put to sleep');print('problem: the display cannot be woken: no');print('error: It broke.');raise SystemExit(4)"
+
+    async def go() -> supervisor.DisplaySupervisor:
+        sup = supervisor.DisplaySupervisor()
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-c", code, stdout=asyncio.subprocess.PIPE)
+        await sup._read(proc, {"name": "HDMI-A-1", "card": "card1"})
+        return sup
+
+    sup = asyncio.run(go())
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("INFO", "[display] HDMI-A-1 shows the status screen (1920x1080)"),
+        ("INFO", "[display] HDMI-A-1: the monitor is put to sleep"),
+        ("WARNING", "[display] HDMI-A-1: the display cannot be woken: no"),
+        ("WARNING", "[display] HDMI-A-1: It broke. Next try in 5 s."),
+    ]
+    assert sup.error == "It broke."
+
+
+def test_the_display_program_stays_small() -> None:
+    """It runs next to the music on boxes with 1 GB."""
+    import subprocess
+
+    code = "import sys\nimport app.kiosk.display, app.kiosk.panel, app.kiosk.drm\nprint([m for m in ('app.config', 'pydantic', 'numpy', 'httpx', 'fastapi') if m in sys.modules])"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=supervisor.BACKEND, env=supervisor._env())
+    assert out.stdout.strip() == "[]"

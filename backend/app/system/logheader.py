@@ -80,6 +80,7 @@ def build_log_header(
     pi_model: str = "",
     now: datetime | None = None,
     status_screen: str = "",
+    screen_state: str = "",
 ) -> list[str]:
     """Lines (each starting with '# ') describing the system the log came from."""
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
@@ -107,6 +108,8 @@ def build_log_header(
     ]
     if status_screen:
         lines.append(f"# hdmi status screen: {status_screen}")
+    if screen_state:
+        lines.append(f"#   screen settings: {screen_state}")
     try:
         from app.audio.alsa import list_audio_devices, list_capture_devices
 

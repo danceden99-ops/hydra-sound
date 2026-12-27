@@ -68,6 +68,7 @@ class DisplaySupervisor:
         self._not_before = 0.0
         self._looked = False
         self._shown = False  # a picture was there and its end is not in the log yet
+        self._starts = 0  # pictures since Hydra started
         self._picture = ""  # its size, "1920x1080"
         self._on_mb: int | None = None  # memory in use while it ran
         self._report: tuple[float, str] | None = None  # when to write the memory line, and why it is off ("": it is on)
@@ -126,6 +127,11 @@ class DisplaySupervisor:
     def running(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
 
+    @property
+    def run_shown(self) -> int:
+        """The number of the start that shows a picture now, or 0."""
+        return self._starts if self.running and self._shown else 0
+
     async def run(self, state) -> None:
         try:
             while True:
@@ -177,10 +183,13 @@ class DisplaySupervisor:
         async for raw in proc.stdout:
             text = raw.decode(errors="replace").strip()
             if text.startswith("showing "):
-                self._fails, self._shown = 0, True
+                self._fails, self._shown, self._starts = 0, True, self._starts + 1
                 self._picture = text.removeprefix("showing ")
                 self._report = (asyncio.get_running_loop().time() + MEASURE_ON_S, "")
                 logger.info("[display] %s shows the status screen (%s)", socket["name"], self._picture)
+            elif text.startswith(("event: ", "problem: ")):  # what it did, not why it ended
+                kind, _, what = text.partition(": ")
+                logger.log(logging.WARNING if kind == "problem" else logging.INFO, "[display] %s: %s", socket["name"], what[:200])
             elif text:
                 last = text
         code = await proc.wait()
