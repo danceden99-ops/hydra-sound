@@ -111,6 +111,13 @@ async def has_sound(state, main: bool) -> bool:
     return peak is None or peak > status.SOUND_DBFS
 
 
+async def keep_time(state) -> None:
+    """The main box's timers run also while no display asks. A follower's need no such help, and must
+    not be fed an old answer from the main box."""
+    if source.main_box(state, state.config_store.get()) is None:
+        await update(state)
+
+
 async def update(state, answer: dict | None = None) -> dict:
     """The panel block for this box's display. ``answer``: what the main box said, if this is not it."""
     cfg: HydraConfig = state.config_store.get()
