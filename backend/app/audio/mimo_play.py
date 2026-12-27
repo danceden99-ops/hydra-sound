@@ -87,6 +87,26 @@ def active(cfg: HydraConfig, input_id: str) -> MimoConfig | None:
     return cfg.mimo
 
 
+def with_room_eq(cfg: HydraConfig, m: MimoConfig) -> HydraConfig:
+    """The settings with the Room EQ that was chosen for MIMO-EQ. A preset that is gone counts as "off":
+    one that was made for the normal tuning would be wrong in the bass."""
+    if not m.room_eq:
+        return cfg
+    known, outputs = {p.id for p in cfg.eq_presets}, []
+    for b in cfg.outputs:
+        if chosen := m.room_eq.get(b.id):
+            on = chosen in known
+            b = b.model_copy(update={"eq_enabled": on, "eq_preset_id": chosen if on else b.eq_preset_id})
+        outputs.append(b)
+    return cfg.model_copy(update={"outputs": outputs})
+
+
+def as_played(cfg: HydraConfig, input_id: str) -> HydraConfig:
+    """The settings with the Room EQ that this input gets now."""
+    m = active(cfg, input_id)
+    return with_room_eq(cfg, m) if m else cfg
+
+
 def bare(bus: OutputBusConfig) -> OutputBusConfig:
     """A filtered output without what its filters do: only what the speaker itself needs is left, and the
     wide low-pass it was measured with."""

@@ -16,8 +16,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.audio import mimo_play, path_view, profiles
 from app.audio import multichannel as mc
-from app.audio import path_view, profiles
 from app.audio.camilladsp import CAMILLA_WS_PORT
 from app.config import HydraConfig
 from app.network.cluster import get_unit_name
@@ -241,7 +241,7 @@ def build(state, health: dict) -> dict:
     broken = rear_silent or not boxes[0]["ok"]
     nodes = [
         {"title": "Source", "line": SHORT.get(source, source or "None"), "detail": _format(s, "incoming") if source else "", "tone": "on" if s.state == "playing" and source else ""},
-        eq_node(cfg, source, dsp),
+        eq_node(mimo_play.as_played(cfg, "input_b" if line else "input_a") if cfg.multichannel.enabled else cfg, source, dsp),
         {
             "title": "Volume",
             "line": "Muted" if vol.muted else level if vol.mode != "disabled" else "Not used",

@@ -249,9 +249,27 @@ class MimoFind(BaseModel):
 
 @router.post("/mimo/find")
 async def mimo_find(body: MimoFind, request: Request) -> dict:
-    s = _session(request)
-    result = await _do(asyncio.to_thread(s.mimo_find, body.use, body.lead_ms, body.strength, body.bass_db))
-    return {"result": result, "view": s.view(_page(request))}
+    """Starts the search. How far it is, and what it found, is in the view."""
+    return await _call(request, sessions.Session.mimo_start, body.use, body.lead_ms, body.strength, body.bass_db)
+
+
+@router.post("/mimo/cancel")
+async def mimo_cancel(request: Request) -> dict:
+    return await _call(request, sessions.Session.mimo_cancel)
+
+
+class MimoRoomEq(BaseModel):
+    room_eq: dict[str, str] = Field(max_length=16)  # output -> "", "off" or a preset
+
+
+@router.post("/mimo/room-eq")
+async def mimo_room_eq(body: MimoRoomEq, request: Request) -> dict:
+    return await _call(request, sessions.Session.mimo_room_eq, body.room_eq)
+
+
+@router.post("/mimo/check")
+async def mimo_check(request: Request) -> dict:
+    return await _sound(request, sessions.Session.mimo_check)
 
 
 class MimoSwitch(Sure):
@@ -314,3 +332,14 @@ class RewMains(Rew):
 @router.post("/rew/mains")
 async def rew_mains(body: RewMains, request: Request) -> dict:
     return await _call(request, sessions.Session.add_mains, body.rew_url, body.left, body.right, body.sub, body.target, body.position, body.sub2, body.target2)
+
+
+@router.post("/rew/find")
+async def rew_find(body: Rew, request: Request) -> dict:
+    """Which sweeps of the main speakers REW has for each microphone place, by their names."""
+    return await _call(request, sessions.Session.rew_find, body.rew_url)
+
+
+@router.post("/rew/mains-all")
+async def rew_mains_all(body: Rew, request: Request) -> dict:
+    return await _call(request, sessions.Session.add_all_mains, body.rew_url)

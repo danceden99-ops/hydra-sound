@@ -673,6 +673,19 @@ class Sweeps:
     async def _copy(self, uuid: str) -> dict | None:
         return await asyncio.to_thread(self._link.stored, uuid) if self._link else None
 
+    async def list_measurements(self) -> list[dict[str, Any]]:
+        """Names of all sweeps, the newest last: what REW has open, and before that Hydra's own copies of others."""
+        link = self._link
+        kept = [{"uuid": u, "title": e.get("title") or ""} for u, e in (link.sweeps.items() if link else ()) if e.get("stored") and u not in link.removed]
+        try:
+            rows = await self._rew.list_measurements()
+        except httpx.HTTPError:
+            if not kept:
+                raise
+            return kept  # REW is closed; the copies are enough
+        there = {str(r.get("uuid")) for r in rows}
+        return [*(k for k in kept if k["uuid"] not in there), *rows]
+
     async def get_impulse_response(self, uuid: str) -> dict[str, Any]:
         copy = await self._copy(uuid)
         return copy["ir"] if copy else await self._rew.get_impulse_response(uuid)

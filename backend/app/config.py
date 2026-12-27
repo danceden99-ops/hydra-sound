@@ -980,6 +980,9 @@ class MimoConfig(BaseModel):
     enabled: bool = False
     filters: list[MimoFilter] = Field(default_factory=list, max_length=16)
     lead_ms: float = Field(default=0.0, ge=0.0, le=100.0)  # how much later everything else plays
+    # Room EQ while the filters play: output id -> "off" or a preset's id. An output that is not named
+    # keeps its own. Whenever the normal tuning plays, so does the normal Room EQ.
+    room_eq: dict[str, str] = Field(default_factory=dict, max_length=16)
     sample_rate: int = 96000
     sound_id: str = ""  # the settings the filters were made for
     made_at: str = ""

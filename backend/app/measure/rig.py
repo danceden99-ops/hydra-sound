@@ -173,10 +173,11 @@ class Watch(_Pair):
 
 
 class Rig(_Pair):
-    def __init__(self, plan: Plan, cfg, folder: Path, as_set: bool = False, launch=None) -> None:
+    def __init__(self, plan: Plan, cfg, folder: Path, as_set: bool = False, launch=None, mimo: bool = False) -> None:
         super().__init__(plan, launch)
         self.folder = folder
-        self.config = test_config(cfg, plan, as_set)
+        self.mimo = mimo
+        self.config = test_config(cfg, plan, as_set, mimo)
         self.common_db = common_gain_db(self.config, plan)
         self.max_drive_db = max_drive_db(cfg)
         self.ceiling_db = self.config["filters"]["measure_ceiling"]["parameters"]["clip_limit"]
@@ -396,6 +397,15 @@ class Rig(_Pair):
         t = np.arange(round(0.25 * self.plan.rate)) / self.plan.rate
         tone = np.sin(2 * np.pi * 50 * t) * np.sin(np.pi * t / t[-1]) ** 2
         recorded = {r: i for i, r in enumerate(self.plan.record) if r != "Off"}
+        if self.mimo:  # every sub plays both sides, so only this is known: something plays, and no main speaker
+            subs = [recorded[f"PCM {t.channels[0] + 1}"] for t in self.plan.targets if t.id != REAR and f"PCM {t.channels[0] + 1}" in recorded]
+            for name, carrier in zip(("left", "right"), self.plan.targets, strict=False):
+                self.quiet(0.6)
+                rec, _start = self.play({carrier.id: sw.amplitude(-72)}, tone, tail_s=0.4)
+                if subs and np.abs(rec[:, subs].astype(np.int64)).max() / FULL < sw.amplitude(-72 + self.common_db - 40):
+                    self.kill(f"The silent check found no signal on any subwoofer for the {name} side.")
+                    raise Halted(self.reason)
+            return
         for target in self.plan.targets:
             self.quiet(0.3)  # delays and EQ let the last tone ring on
             rec, _start = self.play({target.id: sw.amplitude(-72)}, tone, tail_s=0.15)

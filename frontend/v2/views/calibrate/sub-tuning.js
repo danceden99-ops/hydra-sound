@@ -25,6 +25,7 @@ export function mount(el) {
   let ownSubs = true; // a movie profile gets its own polarity, left/right delays and EQ cuts
   const spotAsk = { target: "", name: "", position: "seat" };
   let spotOpen = false;
+  let rewAll = null; // what "Look in REW" or "Add all places" said
   const mimoAsk = { use: null, lead: "30", strength: "normal", bass: "0" }; // step 8; use null: every sub
   let seats = ""; // "main" or "two"; "": two for movies, once the second seat is measured
   let profile = "";
@@ -126,8 +127,9 @@ export function mount(el) {
     if (room?.revision !== view.room) loadRoom(view.room).then((found) => { if (!gone && found !== room) { room = found; draw(); } }).catch(() => {});
     part("spot", [s === "sweeping", free(), view.spots, view.targets, view.stale, view.positions.map((p) => p.done)], spots);
     part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
-    part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent, view.mains, view.mains_old, view.mains_before_sweeps, view.positions.map((p) => p.place?.name), view.profiles], rew);
-    part("mimo", [s, view.mimo, view.positions.map((p) => [p.done, p.place?.name])], mimoEq);
+    part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent, view.mains, view.mains_old, view.mains_before_sweeps, view.positions.map((p) => p.place?.name), view.profiles, view.rew_names], rew);
+    part("mimo", [s, { ...view.mimo, search: view.mimo?.search && (view.mimo.search.error || "runs") }, view.positions.map((p) => [p.done, p.place?.name])], mimoEq);
+    searchProgress();
     meter();
   }
 
@@ -556,6 +558,8 @@ export function mount(el) {
     );
   }
 
+  const redrawRew = () => { delete drawn.rew; draw(); };
+
   /** Which sweeps of the main speakers Hydra needs, how to take them, and where to hand them over. */
   function mainsGuide(url) {
     const measured = view.positions.filter((p) => p.done && p.id !== "check");
@@ -595,7 +599,24 @@ export function mount(el) {
         "The microphone exactly where it stood for Hydra\u2019s own sweeps of that place. Best: take these right after them, without moving it. Press Resume music first (it switches 48V off), then move only the microphone\u2019s plug.",
         "Turn the tweeter amplifier off again before the next Hydra sweeps.",
       ].map((t) => h("li", {}, t))),
-      h("h4", {}, "Hand them over"),
+      h("h4", {}, "All places at once, by name"),
+      h("p", {}, "Give each sweep in REW the name from this table. Then Hydra finds them all by itself, so you can do every place first and press one button at the end. Capital letters do not matter, and a take number at the end (t1, t2) is fine. Of two sweeps with the same name the newer one counts."),
+      h("table", { class: "lt-results", id: "st-rew-names" }, h("thead", {}, h("tr", {}, ["Microphone at", "Names in REW", ""].map((t) => h("th", {}, t)))), h("tbody", {}, view.rew_names.map((p) => {
+        const got = rewAll?.places?.find((q) => q.position === p.position);
+        const done = rewAll?.rows?.find((q) => q.position === p.position);
+        return h("tr", { dataset: { names: p.position } }, h("td", {}, p.name[0].toUpperCase() + p.name.slice(1)), h("td", {}, p.names.map((n) => h("div", {}, h("code", {}, n), got ? (got.missing.includes(n) ? " \u2013 missing" : " \u2713") : ""))), h("td", {}, done ? `${done.ok ? "Added. " : "Not added. "}${done.text}` : got ? (got.ready ? (got.missing.length ? "Can be added, but not good enough for MIMO-EQ" : "Complete") : "Not complete") : ""));
+      }))),
+      h("div", { class: "btnrow" },
+        button("Look in REW", async () => { const res = await act("rew/find", { rew_url: url() }); if (res) { rewAll = { places: res.places }; redrawRew(); } }, { id: "st-rew-find", off: !view.rew_names.length }),
+        button("Add all places", async () => {
+          const res = await act("rew/mains-all", { rew_url: url() });
+          if (!res) return;
+          rewAll = { rows: res.rows };
+          redrawRew();
+          const n = res.rows.filter((r) => r.ok).length;
+          toast(`${n} of ${res.rows.length} places added.${res.ok ? "" : " The table says why the others were not."}`, res.ok ? "info" : "error");
+        }, { id: "st-rew-all", primary: true, off: !view.rew_names.length })),
+      h("h4", {}, "Or one place by hand"),
       h("div", { class: "fields" },
         field("Microphone was at", h("select", { id: "st-rew-at", onchange: (e) => { mainsAt = e.target.value; for (const id of ["left", "right", "sub", "sub2"]) { selects[id].dataset.picked = ""; selects[id].value = ""; } fillMains(); delete drawn.rew; draw(); } }, measured.map((p) => h("option", { value: p.id, selected: p.id === mainsAt }, placeName(p))))),
         sweepField("1. Left main speaker", selects.left, connector, () => ({ speaker: "left_main", fir: false, ...labelFor() })),
@@ -617,6 +638,7 @@ export function mount(el) {
     const m = view.mimo;
     if (!m) return null;
     const idle = !["sweeping", "starting", "ending", "noise"].includes(view.stage);
+    const searching = m.search && !m.search.error;
     const use = () => mimoAsk.use || m.outputs.map((o) => o.id);
     const r = m.result;
     const good = m.places.filter((p) => p.done && !p.problem).length;
@@ -644,8 +666,11 @@ export function mount(el) {
         pick("st-mimo-strength", "How strongly", "strength", [["gentle", "Gentle"], ["normal", "Normal"], ["strong", "Strong"]]),
         pick("st-mimo-lead", "Main speakers play later by", "lead", [["15", "15 ms"], ["30", "30 ms"], ["50", "50 ms"]]),
         pick("st-mimo-bass", "Bass level", "bass", [["-3", "3 dB less than now"], ["0", "As now"], ["3", "3 dB more than now"]])),
-      h("p", { class: "muted small" }, "Finding them takes a few minutes with many places: Hydra also finds them once without each place, to test them there."),
-      h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the filters", () => act("mimo/find", { use: use(), strength: mimoAsk.strength, lead_ms: Number(mimoAsk.lead), bass_db: Number(mimoAsk.bass) }), { id: "st-mimo-find", primary: !r, off: !idle || Boolean(m.problem) })),
+      h("p", { class: "muted small" }, "This takes some minutes with many places, because Hydra also finds the filters once without each place, to test them there. Music can go on playing, and you can leave this page."),
+      searching
+        ? h("div", { id: "st-mimo-search" }, h("progress", { id: "st-mimo-bar", max: 1, value: 0, "aria-label": "Finding the filters" }), h("p", { class: "small", id: "st-mimo-how-far", role: "status" }, ""), h("div", { class: "btnrow" }, button("Cancel", () => act("mimo/cancel"), { id: "st-mimo-cancel" })))
+        : h("div", { class: "btnrow" }, button("Find the filters", () => act("mimo/find", { use: use(), strength: mimoAsk.strength, lead_ms: Number(mimoAsk.lead), bass_db: Number(mimoAsk.bass) }), { id: "st-mimo-find", primary: !r, off: !idle || Boolean(m.problem) })),
+      m.search?.error ? h("p", { class: "note bad", id: "st-mimo-failed" }, `The search did not finish: ${m.search.error}`) : null,
       r
         ? [
             r.warnings.map((w) => h("p", { class: "note warn" }, w)),
@@ -663,8 +688,53 @@ export function mount(el) {
             button(isNew ? "Use these filters" : "MIMO-EQ on", () => turn(true), { id: "st-mimo-on", primary: Boolean(isNew), off: !idle || (isNew ? m.result_old || r.better === false : m.on) }),
             button("Normal tuning", () => turn(false), { id: "st-mimo-off", off: !idle || !m.on }),
             h("span", { class: "muted small" }, "Switch between the two while music plays to compare them. One can be a little louder; Hydra asks first when it would be more than 1 dB."))
-        : null
+        : null,
+      m.made || r ? checkFilters(m) : null,
+      m.made || r ? mimoRoomEq(m, idle) : null
     );
+  }
+
+  /** The search tells how far it is twice a second; only these two are changed then. */
+  function searchProgress() {
+    const s = view.mimo?.search;
+    const bar = document.getElementById("st-mimo-bar");
+    if (!s || s.error || !bar) return;
+    bar.value = s.done;
+    const left = s.done > 0.05 ? Math.round((s.seconds * (1 - s.done)) / s.done) : null;
+    const time = (n) => (n < 90 ? `${n} s` : `${Math.round(n / 60)} min`);
+    const what = !s.part ? "Getting ready" : s.part === 1 ? "Finding the filters" : `Testing without place ${s.part - 1} of ${s.parts - 1}`;
+    document.getElementById("st-mimo-how-far").textContent = `${what}. ${Math.round(s.done * 100)}% after ${time(s.seconds)}${left === null ? "" : `, about ${time(left)} to go`}.`;
+  }
+
+  /** All subs together through the real filters, against what was worked out. */
+  function checkFilters(m) {
+    const c = m.check;
+    const latest = m.result?.made_at || m.made_at;
+    return [
+      h("h4", {}, "Check the filters with a sweep"),
+      h("p", { class: "small" }, "Hydra plays the subwoofers through the real filter files and compares the main seat with what was worked out. The main speakers stay silent. It works before you switch MIMO-EQ on. The session must be open (step 1), and the microphone must stand where it stood for the main seat."),
+      h("div", { class: "btnrow" }, button("Check with a sweep", () => act("mimo/check"), { id: "st-mimo-check", off: view.stage !== "ready" || Boolean(m.check_problem) || Boolean(m.search && !m.search.error) })),
+      m.check_problem ? h("p", { class: "muted small", id: "st-mimo-check-problem" }, m.check_problem) : null,
+      c ? h("p", { class: c.matches ? "note" : "note warn", id: "st-mimo-check-result" }, `${c.made_at === latest ? "" : "Of older filters: "}${c.matches ? "It matches" : "It does not match"}: between 22 and 80 Hz the left sound is ${c.left.difference_db} dB and the right sound ${c.right.difference_db} dB from what was worked out. ${c.matches ? "" : "Was the microphone, a subwoofer or an amplifier\u2019s knob moved since the sweeps? Then measure again. If not, stay with the normal tuning."}`) : null,
+    ];
+  }
+
+  /** A Room EQ made for one tuning is wrong in the bass for the other. */
+  function mimoRoomEq(m, idle) {
+    return [
+      h("h4", {}, "Room EQ while MIMO-EQ plays"),
+      h("p", { class: "small" }, "A Room EQ made with the normal tuning does not fit the bass of MIMO-EQ. Make a second one with MIMO-EQ on, then choose it here. Hydra changes over by itself: the normal Room EQ comes back with the normal tuning, for movies and for the line input."),
+      h("div", { class: "fields", id: "st-mimo-room-eq" }, m.room_eq_outputs.map((o) => {
+        const now = m.room_eq[o.id] || "";
+        const gone_ = now && now !== "off" && !m.presets.some((p) => p.id === now);
+        const rows = [["", `Normal one (${o.normal || "off"})`], ["off", "Off"], ...m.presets.map((p) => [p.id, p.name]), ...(gone_ ? [[now, "Off: the chosen preset was deleted"]] : [])];
+        return h("label", { class: "field" }, h("span", { class: "field-label" }, o.name), h("select", { dataset: { roomEq: o.id }, disabled: !idle || sending, onchange: async (e) => {
+          const res = await act("mimo/room-eq", { room_eq: { [o.id]: e.target.value } });
+          if (res) toast(res.warning || "Saved.", res.warning ? "error" : "info");
+        } }, rows.map(([v, text]) => h("option", { value: v, selected: v === now }, text))));
+      })),
+      Object.values(m.room_eq).length === 0 && m.room_eq_outputs.some((o) => o.normal) ? h("p", { class: "note", id: "st-mimo-room-eq-note" }, "Until you have made one for MIMO-EQ, choose Off here for a fair comparison: your present Room EQ was made for the normal tuning.") : null,
+    ];
   }
 
   const onKey = (e) => {
@@ -678,7 +748,7 @@ export function mount(el) {
   let timer = null;
   const loop = async () => {
     await poll();
-    if (!gone) timer = setTimeout(loop, open() || view?.running ? 500 : 2000);
+    if (!gone) timer = setTimeout(loop, open() || view?.running || (view?.mimo?.search && !view.mimo.search.error) ? 500 : 2000);
   };
   timer = setTimeout(loop, 500);
   return () => {

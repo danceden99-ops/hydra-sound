@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.audio import interfaces, speaker
+from app.audio import interfaces, mimo_play, speaker
 from app.audio import multichannel as mc_mod
 from app.audio.camilladsp import (
     get_effective_max_volume,
@@ -209,10 +209,23 @@ def common_gain_db(config: dict, plan: Plan) -> float:
     return sum(float(config["filters"][f]["parameters"]["gain"]) for n in names if (f := f"{plan.anchor}_{n}") in config["filters"])
 
 
-def test_config(cfg: HydraConfig, plan: Plan, as_set: bool = False) -> dict:
+def _mimo_config(cfg: HydraConfig, plan: Plan) -> dict:
+    """What streamed music gets with the MIMO-EQ filters, without Room EQ."""
+    c = cfg.model_copy(deep=True)
+    c.mimo.enabled, c.mimo.room_eq = True, {}
+    for b in c.outputs:
+        b.eq_enabled = False
+    if why := mimo_play.problem(c):
+        raise ValueError(why)
+    return mc_mod.build_multichannel_camilladsp_config(c, "input_a", capture_rate=plan.rate)
+
+
+def test_config(cfg: HydraConfig, plan: Plan, as_set: bool = False, mimo: bool = False) -> dict:
     """CamillaDSP config of the test setup: raw samples on stdin, one input channel per sub.
 
-    ``as_set``: with the delays and polarity in use (for a check sweep), else ``neutral``.
+    ``as_set``: with the delays and polarity in use (for a check sweep), else ``neutral``. ``mimo``: with the
+    MIMO-EQ filters exactly as music gets them; then the first two sub channels carry a left and a right
+    signal for all subs together.
     """
     c = neutral(cfg, plan)
     if as_set:
@@ -221,16 +234,23 @@ def test_config(cfg: HydraConfig, plan: Plan, as_set: bool = False) -> dict:
             if b.id in plan.buses():
                 b.delay_ms, b.polarity_inverted = now.delay_ms, now.polarity_inverted
                 b.speaker_eq, b.xo_lowpass = now.speaker_eq.model_copy(deep=True), now.xo_lowpass.model_copy()
-    built = mc_mod.build_multichannel_camilladsp_config(c, "input_a", capture_rate=plan.rate)
+    built = _mimo_config(cfg, plan) if mimo else mc_mod.build_multichannel_camilladsp_config(c, "input_a", capture_rate=plan.rate)
     total = built["devices"]["playback"]["channels"]
     mapping = [{"dest": plan.ref_channel, "sources": [{"channel": 0, "gain": 0.0, "inverted": False}]}]
     if plan.aux_channel is not None:
         mapping.append({"dest": plan.aux_channel, "sources": [{"channel": 1, "gain": 0.0, "inverted": False}]})
-    for t in plan.targets:
-        mapping += [{"dest": ch, "sources": [{"channel": plan.input_of(t.id), "gain": 0.0, "inverted": False}]} for ch in t.channels]
+    wide = total
+    if mimo:
+        wide, subs = built["mixers"][mc_mod.MIXER]["channels"]["out"], {ch for t in plan.targets for ch in t.channels}
+        for m in built["mixers"][mc_mod.MIXER]["mapping"]:
+            if m["dest"] in subs or m["dest"] >= total:  # never a main speaker
+                mapping.append({"dest": m["dest"], "sources": [{**s, "channel": 2 + s["channel"]} for s in m["sources"]]})
+    else:
+        for t in plan.targets:
+            mapping += [{"dest": ch, "sources": [{"channel": plan.input_of(t.id), "gain": 0.0, "inverted": False}]} for ch in t.channels]
     if {m["dest"] for m in mapping} & set(plan.protected):
         raise ValueError("The test setup would reach a main speaker.")
-    built["mixers"][mc_mod.MIXER] = {"channels": {"in": plan.inputs, "out": total}, "mapping": mapping}
+    built["mixers"][mc_mod.MIXER] = {"channels": {"in": plan.inputs, "out": wide}, "mapping": mapping}
     for name in _DROP:
         built["filters"].pop(name, None)
     steps = []

@@ -398,6 +398,9 @@ def build_multichannel_camilladsp_config(
     """
     if input_id not in INPUTS:
         raise ValueError(f"unknown input {input_id!r}")
+    mimo = None if bridge else mimo_play.active(cfg, input_id)
+    if mimo:
+        cfg = mimo_play.with_room_eq(cfg, mimo)
     mc = cfg.multichannel
     master_dev: AudioOutputConfig = cfg.bus1.device
     master_vol = cfg.bus1.volume
@@ -443,7 +446,6 @@ def build_multichannel_camilladsp_config(
     lfe = lfe_channel(cfg, capture_device, capture_first, capture_channel_count) if bridge else None
     lfe_buses = {s.bus.id for s in slots if lfe is not None and s.bus.lfe and s.bus.crossover_role == "subwoofer" and s.bus.id in routed}
     mapping = []
-    mimo = None if bridge else mimo_play.active(cfg, input_id)
     filtered = {(f.output, f.side): f for f in mimo.filters} if mimo else {}
     in_mimo = {output for output, _side in filtered}
     for slot in slots:
