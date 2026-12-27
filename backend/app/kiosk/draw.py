@@ -148,53 +148,66 @@ def _mask(w: int, h: int, r: int) -> Image.Image:
 # ------------------------------------------------------------------ the screens
 
 
+# Made to be read from across a room (12 ft): the cover, the title and the volume come first.
+TOP, COVER, GAP = 82, 726, 54
+NUMBER = 264  # the volume's percent number
+VOLUME_Y = TOP + COVER - NUMBER * 0.36
+VOLUME_HALF = NUMBER * 0.4  # nothing else is drawn this far above and below it
+FAINT, MUTE_RED, MUTE_FAINT = "#4a5563", "#ff4d45", "#5c2422"  # faint: between two flashes
+
+
 def _header(p: Picture, s: dict) -> None:
-    p.round_box(X0, 82, 18, 18, 9, BLUE)
-    p.text(X0 + 36, 91, "Hydra Sound", 30, TEXT, BOLD)
+    p.round_box(X0, 38, 16, 16, 8, BLUE)
+    p.text(X0 + 32, 46, "Hydra Sound", 28, TEXT, BOLD)
     if s.get("profile"):
-        p.text(X1, 91, p.fit(f"{s['profile']} profile", 900, 30), 30, SOFT, right=True)
+        p.text(X1, 46, p.fit(f"{s['profile']} profile", 900, 28), 28, SOFT, right=True)
+
+
+def _beside(s: dict) -> int:
+    """Where the text begins: beside the cover, if there is one."""
+    return X0 + COVER + GAP if s.get("art") else X0
 
 
 def _now(p: Picture, s: dict, cover: bytes) -> None:
-    top, side = 174, 440
-    x = X0
-    if s.get("art"):
-        if not (cover and p.paste_cover(X0, top, side, cover)):
-            p.round_box(X0, top, side, side, 10, NO_COVER)
-        x = X0 + side + 64
+    x = _beside(s)
+    if s.get("art") and not (cover and p.paste_cover(X0, TOP, COVER, cover)):
+        p.round_box(X0, TOP, COVER, COVER, 10, NO_COVER)
     width = X1 - x
-    p.text(x, top + 20, p.fit(s["heading"], width, 32, MEDIUM), 32, GREEN_TEXT if s["state"] == "playing" else SOFT, MEDIUM)
+    p.text(x, TOP + 18, p.fit(s["heading"], width, 34, MEDIUM), 34, GREEN_TEXT if s["state"] == "playing" else SOFT, MEDIUM)
     # A long title gets two lines, and smaller letters if that is not enough.
-    size = 92 if s.get("art") else 124
+    size = 100 if s.get("art") else 132
     title = s["title"] or "Unknown title"
     if p.length(title, size, BOLD) > width:
-        size = 74
+        size = 80
     lines = p.wrap(title, width, size, BOLD, 2)
-    y = top + 64 + size * 0.55
+    y = TOP + 62 + size * 0.55
     for line in lines:
         p.text(x, y, line, size, TEXT, BOLD)
         y += size * 1.12
-    y += 4 - size * 0.55 + 25
+    y += 34 - size * 0.55
     if s.get("artist"):
-        p.text(x, y, p.fit(s["artist"], width, 50), 50, TEXT)
-        y += 58
-    if s.get("album") and y < top + 335:
-        p.text(x, y, p.fit(s["album"], width, 36), 36, SOFT)
-    v = s.get("volume")
-    if v:
-        mid = top + side - 24
-        p.text(x, mid, v["label"], 32, SOFT)
-        a = x + p.length(v["label"], 32) + 32
-        shown = "Muted" if v["muted"] else f"{v['percent']}%"
-        b = X1 - max(p.length(shown, 64, BOLD), p.length("100%", 64, BOLD)) - 32
-        p.round_box(a, mid - 8, b - a, 16, 8, TRACK)
-        if v["percent"] > 0:
-            p.round_box(a, mid - 8, max(16, (b - a) * min(100, v["percent"]) / 100), 16, 8, SOFT if v["muted"] else BLUE)
-        p.text(X1, mid, shown, 64, TEXT, BOLD, right=True)
+        p.text(x, y, p.fit(s["artist"], width, 58), 58, TEXT)
+        y += 66
+    if s.get("album"):
+        p.text(x, y, p.fit(s["album"], width, 42), 42, SOFT)
+
+
+def _volume(p: Picture, s: dict, lit: bool = True) -> None:
+    v, x = s.get("volume"), _beside(s)
+    if not v:
+        return
+    size, shown = (NUMBER * 0.84, "MUTE") if v["muted"] else (NUMBER, f"{v['percent']}%")
+    bright, faint = (MUTE_RED, MUTE_FAINT) if v["muted"] else (TEXT, FAINT)
+    b = X1 - max(p.length(shown, size, BOLD), p.length("88%", NUMBER, BOLD)) - 40
+    p.text(x, VOLUME_Y - 60, p.fit(v["label"], b - x, 34), 34, SOFT)
+    p.round_box(x, VOLUME_Y - 18, b - x, 36, 18, TRACK)
+    if v["percent"] > 0:
+        p.round_box(x, VOLUME_Y - 18, max(36, (b - x) * min(100, v["percent"]) / 100), 36, 18, SOFT if v["muted"] else BLUE)
+    p.text(X1, VOLUME_Y, shown, size, bright if lit else faint, BOLD, right=True)
 
 
 def _flow(p: Picture, s: dict) -> None:
-    top, height, arrow = 684, 184, 72
+    top, height, arrow = 830, 104, 60
     nodes = s["nodes"]
     share = [1.0, 1.35, 0.72, 1.35][: len(nodes)]
     unit = (X1 - X0 - arrow * (len(nodes) - 1)) / sum(share)
@@ -203,15 +216,15 @@ def _flow(p: Picture, s: dict) -> None:
         w = unit * part
         p.round_box(x, top, w, height, 10, EDGE.get(n.get("tone", ""), EDGE[""]))
         p.round_box(x + 2.5, top + 2.5, w - 5, height - 5, 8, PANEL)
-        inner = w - 52
-        p.text(x + 26, top + 42, p.fit(n["title"], inner, 30), 30, SOFT)
-        size = 40 if p.length(n["line"], 40, BOLD) <= inner else 33
-        p.text(x + 26, top + 93, p.fit(n["line"], inner, size, BOLD), size, TEXT, BOLD)
-        size = 30 if p.length(n["detail"], 30) <= inner else 27
-        p.text(x + 26, top + 143, p.fit(n["detail"], inner, size), size, DETAIL)
+        inner = w - 40
+        p.text(x + 20, top + 22, p.fit(n["title"], inner, 21), 21, SOFT)
+        size = 28 if p.length(n["line"], 28, BOLD) <= inner else 24
+        p.text(x + 20, top + 52, p.fit(n["line"], inner, size, BOLD), size, TEXT, BOLD)
+        size = 21 if p.length(n["detail"], 21) <= inner else 19
+        p.text(x + 20, top + 82, p.fit(n["detail"], inner, size), size, DETAIL)
         x += w
         if i < len(nodes) - 1:
-            _arrow(p, x + 22, top + height / 2)
+            _arrow(p, x + 15, top + height / 2)
             x += arrow
 
 
@@ -226,8 +239,8 @@ def _arrow(p: Picture, x: float, y: float) -> None:
 
 
 def _footer(p: Picture, s: dict) -> None:
-    p.round_box(X0, 938, X1 - X0, 2, 1, LINE)
-    y, notice = 985, s["notice"]
+    p.round_box(X0, 962, X1 - X0, 2, 1, LINE)
+    y, notice = 1004, s["notice"]
     room = 680
     text = p.fit(notice["text"], room, 31, MEDIUM if notice["level"] else REGULAR)
     p.text(X1, y, text, 31, {"bad": RED_TEXT, "warn": AMBER}.get(notice["level"], DETAIL), MEDIUM if notice["level"] else REGULAR, right=True)
@@ -256,9 +269,22 @@ def status_picture(s: dict, cover: bytes = b"", width: int = WIDTH, height: int 
         p.text(X0, 530, p.fit(s["detail"], X1 - X0, 38), 38, SOFT)
         return p.image
     _now(p, s, cover)
+    _volume(p, s)
     _flow(p, s)
     _footer(p, s)
     return p.image
+
+
+def volume_strip(s: dict, lit: bool, width: int = WIDTH, height: int = HEIGHT, shift: tuple[int, int] = (0, 0)) -> tuple[Image.Image, int, int]:
+    """Only the volume, and where it belongs on the status picture: it changes far more often than the rest."""
+    p = Picture(width, height, shift)
+    x = _beside(s) - 4
+    px, py, w, h = p._box(x, VOLUME_Y - VOLUME_HALF, X1 - x + 4, 2 * VOLUME_HALF)
+    p.image = Image.new("RGB", (w, h), BG)
+    p.d = ImageDraw.Draw(p.image)
+    p.ox, p.oy = p.ox - px, p.oy - py
+    _volume(p, s, lit)
+    return p.image, px, py
 
 
 def saver_text(text: str, width: int = WIDTH, height: int = HEIGHT) -> Image.Image:

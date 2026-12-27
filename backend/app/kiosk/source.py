@@ -60,6 +60,11 @@ class MainBox:
         self._answered = ""
         self._lost_since: float | None = None
 
+    @property
+    def answered(self) -> str:
+        """The address the last good answer came from."""
+        return self._answered
+
     async def screen(self, state, cfg: HydraConfig, hops: int = 0) -> dict | None:
         """The main box's answer, or None when this box answers itself."""
         found = main_box(state, cfg) if hops < MAX_HOPS else None

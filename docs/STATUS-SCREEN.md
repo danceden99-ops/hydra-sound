@@ -4,8 +4,10 @@ Plug a monitor or TV into a Hydra box. After a few seconds it shows the status o
 
 ## What it shows
 
-- What plays: source, title, artist, album, cover and volume.
-- The signal path: source, room correction, volume and outputs. With a FIR filter in use, its name is shown.
+- What plays: a large cover, with source, title, artist and album beside it.
+- The volume as a large number, made to be read from 12 ft away. It flashes twice a second while the volume changes and stands still about a second after the last change.
+- When the sound is muted, a red MUTE flashes in place of the number until the sound is back.
+- The signal path in small print: source, room correction, volume control and outputs. With a FIR filter in use, its name is shown.
 - Every box in the system with a green dot, or a red cross and the reason.
 - One line at the bottom right with the most important problem, or "No audio problems".
 
@@ -34,6 +36,8 @@ Each box decides for its own display.
 Leaving a movie profile returns to the music rules. A monitor that is playing the box's sound over HDMI is never dimmed or put to sleep. After a wake the picture can take a few seconds to appear.
 
 "Somebody uses the web page" means a click, key or scroll. A page that is only left open does not count.
+
+While a movie profile keeps the display asleep, it does not wake for a volume change or for mute.
 
 ## Settings
 

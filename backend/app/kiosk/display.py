@@ -21,6 +21,10 @@ from pathlib import Path
 SHIFTS = [(0, 0), (6, 3), (8, 8), (2, 9), (-5, 6), (-8, 0), (-6, -6), (0, -9), (7, -5)]
 SHIFT_S = 120  # a still picture burns into some displays, so it moves a few pixels now and then
 FRAME_S = 0.05
+VOLUME_S = 0.25  # how often the volume alone is asked for
+FLASH_S = 0.25  # the volume number is bright this long, then faint this long: 2 flashes a second
+MUTE_FLASH_S = 0.5  # calmer, because MUTE goes on flashing for as long as the sound is muted
+STILL_S = 0.8  # without a change for this long, the number stands still again
 SPEED = 40.0  # screen saver: pixels a second
 GONE, TROUBLE = 3, 4  # exit codes
 
@@ -95,6 +99,12 @@ class Screen:
         self.data: dict | None = None
         self.failed_since: float | None = None
         self.saver = None  # (pixels, width, height, bouncer)
+        self.volume: dict | None = None  # percent and muted, as last heard
+        self.volume_shown: object = None
+        self.volume_url, self.volume_at = "", -1e9  # which box knows it, and when it last answered
+        self.volume_next = -1e9
+        self.flash_from = self.changed_at = -1e9
+        self.strips: dict = {}  # the bright and the faint picture of the volume
 
     def ask(self) -> None:
         try:
@@ -104,6 +114,8 @@ class Screen:
             self.failed_since = self.failed_since or self.clock()
             if self.data is None or self.clock() - self.failed_since > 15:
                 self.data = {"v": 1, "mode": "message", "name": "", "title": "Hydra Sound is starting", "detail": "", "saver": False, "saver_text": "Hydra Sound is starting"}
+        if (found := self.data.get("volume")) and self.clock() - self.volume_at > 3:
+            self._heard(found)  # else the quick answers are newer than this one
         art = self.data.get("art") or ""
         if art != self.cover_id or (art and not self.cover and self.clock() - self.cover_tried > 30):
             self.cover_id, self.cover, self.cover_tried = art, b"", self.clock()
@@ -112,6 +124,67 @@ class Screen:
                     self.cover = self.fetch(f"{self.url}/api/kiosk/art/{art}")
                 except (OSError, urllib.error.URLError):
                     pass
+
+    def ask_volume(self) -> None:
+        """Between two questions for the whole picture: only the volume, so that the number follows the remote."""
+        now = self.clock()
+        if self.asleep or self.saver or now < self.volume_next or not (self.data or {}).get("volume"):
+            return
+        self.volume_next = now + VOLUME_S
+        try:
+            found = json.loads(self.fetch(f"{self.volume_url or self.url}/api/kiosk/volume", 1.0))
+            if "ask" in found:
+                self.volume_url = str(found["ask"])
+                self.volume_next = now if self.volume_url else now + 30
+                return
+            self.volume_at = now
+            self._heard(found)
+        except (OSError, ValueError, KeyError, TypeError):  # an older box does not know this question
+            self.volume_url, self.volume_next = "", now + 30
+
+    def _heard(self, found: dict) -> None:
+        now, before = self.clock(), self.volume
+        self.volume = {"percent": int(found["percent"]), "muted": bool(found["muted"])}
+        if before is None or before == self.volume:
+            return
+        if not self.flashing or before["muted"] != self.volume["muted"]:
+            self.flash_from = now
+        if before["percent"] != self.volume["percent"]:
+            self.changed_at = now
+
+    @property
+    def flashing(self) -> bool:
+        """The volume is being changed, or the sound is muted."""
+        return self._muted or self.clock() - self.changed_at < STILL_S
+
+    @property
+    def _muted(self) -> bool:
+        return bool(self.volume and self.volume["muted"])
+
+    def paint_volume(self) -> None:
+        """The number and its bar, if they changed. They flash while the volume is being changed."""
+        from app.kiosk import draw, looks
+
+        if self.volume_shown is None or self.volume is None or self.asleep or self.saver or not self.data.get("volume"):
+            return
+        pace = MUTE_FLASH_S if self._muted else FLASH_S
+        lit = not self.flashing or int((self.clock() - self.flash_from) / pace) % 2 == (0 if self._muted else 1)
+        was, shift, look = self.volume_shown
+        now = (*self.volume.values(), lit)
+        if now != was:
+            d = self.display
+            same = (now[:2], shift, look, self.shown)
+            if same not in self.strips:
+                self.strips = {same: {}}
+            if lit not in self.strips[same]:
+                strip, x, y = draw.volume_strip(self._with_volume(), lit, d.width, d.height, shift)
+                self.strips[same][lit] = draw.pixels(looks.apply(strip, look)), x, y, strip.width, strip.height
+            d.draw(*self.strips[same][lit])
+            d.changed()
+            self.volume_shown = (now, shift, look)
+
+    def _with_volume(self) -> dict:
+        return {**self.data, "volume": {**self.data["volume"], **self.volume}} if self.data.get("volume") and self.volume else self.data
 
     def paint(self) -> None:
         """Draw only what is new."""
@@ -137,11 +210,14 @@ class Screen:
         shift = SHIFTS[int(self.clock() // SHIFT_S) % len(SHIFTS)]
         look = panel["look"] if stage == "dim" else ""
         steady = {k: v for k, v in data.items() if k not in ("panel", "browsed_s", "saver")}  # these change nothing to see
+        if data.get("volume") and self.volume:  # drawn by itself, see paint_volume
+            steady["volume"] = data["volume"].get("label")
         key = (json.dumps(steady, sort_keys=True), bool(self.cover), shift, look)
         if key != self.shown:
-            image = looks.apply(draw.status_picture(data, self.cover, d.width, d.height, shift), look)
+            image = looks.apply(draw.status_picture(self._with_volume(), self.cover, d.width, d.height, shift), look)
             d.draw(draw.pixels(image), 0, 0, d.width, d.height)
             self.shown = key
+            self.volume_shown = ((*(self.volume or {}).values(), True), shift, look) if data.get("volume") else None
             d.changed()
 
     def _power(self, sleep: bool) -> bool:
@@ -205,9 +281,11 @@ def run(url: str, card: str, connector: str) -> int:
                     return GONE
                 screen.ask()
                 screen.paint()
+            screen.ask_volume()
+            screen.paint_volume()
             screen.move(now - last)
             last = now
-            time.sleep(FRAME_S if screen.saver else 0.25)
+            time.sleep(FRAME_S if screen.saver or (screen.flashing and not screen.asleep) else VOLUME_S)
     finally:
         screen.wake()
         ddc.close()

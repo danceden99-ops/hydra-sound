@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+from itertools import pairwise
 from types import SimpleNamespace
 
 import httpx
@@ -507,3 +508,110 @@ def test_the_driver_calls_match_the_kernels_own_header(tmp_path) -> None:
         pytest.skip("the kernel's headers are not installed")
     got = subprocess.run([str(tmp_path / "x")], capture_output=True, text=True, check=True).stdout.split()
     assert [int(x) for x in got] == want
+
+
+# ------------------------------------------------------------------ the volume, read from across the room
+
+
+def test_the_volume_number_flashes_while_it_changes() -> None:
+    import numpy as np
+
+    class Fake:
+        width, height = 1920, 1080
+
+        def __init__(self) -> None:
+            self.picture, self.sizes = np.zeros((1080, 1920, 4), np.uint8), []
+
+        def draw(self, pixels, x, y, w, h) -> None:
+            self.picture[y : y + h, x : x + w] = np.frombuffer(pixels, np.uint8).reshape(h, w, 4)
+            self.sizes.append((w, h))
+
+        def changed(self) -> None:
+            pass
+
+    fake, clock, now = Fake(), Clock(), {"percent": 34, "muted": False, "asked": []}
+
+    def fetch(url: str, _timeout: float = 6.0) -> bytes:
+        now["asked"].append(url)
+        if url.endswith("/volume"):
+            if now.get("old"):
+                raise OSError("404")
+            if url.startswith("http://x/") and now.get("ask"):
+                return json.dumps({"ask": now["ask"]}).encode()
+            return json.dumps({k: now[k] for k in ("percent", "muted")}).encode()
+        return json.dumps(_screen(art="a" * 16, volume={"percent": 34 if not now.get("old") else now["percent"], "muted": False, "label": "Volume"})).encode()
+
+    s = display_mod.Screen(fake, "http://x", fetch, clock)
+    clock.t = 0.0
+    s.ask()
+    s.paint()
+
+    def turn(seconds: float = 0.05) -> bool:
+        """Is the number bright now?"""
+        clock.t += seconds
+        s.ask_volume()
+        s.paint_volume()
+        number = fake.picture[620:800, 1400:1848, :3]
+        return bool((number.min(axis=2) > 200).any())
+
+    fake.sizes.clear()
+    assert all(turn() for _ in range(40)) and fake.sizes == []  # nothing new, nothing drawn
+    seen = []
+    for i in range(40):  # the button is held for 2 seconds
+        now["percent"] = 35 + i // 5
+        seen.append(turn())
+    assert {True, False} == set(seen) and sum(a != b for a, b in pairwise(seen)) in (6, 7, 8)
+    assert max(w * h for w, h in fake.sizes) < 0.2 * 1920 * 1080  # the rest of the picture is left alone
+    after = [turn() for _ in range(40)]
+    assert all(after[22:]) and s.volume["percent"] == 42
+    # exactly the picture that is drawn in one go
+    whole = np.frombuffer(draw.pixels(draw.status_picture(s._with_volume(), b"", shift=display_mod.SHIFTS[0])), np.uint8).reshape(1080, 1920, 4)
+    assert np.array_equal(whole[:, :, :3], fake.picture[:, :, :3])
+    # the picture of the whole box may be a moment older: it does not turn the number back
+    s.ask()
+    s.paint()
+    assert s.volume["percent"] == 42 and not s.flashing
+
+    # a follower shows the main box's volume, and asks it there
+    # muted: MUTE in red, flashing once a second until the sound is back
+    def red() -> bool:
+        part = fake.picture[620:800, 1400:1848, :3].astype(int)
+        return bool(((part[:, :, 2] > 200) & (part[:, :, 1] < 120)).any())
+
+    s.volume_at = -1e9
+    now["muted"] = True
+    turn(1)
+    assert red() and not turn(0)  # at once, and no white number any more
+    flashes = [(turn(), red())[1] for _ in range(400)]  # 20 seconds
+    assert sum(a != b for a, b in pairwise(flashes)) in (39, 40, 41)
+    now["muted"] = False
+    turn(1)
+    assert turn(1) and all(turn() for _ in range(20)) and not red()
+
+    now.update(ask="http://main:8000", percent=43)
+    turn(1)
+    turn(1)
+    assert now["asked"][-1] == "http://main:8000/api/kiosk/volume"
+    # an older main box: once a second, with the rest
+    now.update(old=True, percent=50)
+    for _ in range(6):
+        turn(1)
+    n = len(now["asked"])
+    turn(1)
+    assert len(now["asked"]) == n
+    s.ask()
+    assert s.volume["percent"] == 50 and s.flashing
+
+
+def test_the_volume_alone_is_asked_for(client) -> None:
+    assert client.get("/api/kiosk/volume").json() == {"percent": app.state.config_store.get().volume.current_volume, "muted": False}
+
+
+def test_cover_and_volume_can_be_read_across_the_room() -> None:
+    """12 ft away from a 24 inch monitor (0.277 mm a pixel): the number's figures are over 4 cm high."""
+    p = draw.Picture()
+    _left, top, _right, bottom = p.font(draw.NUMBER, draw.BOLD).getbbox("34%", anchor="ls")
+    assert (bottom - top) * 0.277 > 40 and draw.COVER * 0.277 > 190
+    for shown in (100, 7):
+        strip, x, y = draw.volume_strip(_screen(art="a" * 16, volume={"percent": shown, "muted": False, "label": "Volume"}), True)
+        assert x > draw.X0 + draw.COVER and y + strip.height <= 830
