@@ -28,6 +28,7 @@ def get_plan(request: Request) -> dict:
     return {
         "plan": room.model_dump() if room else None,
         "plays": {s.id: room_plan.matches(s, names) for s in room.spots if s.kind == "speaker"} if room else {},
+        "also": {s.id: room_plan.matches(s, names, s.also) for s in room.spots if s.kind == "speaker" and s.also} if room else {},
         "speakers": [{"id": k, "name": v} for k, v in names.items()],
         "revision": room_plan.revision(_folder(request)),
     }

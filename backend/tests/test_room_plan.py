@@ -48,6 +48,15 @@ def test_a_speaker_stands_for_its_sweep_choices() -> None:
     assert room_plan.speaker_at(room, "center", names) is None
 
 
+def test_a_sub_can_sound_in_a_sweep_it_is_not_about() -> None:
+    names = {"left_subs": "Left speaker + subs", "sub:b2:left": "HSU subs left alone"}
+    spot = room_plan.Spot(id="x", kind="speaker", name="x", x=0, y=0, plays=["sub:hsu:left"], also=["left_subs", "right_subs"])
+    assert room_plan.matches(spot, names) == ["sub:b2:left"]
+    assert room_plan.matches(spot, names, spot.also) == ["left_subs"]
+    room = room_plan.parse({**PLAN, "spots": [*PLAN["spots"], spot.model_dump()]})
+    assert room_plan.speaker_at(room, "left_subs", names)["spot"] != "x", "the distance stays to the main speaker"
+
+
 @pytest.mark.parametrize(
     "change,words",
     [

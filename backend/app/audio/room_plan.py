@@ -56,6 +56,8 @@ class Spot(_Model):
     y: Number
     main: bool = False  # the main listening position
     plays: list[Annotated[str, Field(max_length=60)]] = Field(default=[], max_length=12)  # see ``matches``
+    # Sweeps this speaker sounds in without being the one they are about: a sub under "speaker + subs".
+    also: list[Annotated[str, Field(max_length=60)]] = Field(default=[], max_length=12)
     label: Literal["below", "above", "left", "right"] = "below"
 
 
@@ -135,12 +137,12 @@ def revision(folder: Path) -> int:
 # ------------------------------------------------------------------ which speaker is that?
 
 
-def matches(spot: Spot, names: dict[str, str]) -> list[str]:
+def matches(spot: Spot, names: dict[str, str], keys: list[str] | None = None) -> list[str]:
     """The sweep choices (id -> name, from ``rew_link.speakers``) that belong to a speaker on the plan.
-    ``plays`` holds ids. ``sub:<word>:<side>`` also finds an output with that word in its name, so a plan
+    ``keys`` (default ``spot.plays``) holds ids. ``sub:<word>:<side>`` also finds an output with that word in its name, so a plan
     keeps working when the outputs are made anew."""
     out: list[str] = []
-    for key in spot.plays:
+    for key in spot.plays if keys is None else keys:
         if key in names:
             found = [key]
         elif m := re.fullmatch(r"sub:(.+):(left|right)", key):

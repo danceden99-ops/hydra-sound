@@ -9,6 +9,7 @@
     {"id": "front2", "kind": "seat", "name": "Front 2", "x": 110, "y": 30},
     {"id": "left", "kind": "speaker", "name": "Left speaker", "x": 215, "y": 20, "plays": ["left_subs", "left_main"], "label": "left"},
     {"id": "right", "kind": "speaker", "name": "Right speaker", "x": 215, "y": 130, "plays": ["right_subs", "right_main"], "label": "left"},
-    {"id": "dba", "kind": "speaker", "name": "DBA rear sub", "x": 20, "y": 30, "plays": ["rear"]}
+    {"id": "dba", "kind": "speaker", "name": "DBA rear sub", "x": 20, "y": 30, "plays": ["rear"], "also": ["left_subs", "right_subs"]},
+    {"id": "side", "kind": "speaker", "name": "Side sub", "x": 130, "y": 140, "plays": ["sub:hsu:left"], "also": ["left_subs", "right_subs"]}
   ]
 }

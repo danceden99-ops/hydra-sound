@@ -84,6 +84,9 @@ await p.waitForFunction(() => document.querySelector("#rl-next-position")?.value
 await p.click('#rl-next-map [data-spot="left"]');
 await p.click('#rl-next-map [data-speaker="left_subs"]');
 await p.waitForFunction(() => document.querySelector("#rl-next-speaker")?.value === "left_subs", null, { timeout: 5000 }).catch(() => bad.push("a click on a speaker asks which, then sets it"));
+await p.waitForFunction(() => ["left", "side", "dba"].every((id) => document.querySelector(`#rl-next-map [data-spot="${id}"]`)?.classList.contains("rm-on")), null, { timeout: 5000 }).catch(() => bad.push("a speaker + subs sweep lights every sub that plays"));
+expect(!(await p.$('#rl-next-map [data-spot="right"].rm-on')) && await has("#rl-next-map", "Playing in this sweep: Left speaker, DBA rear sub, Side sub."), "and says which they are");
+await shot("rew-5-subs");
 await p.click('#rl-next-map [data-spot="dba"]');
 await p.waitForFunction(() => document.querySelector("#rl-next-speaker")?.value === "rear", null, { timeout: 5000 }).catch(() => bad.push("one choice needs no second click"));
 await p.focus('#rl-next-map [data-spot="mlp"]');

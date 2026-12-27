@@ -34,7 +34,7 @@ function far(plan, a, b) {
   return plan.unit === "cm" ? `${(d / 100).toFixed(1)} m` : `${(d / 12).toFixed(1)} ft`;
 }
 
-function picture(plan, { mic, speaker, plays }, onSpot, onPoint) {
+function picture(plan, { mic, speaker, plays, sounding }, onSpot, onPoint) {
   const xs = plan.outline.map((p) => p[0]);
   const ys = plan.outline.map((p) => p[1]);
   const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -63,7 +63,7 @@ function picture(plan, { mic, speaker, plays }, onSpot, onPoint) {
   for (const spot of plan.spots) {
     const seat = spot.kind === "seat";
     const clickable = seat || plays !== null;
-    const on = spot === chosen || (seat && mic?.spot === spot.id);
+    const on = spot === chosen || sounding.includes(spot) || (seat && mic?.spot === spot.id);
     const g = s("g", { class: `rm-spot rm-${spot.kind}${spot.main ? " rm-main" : ""}${on ? " rm-on" : ""}${clickable ? "" : " rm-still"}`, "data-spot": spot.id, tabindex: clickable ? 0 : null, role: clickable ? "button" : null, "aria-label": seat ? `Microphone at ${spot.name}` : `Speaker ${spot.name}`, "aria-pressed": clickable ? String(on) : null });
     g.append(seat ? s("circle", { cx: spot.x, cy: spot.y, r: 2.4 * u, "stroke-width": 0.4 * u }) : s("rect", { x: spot.x - 2.6 * u, y: spot.y - 2.6 * u, width: 5.2 * u, height: 5.2 * u, rx: 0.6 * u, "stroke-width": 0.4 * u }));
     const at = { below: [0, 5, "middle"], above: [0, -3.6, "middle"], left: [-3.4, 0.7, "end"], right: [3.4, 0.7, "start"] }[spot.label];
@@ -101,10 +101,16 @@ export function roomPicker({ id, onChange, speakers = true }) {
   let last = null;
   let choose = null; // a speaker with more than one kind of sweep, waiting for which
 
+  /** The other speakers that sound in this sweep. The rear sub not when the sweep's label says DBA off. */
+  function soundingWith(room, state) {
+    if (!speakers || !state.speaker) return [];
+    return room.plan.spots.filter((q) => room.also?.[q.id]?.includes(state.speaker) && !(state.dba === false && room.plays[q.id]?.includes("rear")));
+  }
+
   function draw(room, state) {
     last = [room, state];
     if (!room?.plan) return clear(host);
-    const key = JSON.stringify([room.revision, state.mic, state.speaker, state.position, choose?.id]);
+    const key = JSON.stringify([room.revision, state.mic, state.speaker, state.position, state.dba, choose?.id]);
     if (key === shown) return host;
     shown = key;
     const plan = room.plan;
@@ -134,10 +140,13 @@ export function roomPicker({ id, onChange, speakers = true }) {
         ? h("div", { class: "btnrow rm-choose" }, h("span", {}, `${choose.name}: what is measured?`), fits.map((f) => h("button", { class: `btn${f === state.speaker ? " btn-primary" : ""}`, type: "button", dataset: { speaker: f }, onclick: () => { choose = null; onChange({ speaker: f }); shown = ""; draw(...last); } }, names[f])))
         : h("p", { class: "note small" }, `Hydra has no sweep choice for ${choose.name} yet. A sub gets one when it is an output under Multichannel.`);
     }
+    const sounding = soundingWith(room, state);
+    const first = sounding.length ? plan.spots.find((q) => q.kind === "speaker" && room.plays[q.id]?.includes(state.speaker)) : null;
     clear(
       host,
-      picture(plan, { mic, speaker: state.speaker, plays: speakers ? room.plays : null }, onSpot, onPoint),
+      picture(plan, { mic, speaker: state.speaker, plays: speakers ? room.plays : null, sounding }, onSpot, onPoint),
       more,
+      sounding.length ? h("p", { class: "small rm-sounding" }, `Playing in this sweep: ${[first, ...sounding].filter(Boolean).map((q) => q.name).join(", ")}.`) : null,
       h("p", { class: "muted small" }, speakers ? "Click a seat or any place for the microphone, and a speaker for what is measured. " : "Click a seat or any place for the microphone. ", "Approximate notes only: delays come from the sweeps themselves.")
     );
     if (focus) host.querySelector(`[data-spot="${focus}"]`)?.focus({ preventScroll: true });
