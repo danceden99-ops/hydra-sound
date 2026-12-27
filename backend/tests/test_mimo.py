@@ -135,6 +135,12 @@ async def test_from_the_sweeps_to_the_sound_at_the_seat(world, tmp_path) -> None
     assert res["then"]["unevenness"] < res["now"]["unevenness"] - 0.5
     assert res["untested"]["unevenness"] < res["now"]["unevenness"]
     assert all(db <= limit for db, limit in ((v, 0.05 if k == "rear" else 3.05) for k, v in res["drive_db"].items()))
+    # What the search takes for today's filters is what plays today.
+    grid, heard, sources, _t = s._mimo_input(s.cfg, ["bus2", "bus4", "rear"], ["seat"])
+    for c in (0, 1):
+        total = heard[0].fixed[c] + sum(heard[0].subs[x.id] * x.now[c] for x in sources)
+        use = (grid.f > 15) & (grid.f < 150)
+        assert np.abs(total - heard[0].now[c])[use].max() < 0.02 * np.abs(heard[0].now[c][use]).max()
     before = s.cfg
     assert not before.mimo.enabled and mimo_play.active(before, "input_a") is None  # finding changes nothing
     assert (await s.mimo_switch(True, sure=True))["ok"]
@@ -159,8 +165,15 @@ async def test_from_the_sweeps_to_the_sound_at_the_seat(world, tmp_path) -> None
     subs = [2, 3, 10, 11]
     assert (both[0] + both[1])[:, subs].max() <= 1.001
 
+    # Filters that are not better at places they were not made for are not offered.
+    kept = dict(s.settings["mimo"])
+    s.settings["mimo"] = {**kept, "better": False, "made_at": "another"}
+    with pytest.raises(sessions.Refused, match="does not offer"):
+        await s.mimo_switch(True, sure=True)
+    s.settings["mimo"] = kept
+
     # Back to the normal tuning, and on again without new filters.
-    await s.mimo_switch(False)
+    assert (await s.mimo_switch(False, sure=True))["ok"]  # it can be a little louder; the page asks first
     assert mc.build_multichannel_camilladsp_config(s.cfg, "input_a", capture_rate=sim.RATE) == mc.build_multichannel_camilladsp_config(before, "input_a", capture_rate=sim.RATE)
     await s.mimo_switch(True, sure=True)
     assert mimo_play.active(s.cfg, "input_a") is not None
@@ -271,12 +284,12 @@ def test_the_measuring_setup_never_plays_the_filters(tmp_path, tap, monkeypatch)
 # ------------------------------------------------------------------ the solver
 
 
-def _room(places: int = 3) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source], CrossoverFilter]:
+def _room(places: int = 3) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source]]:
     grid = opt.Grid(12000)
     f, rng = grid.f, np.random.default_rng(5)
     cross = CrossoverFilter(enabled=True, order=4, freq=60.0)
     low, wide = opt.low_pass_response(f, cross), opt.low_pass_response(f, sessions.plans.WIDE_LOW_PASS)
-    high = (1j * f / 60) ** 4 * low
+    high, plain, none = (1j * f / 60) ** 4 * low, low / wide, np.zeros(len(f), complex)
 
     def heard(ms: float, i: int) -> np.ndarray:
         h = np.exp(-2j * np.pi * f * ms / 1000)
@@ -288,15 +301,19 @@ def _room(places: int = 3) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source
     for i in range(places):
         mains = (heard(9 + i * 0.3, i) * high, heard(9 - i * 0.3, i) * high)
         subs = {"L": heard(9 + i * 0.3, i) * wide, "R": heard(9 - i * 0.3, i) * wide, "M": heard(8, i) * wide}
-        now = tuple(mains[c] + subs[s] * low + 0.5 * subs["M"] * low for c, s in enumerate("LR"))
+        now = tuple(mains[c] + (subs[s] + 0.5 * subs["M"]) * plain for c, s in enumerate("LR"))
         out.append(mimo.Place(str(i), 1.0, subs, mains, mains, now))
-    return grid, out, [mimo.Source("L", 1, 0, "left"), mimo.Source("R", 0, 1, "right"), mimo.Source("M", 0.5, 0.5, boost_db=0.0)], cross
+    return grid, out, [
+        mimo.Source("L", 1, 0, "left", now=np.array([plain, none])),
+        mimo.Source("R", 0, 1, "right", now=np.array([none, plain])),
+        mimo.Source("M", 0.5, 0.5, boost_db=0.0, now=np.array([plain, plain]) / 2),
+    ]
 
 
 @pytest.mark.parametrize("lead", [10.0, 30.0])
 def test_filters_stay_inside_their_limits(lead) -> None:
-    grid, places, sources, cross = _room()
-    res = mimo.solve(grid, places, sources, cross, lead)
+    grid, places, sources = _room()
+    res = mimo.solve(grid, places, sources, lead)
     f = np.arange(20.0, 400.0, 1.0)
     h = {s.id: np.abs(mimo.response(res, s.id, f)) for s in sources}
     for s in sources:
@@ -311,8 +328,8 @@ def test_filters_stay_inside_their_limits(lead) -> None:
 
 
 def test_the_file_is_the_filter() -> None:
-    grid, places, sources, cross = _room(1)
-    res = mimo.solve(grid, places, sources, cross, 15.0)
+    grid, places, sources = _room(1)
+    res = mimo.solve(grid, places, sources, 15.0)
     wav = mimo.render(res, "M", 96000)
     assert np.abs(wav[:, 0]).max() < 1e-3 * np.abs(wav).max() and res.report["untested"] is None  # it starts from silence, so nothing is cut off
     f = np.array([22.0, 45.0, 71.0, 120.0])
@@ -320,12 +337,40 @@ def test_the_file_is_the_filter() -> None:
     assert np.abs(out - mimo.response(res, "M", f)).max() < 2e-3 * np.abs(mimo.response(res, "M", f)).max() + 1e-4
 
 
-def test_a_place_that_was_left_out_does_not_help_itself() -> None:
-    """Two different rooms and one more like the first: the number for the odd one out is worse than what
-    the search says about it."""
-    grid, places, sources, cross = _room(3)
-    res = mimo.solve(grid, places, sources, cross, 30.0, "strong")
-    assert all(p["untested"]["unevenness"] > p["then"]["unevenness"] for p in res.report["places"])
+def test_the_search_knows_which_way_is_better() -> None:
+    """The slope it follows is the real one, limits and early bass included."""
+    grid, places, sources = _room(2)
+    problem = mimo._Problem(grid, places, sources, 20.0, 0.0, 0.06)
+    rng = np.random.default_rng(1)
+    for size in (1e-4, 3e-3):
+        x = problem.start + rng.normal(0, size, problem.start.shape)
+        way = rng.normal(size=x.shape)
+        _value, slope = problem.score(x, problem.start)
+        step = 1e-7
+        real = (problem.score(x + step * way, problem.start)[0] - problem.score(x - step * way, problem.start)[0]) / (2 * step)
+        assert real == pytest.approx(float(np.sum(slope * way)), rel=2e-3)
+
+
+def test_it_begins_with_the_sound_of_today() -> None:
+    grid, places, sources = _room(1)
+    problem = mimo._Problem(grid, places, sources, 30.0, 0.0, 0.06)
+    heard = problem.heard(grid.f, places[0], {s.id: t for s, t in zip(sources, problem.start, strict=True)})
+    use = (grid.f > 22) & (grid.f < 55)  # above, the shared subs already fade out
+    for a, b in zip(heard, places[0].now, strict=True):
+        assert np.sum(np.abs(a - b)[use] ** 2) < 0.01 * np.sum(np.abs(b[use]) ** 2)
+
+
+def test_it_keeps_the_level_and_does_not_let_the_bass_ring() -> None:
+    grid, places, sources = _room(3)
+    rep = mimo.solve(grid, places, sources, 30.0).report
+    assert abs(rep["then"]["level_db"] - rep["now"]["level_db"]) < 1.5
+    assert rep["then"]["late_db"] < rep["now"]["late_db"] + 0.5
+    c = rep["curves"]
+    for i, x in enumerate(c["freqs_hz"]):  # below the music, no sub is pushed for nothing
+        if x < 19:
+            assert max(c["then_left"][i], c["then_right"][i]) < max(c["now_left"][i], c["now_right"][i]) + 4
+    assert rep["better"] is (mimo.rating(rep["untested"]) < mimo.rating(rep["now"]) - mimo.BETTER)
+    assert mimo.solve(grid, places[:1], sources, 30.0).report["better"] is None  # one place: it cannot be tested
 
 
 def test_audio_path_and_backup_know_the_filters(tmp_path, tap, monkeypatch) -> None:

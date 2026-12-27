@@ -23,6 +23,8 @@ export function mount(el) {
   let useMains = true;
   let bass = ""; // bass above the main speakers, dB; "": leave the levels
   let ownSubs = true; // a movie profile gets its own polarity, left/right delays and EQ cuts
+  const spotAsk = { target: "", name: "", position: "seat" };
+  let spotOpen = false;
   const mimoAsk = { use: null, lead: "30", strength: "normal", bass: "0" }; // step 8; use null: every sub
   let seats = ""; // "main" or "two"; "": two for movies, once the second seat is measured
   let profile = "";
@@ -37,7 +39,7 @@ export function mount(el) {
   const stopButton = h("button", { class: "st-stop", type: "button", id: "st-stop", onclick: () => stop() }, "STOP");
   const stopText = h("span", { id: "st-now", role: "status" });
   const stopBar = h("div", { class: "st-bar", id: "st-bar", hidden: true }, stopButton, stopText);
-  const parts = Object.fromEntries(["error", "ready", "mic", "loud", "match", "sweeps", "result", "rew", "mimo"].map((id) => [id, h("div", { id: `st-${id}` })]));
+  const parts = Object.fromEntries(["error", "ready", "mic", "loud", "match", "sweeps", "spot", "result", "rew", "mimo"].map((id) => [id, h("div", { id: `st-${id}` })]));
   clear(
     el,
     h("h2", {}, "Subwoofer Tuning"),
@@ -122,6 +124,7 @@ export function mount(el) {
     part("sweeps", [s === "sweeping", free(), view.progress, view.positions, view.stale, curves?.key, view.microphone.loudness_known, view.room, !!room?.plan], sweeps);
     if (room?.plan) micMap.draw(room, { mic: view.positions.find((p) => p.id === position)?.place || null });
     if (room?.revision !== view.room) loadRoom(view.room).then((found) => { if (!gone && found !== room) { room = found; draw(); } }).catch(() => {});
+    part("spot", [s === "sweeping", free(), view.spots, view.targets, view.stale, view.positions.map((p) => p.done)], spots);
     part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
     part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent, view.mains, view.mains_old, view.mains_before_sweeps, view.positions.map((p) => p.place?.name), view.profiles], rew);
     part("mimo", [s, view.mimo, view.positions.map((p) => [p.done, p.place?.name])], mimoEq);
@@ -332,6 +335,42 @@ export function mount(el) {
     );
   }
 
+  // ------------------------------------------------------------------ one sub at another position
+  function spots() {
+    const v = view.spots;
+    if (!view.positions[0].done || !v) return null;
+    const done = view.positions.filter((p) => p.done);
+    if (!done.some((p) => p.id === spotAsk.position)) spotAsk.position = "seat";
+    const chosen = () => view.spots.target || spotAsk.target || view.targets[view.targets.length - 1]?.id;
+    const target = chosen();
+    const r = v.result;
+    const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
+    const pick = (id, label, value, rows, set, off = false) => field(label, h("select", { id, disabled: off, onchange: (e) => set(e.target.value) }, rows.map(([x, text]) => h("option", { value: x, selected: x === value }, text))));
+    const label = (id) => view.targets.find((t) => t.id === id)?.label || id;
+    const where = (name) => name || "Where it was";
+    const keep = async (name) => {
+      if (!window.confirm(name ? `Keep ${label(target)} at \u201c${name}\u201d? Its new sweeps replace the old ones. The other tried positions are deleted.` : `Put ${label(target)} back where it was? The tried positions are deleted.`)) return;
+      const res = await act("spot/use", { name });
+      if (res) toast(res.forgotten?.length ? `Kept. These places have to be measured again: ${res.forgotten.join(", ")}.` : name ? "Kept. Press Find the best settings again." : "The tried positions are deleted.");
+    };
+    return h("details", { class: "block", id: "st-spots", open: spotOpen || Boolean(v.tried.length), ontoggle: (e) => { spotOpen = e.target.open; } },
+      h("summary", {}, "Could one subwoofer stand somewhere else? (optional)"), h("div", { class: "block-body" },
+      h("p", {}, "Move one subwoofer, then measure only that one. The sweeps of all others stay valid. Hydra works out the best tuning for each position and compares them. Its cables, gain and phase must stay as they are."),
+      h("div", { class: "fields" },
+        pick("st-spot-sub", "Subwoofer that was moved", target, view.targets.map((t) => [t.id, t.label]), (x) => { spotAsk.target = x; }, Boolean(v.target)),
+        field("It stands now", h("input", { id: "st-spot-name", type: "text", maxlength: 30, placeholder: "for example 1 ft back", value: spotAsk.name, oninput: (e) => { spotAsk.name = e.target.value; } })),
+        pick("st-spot-mic", "Microphone at", spotAsk.position, done.map((p) => [p.id, placeName(p)]), (x) => { spotAsk.position = x; })),
+      h("div", { class: "btnrow" }, button("Measure only this subwoofer", () => act("spot/sweep", { target: chosen(), name: spotAsk.name, position: spotAsk.position }), { id: "st-spot-sweep", off: !free() || view.stale || !view.microphone.loudness_known })),
+      v.tried.length
+        ? [
+            h("ul", { class: "checks", id: "st-spot-tried" }, v.tried.map((t) => h("li", { class: "check ok" }, h("span", { class: "mark", "aria-hidden": "true" }, "\u2713"), h("span", {}, `${t.name}: ${t.places.map((p) => `${p.name}${p.good ? "" : " (the two sweeps differ, measure again)"}`).join(", ")}`)))),
+            h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Compare the positions", () => act("spot/compare"), { id: "st-spot-compare", primary: !r, off: view.stage === "sweeping" })),
+            r ? h("table", { class: "lt-results", id: "st-spot-result" }, h("thead", {}, h("tr", {}, [r.label, "Unevenness", "Late bass (dB)", "Bass level (dB)", ""].map((t) => h("th", {}, t)))), h("tbody", {}, r.rows.map((x) => h("tr", {}, h("td", {}, where(x.name), r.clear && r.best === x.name ? h("strong", {}, " (best)") : ""), h("td", {}, fixed(x.unevenness, 1)), h("td", {}, fixed(x.late_db)), h("td", {}, `${x.level_db - r.rows[0].level_db > 0 ? "+" : ""}${fixed(x.level_db - r.rows[0].level_db)}`), h("td", {}, button(x.name ? "Keep it here" : "Put it back", () => keep(x.name), { off: view.stage === "sweeping" })))))) : null,
+            r ? h("p", { class: "note", id: "st-spot-text" }, r.clear ? `\u201c${r.best}\u201d is clearly better, each position with its own best tuning.` : "No position is clearly better than where it was. Moving it is not worth it.", ` Compared at: ${r.places.join(", ")}.`) : null,
+          ]
+        : null));
+  }
+
   // ------------------------------------------------------------------ 6. result
   function result() {
     const r = view.result;
@@ -401,6 +440,7 @@ export function mount(el) {
             r.cuts.length ? h("p", { id: "st-cut-list" }, "EQ cuts on every subwoofer: ", r.cuts.map((c) => `${c.freq} Hz ${c.gain} dB (Q ${c.q})`).join(", "), ".") : r.cuts_asked && r.cuts_possible ? h("p", { class: "muted" }, "No EQ cut would make the bass more even.") : null,
             h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
             h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better. The bass level is the average; taking peaks away lowers it a little."),
+            (r.advice || []).map((t) => h("p", { class: "note", dataset: { advice: "pair" } }, h("strong", {}, "By hand: "), t)),
             seatTable(r),
             bassLevel(r),
             r.loudness_db && Math.abs(r.loudness_db) >= 0.5 ? h("p", { class: `note${r.loudness_db > 1 ? " warn" : ""}`, id: "st-loudness" }, `After Apply everything plays ${louder(r.loudness_db)}, the main speakers too, because the subs\u2019 boost needs ${r.loudness_db > 0 ? "less" : "more"} room. The balance stays right. Check the fixed movie volume again.`) : null,
@@ -575,7 +615,7 @@ export function mount(el) {
   // ------------------------------------------------------------------ 8. MIMO-EQ
   function mimoEq() {
     const m = view.mimo;
-    if (!view.positions[0].done || !m) return null;
+    if (!m) return null;
     const idle = !["sweeping", "starting", "ending", "noise"].includes(view.stage);
     const use = () => mimoAsk.use || m.outputs.map((o) => o.id);
     const r = m.result;
@@ -594,7 +634,7 @@ export function mount(el) {
     return block(
       "8. MIMO-EQ for music (optional)",
       m.plays ? "Playing" : m.on ? "On, but not playing" : m.made || r ? "Off" : "",
-      h("p", {}, "Every subwoofer gets one filter from the left and one from the right signal, so that together they make the bass even and let it die away faster. It replaces the subs\u2019 delays, crossover and EQ cuts from step 6, for streamed music only. Movies and the line input keep the normal tuning. Your main speakers are not filtered; they only play a little later."),
+      h("p", {}, "Every subwoofer gets one filter from the left and one from the right signal, so that together they make the bass even and let it die away fast. It replaces the subs\u2019 delays, crossover and EQ cuts from step 6, for streamed music only. Movies and the line input keep the normal tuning. Your main speakers are not filtered; they only play a little later."),
       m.problem ? h("p", { class: "note warn", id: "st-mimo-problem" }, m.problem) : null,
       h("h4", {}, "Places around the main seat"),
       h("ul", { class: "checks", id: "st-mimo-places" }, m.places.map((p) => h("li", { class: `check ${p.done && !p.problem ? "ok" : p.done ? "bad" : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.done && !p.problem ? "\u2713" : "\u2013"), h("span", {}, `${p.name[0].toUpperCase()}${p.name.slice(1)}${p.done ? (p.problem ? `: ${p.problem}` : "") : ": not measured"}`)))),
@@ -604,6 +644,7 @@ export function mount(el) {
         pick("st-mimo-strength", "How strongly", "strength", [["gentle", "Gentle"], ["normal", "Normal"], ["strong", "Strong"]]),
         pick("st-mimo-lead", "Main speakers play later by", "lead", [["15", "15 ms"], ["30", "30 ms"], ["50", "50 ms"]]),
         pick("st-mimo-bass", "Bass level", "bass", [["-3", "3 dB less than now"], ["0", "As now"], ["3", "3 dB more than now"]])),
+      h("p", { class: "muted small" }, "Finding them takes a few minutes with many places: Hydra also finds them once without each place, to test them there."),
       h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the filters", () => act("mimo/find", { use: use(), strength: mimoAsk.strength, lead_ms: Number(mimoAsk.lead), bass_db: Number(mimoAsk.bass) }), { id: "st-mimo-find", primary: !r, off: !idle || Boolean(m.problem) })),
       r
         ? [
@@ -619,7 +660,7 @@ export function mount(el) {
       m.on && !m.plays ? h("p", { class: "note warn", id: "st-mimo-why" }, `The normal tuning plays now. ${m.why_not || "MIMO-EQ plays again with the music profile."}`) : null,
       m.made || r
         ? h("div", { class: "btnrow st-after" },
-            button(isNew ? "Use these filters" : "MIMO-EQ on", () => turn(true), { id: "st-mimo-on", primary: Boolean(isNew), off: !idle || (isNew ? m.result_old : m.on) }),
+            button(isNew ? "Use these filters" : "MIMO-EQ on", () => turn(true), { id: "st-mimo-on", primary: Boolean(isNew), off: !idle || (isNew ? m.result_old || r.better === false : m.on) }),
             button("Normal tuning", () => turn(false), { id: "st-mimo-off", off: !idle || !m.on }),
             h("span", { class: "muted small" }, "Switch between the two while music plays to compare them. One can be a little louder; Hydra asks first when it would be more than 1 dB."))
         : null

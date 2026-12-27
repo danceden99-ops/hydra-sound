@@ -215,6 +215,22 @@ sweeps again.
 Evening out 55 to 80 Hz can cost a little evenness below 55 Hz. Finding the exact blend at the crossover stays a manual
 job in REW.
 
+## What only you can change: wires, gains and positions
+
+**By hand, under Result.** Hydra sets level and polarity for both subs of a pair together. After **Find the best settings** it
+also works out whether one of the two would fit better the other way round, or 4 dB quieter. If that is clearly better, the
+result says so. Switch the amplifier off before you swap + and −. Then measure all subs again.
+
+**Another position for one sub.** Under step 5, open **Could one subwoofer stand somewhere else?**
+
+1. Measure all subs first, with the sub where it stands now. Best at the main seat and about 30 cm to each side.
+2. Move the sub. Do not change its gain, phase or wires.
+3. Give the new position a name, such as "1 ft back", choose the microphone place and press **Measure only this subwoofer**.
+   Repeat for the other microphone places. The microphone must stand exactly where it stood before.
+4. Up to four positions can be tried, for one sub at a time. Press **Compare the positions**. Each one gets its own best tuning.
+5. **Keep it here** replaces that sub's old sweeps. Places where the new position was not measured have to be measured again.
+   **Put it back** deletes the tried positions.
+
 ## MIMO-EQ for music (optional, step 8)
 
 **What it does.** In the normal tuning every sub has one delay, one level and up to three EQ cuts. With MIMO-EQ every sub gets
@@ -237,9 +253,17 @@ so that the subs even out the bass and cancel what would ring on.
 | 80 to 120 Hz | Only a stereo sub on its own side |
 | Above 120 Hz | Fades out until 150 Hz |
 
-**What to expect.** In simulated rooms the bass died away 3 to 7 dB faster than with the best normal tuning, and the places
-around the seat became more alike. It was clearly more even in one of three rooms and about the same in the others. It has not been heard
-in a real room yet.
+**How the filters are found.** Hydra starts from the settings in use, and from the best plain delay, level and polarity for
+every single sub. From there it changes the filters step by step, as long as the score at all places gets better: how even
+the bass is, how fast it dies away, and that it stays as loud as now. Bass that would be heard before the main speakers
+costs points, and below about 20 Hz it hardly gets louder than today. The same sweeps always give the same filters.
+
+**What to expect.** Calculated from REW sweeps in one real room, filters on the rear sub alone made the bass more even and let
+it die away about 3 dB faster, also at places they were not made for. A plain delay could not do that. With all subs the gain is
+larger in simulated rooms. It has not been heard in a real room yet.
+
+**The safety rule.** With three places or more, Hydra finds the filters once more without each place and scores them there. If
+they do not beat your normal tuning at those places, Hydra says so and does not offer them.
 
 **Steps**
 
@@ -247,8 +271,8 @@ in a real room yet.
 2. Measure all subs at the main seat, then about 30 cm to each side. Better: also 45 cm to the front and back and 30 cm
    higher and lower. Three places are the least that Hydra can test.
 3. At **every** place take the four REW sweeps described above, without moving the microphone, and add them.
-4. Step 8: **Find the filters**. Look at the line **With MIMO-EQ, tested**: there each place was left out while the filters
-   were found. If that line is hardly better than the normal tuning, stay with the normal tuning.
+4. Step 8: **Find the filters**. That takes a few minutes with many places. Look at the line **With MIMO-EQ, tested**: there
+   each place was left out while the filters were found. That is what to expect a little beside the measured places.
 5. **Use these filters**. Then switch between **MIMO-EQ on** and **Normal tuning** while music plays.
 6. Check with a REW sweep of left and right, played through Hydra like music.
 

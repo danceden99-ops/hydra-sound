@@ -157,6 +157,34 @@ async def sweep(body: Sweep, request: Request) -> dict:
     return await _sound(request, sessions.Session.sweep, body.position)
 
 
+class Spot(BaseModel):
+    name: str = Field(max_length=60)
+
+
+class SpotSweep(Spot):
+    target: str = Field(max_length=40)
+    position: Position = "seat"
+
+
+@router.post("/spot/sweep")
+async def spot_sweep(body: SpotSweep, request: Request) -> dict:
+    """Only one sub, which was moved. All other sweeps stay."""
+    return await _sound(request, sessions.Session.sweep_spot, body.target, body.name, body.position)
+
+
+@router.post("/spot/compare")
+async def spot_compare(request: Request) -> dict:
+    s = _session(request)
+    result = await _do(asyncio.to_thread(s.compare_spots))
+    return {"result": result, "view": s.view(_page(request))}
+
+
+@router.post("/spot/use")
+async def spot_use(body: Spot, request: Request) -> dict:
+    """The sub stays there. An empty name: it goes back to where it was."""
+    return await _call(request, sessions.Session.use_spot, body.name)
+
+
 class Point(BaseModel):
     x: float = Field(allow_inf_nan=False)
     y: float = Field(allow_inf_nan=False)

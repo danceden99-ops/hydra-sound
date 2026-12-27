@@ -77,9 +77,12 @@ TWO_JOINS_MS = 0.1  # two subs measured both ways must give the same delay
 QUIETEST_ROOM = 20.0  # dB C; no room and no measurement microphone is quieter
 LOUDER_DB = 1.0  # a change of everything's loudness that the user has to agree to
 KEEP_UNDO = 5
+MAX_SPOTS = 4  # other positions of one sub that can be compared
+SPOT_CLEARLY = 0.3  # points a position must gain to be worth moving the sub
 KEEP_CUTS = 30
 PAIR_DB = 1.0  # left and right of a pair should be this close
 ROOM_ABOVE_DB, FAR_ABOVE_DB = 3.0, 15.0  # how much louder than the anchor another sub should be able to play
+NOT_BETTER = "At places that were left out of the search, these filters are not better than your normal tuning. So Hydra does not offer them. Try another delay of the main speakers, more places, or stay with the normal tuning."
 FLASH = "Subwoofer tuning"
 OPEN = "Subwoofer Tuning is open. Press Resume music there first."
 SUB_FIELDS = ("polarity_inverted", "left_delay_ms", "right_delay_ms", "cuts")  # shared by the profiles, or a profile's own
@@ -128,7 +131,7 @@ class Session:
         saved = self._load_json(SETTINGS)
         self.settings: dict[str, Any] = {
             "calibration": "", "calibration_name": "", "gain": mics.START_GAIN, "meter_delta_db": None, "target_spl": TARGET_SPL,
-            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], "mimo": None, **saved,
+            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], "mimo": None, "spots": None, **saved,
         }  # fmt: skip
         try:
             self.cal = Calibration(self.settings["calibration"])
@@ -137,6 +140,7 @@ class Session:
             self.settings.update(calibration="", calibration_name="", meter_delta_db=None)
         self.sweeps: dict[str, dict[str, Impulse]] = {}
         self.mains: dict[str, dict[str, Impulse]] = {}
+        self.spots: dict[str, dict[str, Impulse]] = {}  # another position of one sub: its name -> microphone place -> sweep
         self.meta: dict[str, Any] = {}
         self._load_sweeps()
 
@@ -153,7 +157,7 @@ class Session:
 
     def _save_sweeps(self) -> None:
         arrays: dict[str, Any] = {"meta": np.array(json.dumps(self.meta))}
-        for kind, table in (("sub", self.sweeps), ("main", self.mains)):
+        for kind, table in (("sub", self.sweeps), ("main", self.mains), ("spot", self.spots)):
             for pos, row in table.items():
                 for name, ir in row.items():
                     arrays[f"{kind}|{pos}|{name}"] = ir.data.astype(np.float32)
@@ -168,15 +172,15 @@ class Session:
                 self.meta = json.loads(str(z["meta"]))
                 for key in z.files:
                     kind, *rest = key.split("|")
-                    if kind in ("sub", "main"):
+                    if kind in ("sub", "main", "spot"):
                         fs, t0 = z[f"time|{key}"]
-                        table = self.sweeps if kind == "sub" else self.mains
+                        table = {"sub": self.sweeps, "main": self.mains, "spot": self.spots}[kind]
                         table.setdefault(rest[0], {})[rest[1]] = Impulse(z[key].astype(np.float64), float(fs), float(t0))
         except FileNotFoundError:
             return
         except (OSError, KeyError, ValueError):
             logger.warning("%s: the saved sweeps could not be read", FLASH)
-            self.sweeps, self.mains, self.meta = {}, {}, {}
+            self.sweeps, self.mains, self.spots, self.meta = {}, {}, {}, {}
 
     # ---------------------------------------------------------------- settings as the sweeps see them
     @property
@@ -348,7 +352,7 @@ class Session:
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
             "mains": sorted(self.mains), "mains_old": [p for p in self.mains if not self._mains_fit(cfg, p)], "mains_before_sweeps": [p for p in self.mains if self.meta.get("mains_at", {}).get(p, {}).get("older")], "bridge": self.meta.get("bridge"),
             "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
-            "mimo": self.mimo_view(cfg),
+            "mimo": self.mimo_view(cfg), "spots": self.spots_view(),
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
             "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id, "own_subs": p.own_subs} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
             "main_speakers": [b.name for b in cfg.outputs if b.crossover_role not in ("subwoofer",)],
@@ -772,7 +776,7 @@ class Session:
         self._note_low_pass(cfg)
         sound_id = self._sound_id(cfg, crossed=False)
         if self.meta.get("sound_id") != sound_id or [t["id"] for t in self.meta.get("targets", [])] != [t.id for t in self.plan.targets]:
-            self.sweeps, self.mains, self.meta = {}, {}, {}  # they no longer fit the subs' settings
+            self.sweeps, self.mains, self.spots, self.meta = {}, {}, {}, {}  # they no longer fit the subs' settings
         self.progress = [{"id": t.id, "label": t.label, "state": "waiting"} for t in self.plan.targets]
         row: dict[str, Impulse] = {}
         quality: dict[str, dict] = {}
@@ -788,13 +792,9 @@ class Session:
         at = self.meta.setdefault("settings_at", {})
         for done in self.sweeps:
             at.setdefault(done, self._measured_at(done))
-        at[position] = {
-            "trims": {b.id: b.trim_db for b in cfg.outputs},
-            "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
-            "low_pass": {b: plans.WIDE_LOW_PASS.model_dump() for b in self.plan.buses()} | {REAR: CrossoverFilter(enabled=True, order=plans.WIDE_REAR_SLOPE // 6, freq=plans.WIDE_REAR_HZ).model_dump()},
-            "top_hz": sw.F_HIGH,
-        }
+        at[position] = self._settings_now(cfg)
         self.sweeps[position] = row
+        self._forget_spots(position)
         if position in self.mains:
             self.meta.setdefault("mains_at", {}).setdefault(position, {})["older"] = True
         self.meta.update(
@@ -808,6 +808,134 @@ class Session:
         self._save()
         await asyncio.to_thread(self._save_sweeps)
         self.message = f"All subs are measured at the {POSITION_NAMES[position]}." if position == "seat" else f"Measured: {POSITION_NAMES[position]}."
+
+    def _settings_now(self, cfg: HydraConfig) -> dict:
+        """What a sweep that is made now depends on."""
+        return {
+            "trims": {b.id: b.trim_db for b in cfg.outputs},
+            "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
+            "low_pass": {b: plans.WIDE_LOW_PASS.model_dump() for b in self.plan.buses()} | {REAR: CrossoverFilter(enabled=True, order=plans.WIDE_REAR_SLOPE // 6, freq=plans.WIDE_REAR_HZ).model_dump()},
+            "top_hz": sw.F_HIGH,
+        }
+
+    # ---------------------------------------------------------------- another position for one sub
+    def sweep_spot(self, target: str, name: str, position: str) -> None:
+        """Measure only this sub, which now stands somewhere else. All other sweeps stay as they are."""
+        name = " ".join(name.replace("|", " ").split())[:30]
+        self._need("ready", "noise")
+        if not name:
+            raise Refused("Give this position of the subwoofer a name, for example 1 ft back.")
+        if position not in self.sweeps:
+            raise Refused("First measure all subs with the microphone at this place, with the subwoofer where it was.")
+        if target not in self.sweeps[position] or target not in [t.id for t in self.plan.targets]:
+            raise Refused("Choose the subwoofer that was moved.")
+        if not self._open() or self._sound_id(self.cfg) != self.meta.get("sound_id"):
+            raise Refused("A subwoofer's filters were changed after the sweeps. Measure all subs again first.")
+        others = {n: x["target"] for n, x in self.meta.get("spots", {}).items()}
+        if any(t != target for t in others.values()):
+            raise Refused("Only one subwoofer can be tried at other positions at a time. Delete the tried positions first.")
+        if name not in others and len(others) >= MAX_SPOTS:
+            raise Refused(f"{MAX_SPOTS} positions are the most. Delete the tried positions first.")
+        if self.noise is not None:
+            self.set_noise(None)
+        self._run("sweeping", self._sweep_spot(target, name, position))
+
+    async def _sweep_spot(self, target: str, name: str, position: str) -> None:
+        cfg = self.cfg
+        if self._rig_changed:
+            if self._has_rear:
+                await self._rear_bare(cfg)
+            await self._open_rig()
+            self._rig_changed = False
+        self.progress = [{"id": target, "label": f"{self.label(target)}, {name}", "state": "running"}]
+        ir, quality = await asyncio.to_thread(self._measure, target, position)
+        self._go_on()
+        self.progress[0].update(state="done", **quality)
+        t = next(t for t in self.meta["targets"] if t["id"] == target)
+        key = t["bus_id"] or REAR
+        # Kept as if it had been measured together with the others at that place.
+        ir = self._moved(ir, t["side"], self._measured_group(key, self._measured_at(position)), self._measured_group(key, self._settings_now(cfg)))
+        spot = self.meta.setdefault("spots", {}).setdefault(name, {"target": target, "good": {}})
+        spot["good"][position] = bool(quality["good"])
+        self.spots.setdefault(name, {})[position] = ir
+        self.settings["spots"] = None
+        self._save()
+        await asyncio.to_thread(self._save_sweeps)
+        self.message = f"Measured: {self.label(target)}, {name}, at the {POSITION_NAMES[position]}."
+
+    def _forget_spots(self, position: str) -> None:
+        """New sweeps of all subs at this place: what was tried there belongs to the old ones."""
+        for name in list(self.spots):
+            self.spots[name].pop(position, None)
+            if not self.spots[name]:
+                del self.spots[name]
+                self.meta.get("spots", {}).pop(name, None)
+        self.settings["spots"] = None
+
+    def spots_view(self) -> dict[str, Any]:
+        spots = self.meta.get("spots", {})
+        return {
+            "target": next((x["target"] for x in spots.values()), ""), "most": MAX_SPOTS,
+            "tried": [{"name": n, "places": [{"id": p, "name": self.seat_name(p), "good": x["good"].get(p, True)} for p in self.spots.get(n, {})]} for n, x in spots.items()],
+            "result": self.settings["spots"],
+        }  # fmt: skip
+
+    def compare_spots(self) -> dict:
+        """The best tuning for every position of the moved sub, each with its own delays and levels."""
+        if self.stage == "sweeping":
+            raise Refused("Wait until the sweeps are finished.")
+        if not self.spots:
+            raise Refused("Measure the subwoofer at another position first.")
+        cfg = self.cfg
+        if self._sound_id(cfg) != self.meta.get("sound_id"):
+            raise Refused("A subwoofer's filters were changed after the sweeps. Measure all subs again first.")
+        target = self.spots_view()["target"]
+        places = [p for p in AROUND if p in self.sweeps and all(p in row for row in self.spots.values())]
+        if "seat" not in places:
+            raise Refused("Measure every position of the subwoofer with the microphone at the main seat.")
+        groups = self._groups(cfg, {t["bus_id"] or REAR for t in self.meta["targets"]})
+        counted = ["seat", *places] if len(places) > 1 else places
+        rows = []
+        for name, spot in [("", {}), *self.spots.items()]:
+            model = self._model(counted, cfg=cfg, other={p: {target: ir} for p, ir in spot.items()})
+            score, best = opt.search(model, groups, guesses=1000, seeds=(1, 2))
+            rows.append({"name": name, "score": score, **{k: round(v, 2) for k, v in opt.metrics(model, best).items()}})
+        first = min(rows, key=lambda r: r["score"])
+        rows.sort(key=lambda r: r["name"] != "")
+        clear = rows[0]["score"] - first["score"] >= SPOT_CLEARLY
+        out = {"target": target, "label": self.label(target), "rows": rows, "best": first["name"] if clear else "", "clear": clear, "places": [self.seat_name(p) for p in places], "made_at": _now()}
+        self.settings["spots"] = json.loads(json.dumps(out, default=float))
+        self._save()
+        logger.info("%s: positions of %s: %s", FLASH, out["label"], {r["name"] or "where it was": (r["unevenness"], r["late_db"]) for r in rows})
+        return self.settings["spots"]
+
+    def use_spot(self, name: str) -> dict:
+        """The sub stays at this position (or, without a name, where it was)."""
+        if self.stage == "sweeping":
+            raise Refused("Wait until the sweeps are finished.")
+        gone: list[str] = []
+        if name:
+            if name not in self.spots:
+                raise Refused("That position was not measured.")
+            target, row = self.meta["spots"][name]["target"], self.spots[name]
+            if "seat" not in row:
+                raise Refused("Measure that position with the microphone at the main seat first.")
+            gone = [p for p in self.sweeps if p not in row]
+            for p in gone:  # the other sweeps there were made with the sub where it was
+                self.sweeps.pop(p)
+                self.mains.pop(p, None)
+                self.meta.get("mains_at", {}).pop(p, None)
+                self.meta.get("settings_at", {}).pop(p, None)
+            for p, ir in row.items():
+                self.sweeps[p][target] = ir
+            self.meta["saved_at"] = _now()
+            self.settings.update(result=None, check_softer_db=0.0)
+        self.spots = {}
+        self.meta.pop("spots", None)
+        self.settings["spots"] = None
+        self._save()
+        self._save_sweeps()
+        return {"forgotten": [self.seat_name(p) for p in gone]}
 
     # ---------------------------------------------------------------- what a place was measured with
     def _measured_at(self, position: str) -> dict:
@@ -836,11 +964,13 @@ class Session:
             return ir
         return Impulse(ir.data * sign * sw.amplitude(gain), ir.fs, ir.t0 + ms / 1000)
 
-    def _row(self, position: str, ref: dict, low_pass: dict[str, CrossoverFilter]) -> dict[str, Impulse]:
-        """One place's sweeps, all as if measured with the settings ``ref`` and these crossovers."""
+    def _row(self, position: str, ref: dict, low_pass: dict[str, CrossoverFilter], other: dict[str, Impulse] | None = None) -> dict[str, Impulse]:
+        """One place's sweeps, all as if measured with the settings ``ref`` and these crossovers. ``other``:
+        sweeps to take instead of the saved ones."""
         then, out = self._measured_at(position), {}
+        row = {**self.sweeps[position], **(other or {})}
         for t in self.meta["targets"]:
-            if t["id"] in (row := self.sweeps[position]):
+            if t["id"] in row:
                 key = t["bus_id"] or REAR
                 ir = self._crossed(position, t["id"], row[t["id"]], low_pass)
                 out[t["id"]] = self._moved(ir, t["side"], self._measured_group(key, ref), self._measured_group(key, then))
@@ -1053,11 +1183,12 @@ class Session:
         if self.stage == "sweeping":
             raise Refused("Wait until the sweeps are finished.")
         if position is None:
-            self.sweeps, self.mains, self.meta = {}, {}, {}
-            self.settings.update(places={}, mimo=None)
+            self.sweeps, self.mains, self.spots, self.meta = {}, {}, {}, {}
+            self.settings.update(places={}, mimo=None, spots=None)
             (self.folder / SWEEPS).unlink(missing_ok=True)
         else:
             self.sweeps.pop(position, None)
+            self._forget_spots(position)
             self.mains.pop(position, None)
             self.meta.get("mains_at", {}).pop(position, None)
             (self.settings.get("places") or {}).pop(position, None)
@@ -1131,7 +1262,7 @@ class Session:
             out[REAR] = opt.Group(REAR, d.rear_delay_ms, d.rear_delay_ms, d.absorption_trim_db, d.polarity_inverted, REAR in tune, False, movies, (min(opt.REAR_TRIM_DB[0], d.absorption_trim_db), opt.REAR_TRIM_DB[1]))
         return out
 
-    def _model(self, positions: list[str] | None = None, mains: bool = True, lfe: set[str] = frozenset(), cfg: HydraConfig | None = None) -> opt.Model:
+    def _model(self, positions: list[str] | None = None, mains: bool = True, lfe: set[str] = frozenset(), cfg: HydraConfig | None = None, other: dict[str, dict[str, Impulse]] | None = None) -> opt.Model:
         names = [p for p in (positions or AROUND) if p in self.sweeps]
         if positions is None and len(names) > 1 and "seat" in names:
             names.insert(0, "seat")  # the main seat counts double
@@ -1141,7 +1272,7 @@ class Session:
         cfg = cfg or self.cfg
         usable = {p for p in names if mains and p in self.mains and self._mains_fit(cfg, p)}
         shares: dict[str, tuple[float, ...]] = {t["id"]: (t["left"], t["right"]) for t in meta["targets"]}
-        sweeps = [self._row(p, ref, self._low_passes(cfg, lfe)) for p in names]
+        sweeps = [self._row(p, ref, self._low_passes(cfg, lfe), (other or {}).get(p)) for p in names]
         if lfe:
             # Four sounds: left, right, the LFE channel alone, and all three at once.
             only = {t["id"]: t["bus_id"] in lfe for t in meta["targets"]}
@@ -1225,9 +1356,10 @@ class Session:
         result = opt.optimize(
             model(counted if seats == "two" else None), groups, self.meta["anchor"], count, any_rear_polarity=movies,
             in_use=self._cuts_in_use(cfg), keep_cuts=not want_cuts, seats=each, check=each.get("check") if movies or seats == "two" else None,
-            bass_db=bass_db if with_mains else None, bass_ids=[g for g in groups if g not in lfe],
+            bass_db=bass_db if with_mains else None, bass_ids=[g for g in groups if g not in lfe], pairs=not lfe,
         )  # fmt: skip
         result["warnings"] = [w.format_map(names) for w in result["warnings"]]
+        result["advice"] = [self._pair_text(x) for x in result.pop("pairs")]
         rows = result.pop("seats")
         result["seats"] = [{"id": p, "name": self.seat_name(p), "counts": p in counted, **rows[p]} for p in measured]
         result["seats_mode"] = seats
@@ -1278,6 +1410,14 @@ class Session:
         self._save()
         logger.info("%s: found %s, cuts %s; unevenness %s", FLASH, result["settings"], result["cuts"], {k: v["unevenness"] for k, v in result["metrics"].items()})
         return result
+
+    def _pair_text(self, x: dict) -> str:
+        """What only the user's hands can change: Hydra sets both subs of a pair alike."""
+        gain = f"unevenness {x['now']['unevenness']:.1f} → {x['then']['unevenness']:.1f}, late bass {x['now']['late_db']:.0f} → {x['then']['late_db']:.0f} dB"
+        name = self.label(x["target"])
+        if x["kind"] == "wires":
+            return f"{name} would fit better the other way round ({gain}). Switch its amplifier off, then swap + and − on its speaker wire, or on an active sub set the phase switch to 180. If they are swapped now, put them back. Then measure all subs again."
+        return f"{name} would fit better about {opt.PAIR_STEP_DB:.0f} dB quieter than the other one of its pair ({gain}). Turn its amplifier's gain down, then measure all subs again."
 
     def _bad_sweeps(self) -> list[str]:
         return [f"{self.label(k.split('|')[1])} ({POSITION_NAMES[k.split('|')[0]]})" for k, q in self.meta.get("quality", {}).items() if not q.get("good") and k.split("|")[0] in self.sweeps]
@@ -1602,6 +1742,7 @@ class Session:
         targets = {t["id"]: t for t in self.meta["targets"] if (t["bus_id"] or REAR) in groups}
         filtered = {i: t for i, t in targets.items() if (t["bus_id"] or REAR) in used}
         low_pass = self._low_passes(cfg)
+        cut = opt.cut_response(f, cuts) if cuts else np.ones(len(f))
         places = []
         for p in positions:
             model = self._model([p], cfg=cfg).with_cuts(cuts)
@@ -1622,9 +1763,13 @@ class Session:
         for i, t in filtered.items():
             stereo = t["left"] != t["right"]
             if t["id"] == REAR:
-                sources.append(mimo.Source(i, 1.0, 1.0, boost_db=0.0))
-            else:
-                sources.append(mimo.Source(i, t["left"], t["right"], t["side"] if stereo else ""))
+                sources.append(mimo.Source(i, 1.0, 1.0, boost_db=0.0, now=np.ones((2, len(f)), complex)))
+                continue
+            g = groups[t["bus_id"]]
+            ms = g.right_ms if t["side"] == "right" else g.left_ms
+            open_ = opt.low_pass_response(f, CrossoverFilter.model_validate(self._measured_at("seat")["low_pass"][g.id]))
+            today = opt.low_pass_response(f, low_pass[g.id]) / open_ * cut * np.exp(-2j * np.pi * f * ms / 1000) * (-1 if g.inverted else 1)
+            sources.append(mimo.Source(i, t["left"], t["right"], t["side"] if stereo else "", now=np.array([t["left"] * today, t["right"] * today])))
         return grid, places, sources, filtered
 
     def mimo_find(self, used: list[str], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0) -> dict:
@@ -1640,12 +1785,12 @@ class Session:
             raise Refused("Choose at least one subwoofer.")
         positions = [p for p in MUSIC_CLOUD if p in self.sweeps and not self._mimo_place(cfg, p)]
         grid, places, sources, targets = self._mimo_input(cfg, used, positions)
-        res = mimo.solve(grid, places, sources, (self._woofers(cfg) or cfg.outputs[0]).xo_highpass, lead_ms, strength, bass_db)
+        res = mimo.solve(grid, places, sources, lead_ms, strength, bass_db)
         report, warnings = res.report, []
         if len(positions) < 3:
             warnings.append("Only measured at " + ("one place" if len(positions) == 1 else "two places") + ", so the filters can fit that spot and be wrong a foot away, and Hydra cannot test that. Five to seven places around your head are much better.")
-        elif report["untested"]["unevenness"] > report["now"]["unevenness"] - 0.2 and report["untested"]["late_db"] > report["now"]["late_db"] - 0.5:
-            warnings.append("At places that were left out of the search, these filters are hardly better than your normal tuning. Do not expect to hear a gain.")
+        elif not report["better"]:
+            warnings.append(NOT_BETTER)
         if report["early_db"]["then"] > max(-15.0, report["early_db"]["now"] + 3.0):
             warnings.append("Some bass would be heard before the main speakers (pre-echo). Choose a shorter delay of the main speakers, or Gentle.")
         for t, db in report["drive_db"].items():
@@ -1691,6 +1836,8 @@ class Session:
         cfg, found = old.model_copy(deep=True), self.settings["mimo"]
         if on:
             if found and found["made_at"] != old.mimo.made_at:
+                if found.get("better") is False:
+                    raise Refused(NOT_BETTER)
                 if found["sound_id"] != mimo_play.sound_id(old, found["used"]) or found["saved_at"] != self.meta.get("saved_at"):
                     raise Refused("The sweeps or a speaker setting changed after these filters were found. Press Find the filters again.")
                 cfg.mimo = await asyncio.to_thread(self._mimo_files, old, found)

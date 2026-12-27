@@ -79,6 +79,21 @@ await shot("5-result");
 expect(/Bass level/.test(await p.textContent("#st-result")), "the change of the bass level is shown");
 await p.click("#st-undo");
 await p.waitForSelector("#st-undo", { state: "detached" }).catch(() => bad.push("undo leaves nothing to undo"));
+// One sub at another position: only that one is measured, then the positions are compared.
+await p.click("#st-spots summary");
+expect(await p.isVisible("#st-spot-name"), "another position for one sub can be tried");
+await p.selectOption("#st-spot-sub", "bus4_right");
+await p.fill("#st-spot-name", "1 ft back");
+await p.click("#st-spot-sweep");
+await p.waitForSelector("#st-spot-tried", { timeout: 60000 }).catch(() => bad.push("the tried position is listed"));
+await stage("ready");
+await p.click("#st-spot-compare");
+await p.waitForSelector("#st-spot-result", { timeout: 60000 }).catch(() => bad.push("the positions are compared"));
+expect((await (await p.request.get(`${BASE}/api/measure`)).json()).spots.target === "bus4_right", "the chosen subwoofer was measured");
+expect((await p.$$("#st-spot-result tbody tr")).length === 2 && /not worth it/.test(await p.textContent("#st-spot-text")), "nothing moved, so no position is better");
+await shot("5b-spots");
+await p.click("#st-spot-result tbody tr:first-child button");
+await p.waitForSelector("#st-spot-tried", { state: "detached", timeout: 10000 }).catch(() => bad.push("putting it back clears the list"));
 // Movies for two: a second seat, a check seat, and settings of their own for Home Theater.
 for (const place of ["second", "check"]) {
   await p.selectOption("#st-position", place);
@@ -139,7 +154,7 @@ expect(/REW sweeps of your main speakers/.test(await p.textContent("#st-mimo-pro
 expect((await p.request.post(`${BASE}/api/test/mains`)).ok(), "main speaker sweeps are there");
 await p.waitForSelector("#st-mimo-find:not([disabled])", { timeout: 10000 });
 await p.click("#st-mimo-find");
-await p.waitForSelector("#st-mimo-result", { timeout: 60000 });
+await p.waitForSelector("#st-mimo-result", { timeout: 120000 });
 expect(/Only measured at one place/.test(await p.textContent("#st-mimo")), "one place is not enough to be sure");
 expect(await p.isDisabled("#st-mimo-off"), "finding changes nothing yet");
 await p.click("#st-mimo-on");

@@ -27,6 +27,8 @@ LOSS_COST = 0.3  # score points per dB beyond that: subs that cancel each other 
 SEEDS = (1, 2, 3)  # the search starts from three different sets of guesses
 CUT_Q = (2.0, 3.0, 4.0, 5.0)  # narrower ones fit one point of the room only
 CUT_APART = 2 ** (1 / 3)  # two cuts closer than this are one deep cut
+PAIR_STEP_DB = 4.0  # tried: one sub of a pair quieter by this much
+PAIR_CLEARLY = 0.3  # what turning a knob or a wire must gain to be worth telling
 CLEARLY = 0.2  # normal rear polarity must be this much better to be mentioned
 NEAR = 0.1
 # Bass against the main speakers: the average level of each, in dB, over these ranges
@@ -438,6 +440,31 @@ def shift_levels(model: Model, groups: dict[str, Group], ids: list[str], target_
     return moved(shift), {"shift_db": shift, "short_db": round(wanted - shift, 1) if abs(wanted - shift) >= 0.75 else 0.0}
 
 
+# ------------------------------------------------------------------ one sub of a pair
+
+
+def pair_advice(model: Model, best: dict[str, Group]) -> list[dict[str, Any]]:
+    """Hydra sets level and polarity for both subs of a pair together. Would the result be clearly better with
+    one of them turned around (its speaker wires swapped) or quieter (its amplifier's gain)? For every free
+    pair the best such change, or nothing. A swapped wire is only a change of sign, so no new sweep is needed
+    to know."""
+    out = []
+    here = _full(model, best)
+    pairs = [[t for t, (owner, _side) in model.owner.items() if owner == gid] for gid, g in best.items() if g.free and g.turn]
+    for two in pairs:
+        if len(two) != 2 or model.shares[two[0]] != model.shares[two[1]]:
+            continue
+        found = []
+        for target, kind, factor in ((two[1], "wires", -1.0), *((t, "gain", 10 ** (-PAIR_STEP_DB / 20)) for t in two)):
+            changed = replace(model, spectra=[{**at, target: at[target] * factor} if target in at else at for at in model.spectra])
+            score, groups = search(changed, best, guesses=500, seeds=(1,))
+            found.append((score, kind, target, metrics(changed, groups)))
+        score, kind, target, then = min(found, key=lambda x: x[0])
+        if score < here - PAIR_CLEARLY:
+            out.append({"target": target, "kind": kind, "now": _rounded(metrics(model, best)), "then": _rounded(then)})
+    return out
+
+
 # ------------------------------------------------------------------ the whole job
 
 
@@ -484,11 +511,13 @@ def optimize(
     check: Model | None = None,
     bass_db: float | None = None,
     bass_ids: list[str] | None = None,
+    pairs: bool = False,
 ) -> dict[str, Any]:
     """``now``: the settings in use; groups marked ``free`` are searched. ``in_use``: the room cuts that
     play now; ``keep_cuts``: they stay. ``seats``: one model per place, for the table. ``check``: a seat
     that only decides between settings that are nearly equal for the others. ``bass_db``: after the
-    search, move the subs in ``bass_ids`` together so that the bass is this far above the main speakers."""
+    search, move the subs in ``bass_ids`` together so that the bass is this far above the main speakers.
+    ``pairs``: also say if one sub of a pair should be turned around or down by hand."""
     in_use = in_use or []
     warnings: list[str] = []
     # The cuts and the timing depend on each other. So the search starts without cuts, and once more with
@@ -553,6 +582,7 @@ def optimize(
         "curves": lines,
         "warnings": warnings,
         "bass_vs_mains": balance,
+        "pairs": pair_advice(fitted, best) if pairs else [],
         "band_hz": list(BAND_HZ),
     }
 

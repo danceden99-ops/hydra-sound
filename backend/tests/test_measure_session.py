@@ -17,6 +17,7 @@ from app.audio import focusrite, interfaces, room_plan
 from app.audio import multichannel as mc
 from app.config import ConfigStore
 from app.measure import mic as mics
+from app.measure import optimizer as opt
 from app.measure import session as sessions
 from app.measure import sweep as sw
 
@@ -612,3 +613,71 @@ async def test_sweeps_from_before_and_after_apply_fit_together(world) -> None:
         a, b = s._as_played(t, "seat"), s._as_played(t, "left")
         diff = sw.compare(a, b)
         assert abs(diff["level_db"]) < 0.3 and abs(diff["delay_ms"]) < 0.3, (t, diff)
+
+
+@needs_camilla
+@pytest.mark.asyncio
+async def test_one_sub_is_tried_at_another_position(world) -> None:
+    s = await _started(world)
+    with pytest.raises(sessions.Refused, match="First measure all subs"):
+        s.sweep_spot("bus4_right", "1 ft back", "seat")
+    s.sweep("seat")
+    await world.done()
+    before = dict(s.sweeps["seat"])
+    was = world.room.irs[11]
+    world.room.irs[11] = sim.speaker_ir(8.35, 1.4, ((31.0, 0.35, -0.1), (47.0, 0.3, 0.1)))  # hardly rings there
+    world.s._rig_changed = True  # the simulated room is read when the player starts
+    s.sweep_spot("bus4_right", " 1 ft|back ", "seat")
+    await world.done()
+    assert s.stage == "ready" and s.message.startswith("Measured"), s.error
+    view = s.view()["spots"]
+    assert view["target"] == "bus4_right" and [t["name"] for t in view["tried"]] == ["1 ft back"]
+    assert s.sweeps["seat"] == before  # nothing else is touched
+    with pytest.raises(sessions.Refused, match="Only one subwoofer"):
+        s.sweep_spot("bus4_left", "elsewhere", "seat")
+
+    found = await asyncio.to_thread(s.compare_spots)
+    assert [r["name"] for r in found["rows"]] == ["", "1 ft back"] and found["places"] == ["main seat"]
+    old, new = (r["score"] for r in found["rows"])
+    assert old != new and found["clear"] is (new < old - sessions.SPOT_CLEARLY) and found["best"] == ("1 ft back" if found["clear"] else "")
+    again = sessions.Session(world.state)  # it is still there after a restart
+    assert set(again.spots["1 ft back"]) == {"seat"} and again.view()["spots"]["result"]["label"] == found["label"]
+
+    assert s.use_spot("1 ft back") == {"forgotten": []}
+    assert s.spots == {} and s.view()["spots"]["tried"] == []
+    moved = s.sweeps["seat"]
+    assert moved["bus4_right"] is not before["bus4_right"] and all(moved[t] is before[t] for t in before if t != "bus4_right")
+    # The same as if all subs had been measured again.
+    s.sweep("left")
+    await world.done()
+    diff = sw.compare(s.sweeps["left"]["bus4_right"], moved["bus4_right"])
+    assert abs(diff["level_db"]) < 0.3 and abs(diff["delay_ms"]) < 0.2
+    world.room.irs[11] = was
+
+
+def test_a_position_that_not_every_place_knows(world) -> None:
+    """Kept: the places where the moved sub was measured. The others were made with the sub where it was."""
+    s = _measured(world, ("seat", "left"))
+    s.spots = {"back": {"seat": s.sweeps["seat"]["rear"]}}
+    s.meta["spots"] = {"back": {"target": "rear", "good": {"seat": True}}}
+    assert len(s.use_spot("back")["forgotten"]) == 1 and set(s.sweeps) == {"seat"}
+    s.spots = {"back": {"seat": s.sweeps["seat"]["rear"]}}
+    s.meta["spots"] = {"back": {"target": "rear", "good": {"seat": True}}}
+    s._forget_spots("seat")  # measured again there
+    assert s.spots == {} and s.view()["spots"]["target"] == ""
+
+
+def test_one_sub_of_a_pair_the_other_way_round() -> None:
+    """Hydra turns both subs of a pair together, so it can only say that a wire should be swapped."""
+    room = lambda ms, gain, a, b: sim.speaker_ir(ms, gain, ((31.0, 0.35, a), (47.0, 0.3, b)))
+    at = {"svs": room(8, 1.0, 0.3, 0.2), "hsu_left": room(8, 0.9, -0.2, -0.1), "hsu_right": room(8.2, 0.9, -0.15, -0.15)}
+    irs = {k: opt.Impulse(v, sim.RATE, 0.0) for k, v in at.items()}
+    owner = {"svs": ("svs", "both"), "hsu_left": ("hsu", "left"), "hsu_right": ("hsu", "right")}
+    shares = {k: (0.5, 0.5) for k in at}
+    groups = {"svs": opt.Group("svs"), "hsu": opt.Group("hsu", free=True)}
+    right = opt.build([irs], shares, owner, groups)
+    wrong = opt.build([irs | {"hsu_right": opt.Impulse(-at["hsu_right"], sim.RATE, 0.0)}], shares, owner, groups)
+    for model, expected in ((right, []), (wrong, [("hsu_right", "wires")])):
+        found = opt.pair_advice(model, opt.search(model, groups, guesses=500, seeds=(1,))[1])
+        assert [(x["target"], x["kind"]) for x in found] == expected
+    assert found[0]["then"]["unevenness"] < found[0]["now"]["unevenness"]
