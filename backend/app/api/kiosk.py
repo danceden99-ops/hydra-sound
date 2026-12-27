@@ -8,7 +8,7 @@ import time
 from typing import Literal
 
 from app.api.routes import get_audio_health
-from app.kiosk import rest, status
+from app.kiosk import rest, source, status
 from app.kiosk.supervisor import render_preview
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -36,6 +36,16 @@ async def get_screen(request: Request, hops: int = Query(0, ge=0, le=8)) -> dict
         found = {**await _own_screen(state), "browsed_s": state.kiosk_rest.browsed_s()}
     # Sleep and dimming are for the display on this box; another box that asks decides for its own.
     return found if hops else {**found, "panel": await rest.update(state, found)}
+
+
+@router.get("/volume")
+async def get_volume(request: Request) -> dict:
+    """Only the volume, for a display that asks often. ``ask``: another box's volume is shown; it is there."""
+    state = request.app.state
+    cfg = state.config_store.get()
+    if (main := source.main_box(state, cfg)) is not None:
+        return {"ask": state.kiosk_main.answered or main[1]}
+    return {"percent": cfg.volume.current_volume, "muted": bool(cfg.volume.muted)}
 
 
 class TryScreen(BaseModel):

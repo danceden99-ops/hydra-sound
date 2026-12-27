@@ -229,7 +229,6 @@ def build(state, health: dict) -> dict:
     if line:
         jack = path_view._line_jack(cfg)
         title, artist, album = active.name if active else "Line input", jack.label if jack else cfg.renderers.usb_input.device_name, ""
-    level = f"{vol.current_volume}%"
     buses = _playing_buses(cfg, source)
     if cfg.multichannel.enabled:
         n = len(buses)
@@ -244,8 +243,8 @@ def build(state, health: dict) -> dict:
         eq_node(cfg, source, dsp),
         {
             "title": "Volume",
-            "line": "Muted" if vol.muted else level if vol.mode != "disabled" else "Not used",
-            "detail": "Fixed for this profile" if fixed else {"software": "Software", "hardware": "In the DAC"}.get(vol.mode, "Full level"),
+            "line": {"software": "Software", "hardware": "In the DAC"}.get(vol.mode, "Not used"),  # how loud is shown much bigger above
+            "detail": "Fixed for this profile" if fixed else "" if vol.mode in ("software", "hardware") else "Full level",
             "tone": "dsp" if vol.mode == "software" else "",
         },
         {"title": "Outputs" if cfg.multichannel.enabled else "Output", "line": where, "detail": _format(s, "outgoing") if source else "", "tone": "bad" if broken else "on" if s.state == "playing" and source else ""},
