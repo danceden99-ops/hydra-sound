@@ -18,3 +18,6 @@ Thumbs.db
 
 # Temporary files
 *.tmp
+
+# Local notes kept out of the repo
+docs/Hydra Sound vs. Dirac Live ART*
