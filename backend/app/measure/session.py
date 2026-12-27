@@ -1111,9 +1111,11 @@ class Session:
         place = self.place_of(position)
         return (place or {}).get("name") or POSITION_NAMES[position]
 
-    def optimize(self, tune: list[str], cuts: bool = True, profile_id: str = "", use_mains: bool = True, own: bool | None = None, seats: str = "main") -> dict:
+    def optimize(self, tune: list[str], cuts: bool = True, profile_id: str = "", use_mains: bool = True, own: bool | None = None, seats: str = "main", bass_db: float | None = None) -> dict:
         """``own``: a movie profile gets its own polarity, left/right delays and EQ cuts for the subs (None:
-        as it is now). ``seats``: "main" for one listener, "two" for the main and the second seat alike."""
+        as it is now). ``seats``: "main" for one listener, "two" for the main and the second seat alike.
+        ``bass_db``: set the subs' level so that the bass is this far above the main speakers (needs their
+        REW sweeps). None: the levels stay as the search leaves them."""
         if "seat" not in self.sweeps:
             raise Refused("Measure at the main seat first.")
         if seats == "two" and "second" not in self.sweeps:
@@ -1156,6 +1158,7 @@ class Session:
         result = opt.optimize(
             model(counted if seats == "two" else None), groups, self.meta["anchor"], count, any_rear_polarity=movies,
             in_use=self._cuts_in_use(cfg), keep_cuts=not want_cuts, seats=each, check=each.get("check") if movies or seats == "two" else None,
+            bass_db=bass_db if with_mains else None, bass_ids=[g for g in groups if g not in lfe],
         )  # fmt: skip
         result["warnings"] = [w.format_map(names) for w in result["warnings"]]
         rows = result.pop("seats")
@@ -1181,6 +1184,11 @@ class Session:
         wide = model(["seat"]).wide
         result["tuned_to"] = {"front_hz": opt.WIDE_HZ[1] if whole else opt.BAND_HZ[1], "lfe_hz": (opt.WIDE_HZ[1] if wide[2] else opt.BAND_HZ[1]) if lfe & set(groups) else None}
         result["mains_missing"] = [] if whole else [{"id": p, "name": self.seat_name(p)} for p in counted if p not in have_mains]
+        if bass_db is not None and not with_mains:
+            result["warnings"].append("The level against the main speakers was not set: it needs their REW sweeps.")
+        if (balance := result["bass_vs_mains"]) and balance["short_db"]:
+            short = balance["short_db"]
+            result["warnings"].append(f"The bass is {abs(short):.1f} dB {'short of' if short > 0 else 'above'} the level you chose: Hydra cannot turn every sub that far. Turn every sub amplifier's gain {'up' if short > 0 else 'down'} by the same amount, then measure the subs again.")
         bad = [q for q in self._bad_sweeps()]
         if bad:
             result["warnings"].insert(0, f"The two sweeps of {bad[0]} differ. Measure again in a quieter room.")
@@ -1380,9 +1388,16 @@ class Session:
             if res["cuts_asked"]:
                 fit.cuts = [c.model_copy() for c in cuts]
             dsp_profiles.set_subs(cfg, target, tuned)
+        levels = (res.get("bass_vs_mains") or {}).get("levels") or {}
+        for b in cfg.outputs:
+            level = b if stored is None else stored.buses.get(b.id)
+            if b.id in levels and level is not None:
+                level.trim_db = levels[b.id]
         rear = cfg.dba if stored is None else stored.dba_rear
         if rear is None:
             return
+        if REAR in levels:
+            rear.absorption_trim_db = levels[REAR]
         if s := res["settings"].get(REAR):
             rear.rear_delay_ms, rear.absorption_trim_db, rear.polarity_inverted = s["left_ms"], s["trim_db"], s["inverted"]
         if res["cuts_asked"] and any(t["id"] == REAR for t in self.meta["targets"]):

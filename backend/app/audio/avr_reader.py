@@ -218,6 +218,97 @@ def read_yamaha_avr(ip: str, pattern: str = "Pattern_2", timeout: float = 4.0) -
     }
 
 
+# The receiver channels whose signal can go on into Hydra: the front and subwoofer pre-outs.
+EQ_CHANNELS = ("Front_L", "Front_R", "Subwoofer_1", "Subwoofer_2")
+
+
+def _freq_hz(text: str) -> float | None:
+    """'62.5 Hz' or '1.00 kHz' as Hz."""
+    number = _extract_number(text)
+    return None if number is None else number * (1000.0 if "khz" in text.lower() else 1.0)
+
+
+def parse_yamaha_peq_xml(xml_text: str) -> list[dict[str, float]]:
+    """The bands of one channel's parametric EQ, those at 0 dB left out."""
+    root = ET.fromstring(xml_text)
+    if root.attrib.get("RC") not in (None, "0"):
+        raise ValueError(f"Yamaha returned RC={root.attrib.get('RC')}")
+    bands, found = [], False
+    for el in root.iter():
+        if not el.tag.startswith("Band_"):
+            continue
+        found = True
+        freq = _freq_hz((el.findtext("Freq") or "").strip())
+        gain = _val_exp_to_float(el.find("Gain"))
+        q = _extract_number(el.findtext("Q") or "")
+        if freq and q and gain:
+            bands.append({"freq": round(freq, 1), "gain": round(gain, 1), "q": q})
+    if not found:
+        raise ValueError("No EQ bands found in Yamaha XML response.")
+    return bands
+
+
+def read_yamaha_eq(ip: str, pattern: str = "Pattern_2", timeout: float = 4.0) -> dict[str, Any]:
+    """The EQ of the speaker pattern that is in use, for the channels that feed Hydra (read-only).
+    ``pattern``: used only when the receiver does not say which one is in use."""
+
+    def get(path: str) -> ET.Element:
+        tags = path.split("/")
+        inner = "GetParam"
+        for tag in reversed(tags):
+            inner = f"<{tag}>{inner}</{tag}>"
+        root = ET.fromstring(_yamaha_get_xml(ip, f'<YAMAHA_AV cmd="GET">{inner}</YAMAHA_AV>', timeout=timeout))
+        if root.attrib.get("RC") not in (None, "0"):
+            raise ValueError(f"Yamaha returned RC={root.attrib.get('RC')} for {path}")
+        return root
+
+    def text(path: str, find: str) -> str:
+        """A setting that only adds to the picture: "" where the model does not have it."""
+        try:
+            return (get(path).findtext(f".//{find}") or "").strip()
+        except Exception as exc:
+            logger.debug("Yamaha %s read skipped: %s", path, exc)
+            return ""
+
+    try:
+        active = text("System/Speaker_Preout/Pattern_Sel", "Pattern_Sel")
+        pat = active.replace(" ", "_") if active.replace(" ", "_") in ("Pattern_1", "Pattern_2") else pattern
+        base = f"System/Speaker_Preout/{pat}"
+        sel = (get(f"{base}/PEQ/Sel").findtext(".//Sel") or "").strip()
+        if sel not in ("Manual", "Flat", "Front", "Natural", "Through"):
+            raise ValueError(f"Unknown EQ type {sel!r}")
+        channels: dict[str, list[dict[str, float]]] = {}
+        for channel in EQ_CHANNELS:
+            if sel == "Through":
+                channels[channel] = []
+                continue
+            try:
+                xml = ET.tostring(get(f"{base}/PEQ/{sel}_Data/{channel}"), encoding="unicode")
+                channels[channel] = parse_yamaha_peq_xml(xml)
+            except ValueError:
+                if channel.startswith("Front"):
+                    raise  # without the fronts the summary would be wrong
+    except Exception as exc:
+        raise RuntimeError(_friendly_avr_error("Yamaha", ip.strip(), exc)) from exc
+
+    return {
+        "ok": True,
+        "read_only": True,
+        "ip": ip.strip(),
+        "pattern": pat,
+        "active_pattern": active,
+        "eq_type": sel,
+        "channels": channels,
+        "front_size": text(f"{base}/Config/Front", "Type"),
+        "subwoofer_1": text(f"{base}/Config/Subwoofer", "Subwoofer_1/Type"),
+        "subwoofer_2": text(f"{base}/Config/Subwoofer", "Subwoofer_2/Type"),
+        "ypao_volume": text("Main_Zone/Sound_Video/YPAO_Volume", "YPAO_Volume"),
+        "extra_bass": text("Main_Zone/Sound_Video/Extra_Bass", "Extra_Bass"),
+        "adaptive_drc": text("Main_Zone/Sound_Video/Adaptive_DRC", "Adaptive_DRC"),
+        "captured_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
 def parse_denon_distance_xml(xml_text: str) -> dict[str, Any]:
     """Best-effort parser for Denon/Marantz get_config XML speaker distances & audio delay."""
     root = ET.fromstring(xml_text)

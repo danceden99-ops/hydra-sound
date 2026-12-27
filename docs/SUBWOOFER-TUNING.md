@@ -68,8 +68,31 @@ hears. Set them first, then leave them alone.
    gets louder.
 7. Press **Resume music**.
 
+To match the subs to the main speakers, see the next section.
+
 Do this before you measure for Room EQ. If you change a sub's crossover or speaker EQ later, measure again.
 Do the same after you turned a knob or swapped a wire: Hydra cannot notice that by itself.
+
+## Matching the subs to the main speakers
+
+Do it in this order. Steps 1 and 2 make the subs match each other; step 4 sets all of them against the main speakers.
+
+1. **Lined-up pair against the woofers, by hand in REW:** level and delay of the subs next to the main speakers.
+2. **The other subs against that pair:** **Compare all subs** (step 4 above), then tape the knobs.
+3. **Measure:** **Measure all subs**, then take and add the three main speaker sweeps ([below](#sweeps-of-the-main-speakers-taken-by-hand)).
+4. **Result:** choose **Bass level against the main speakers**, press **Find the best settings**, then **Apply**.
+
+| Choice | Bass (25 to 80 Hz, subs and woofers together) against the main speakers (100 to 250 Hz) |
+|---|---|
+| Leave the sub levels as found (proposed at first) | Hydra does not aim at a level. It still shows where you are. |
+| Level with the main speakers | The same average level |
+| 3 dB or 6 dB above them | More bass, a matter of taste |
+
+- All subs that play the front bass move by the same amount, so their blend stays as found. That includes the lined-up pair.
+- Subs that play only the LFE channel in movies are left alone. Set their level with the receiver's test tone.
+- Hydra cannot turn a sub above its own top level (0 dB, or +6 dB for the rear one). The result then says how much is
+  missing: turn every sub amplifier up by that much and measure again.
+- It is an average over one or two seats. Listen, and pick the choice you like.
 
 ## Microphone places
 

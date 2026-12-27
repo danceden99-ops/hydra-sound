@@ -188,12 +188,13 @@ class Optimize(BaseModel):
     use_mains: bool = True
     own_subs: bool | None = None  # a movie profile gets its own polarity, left/right delays and EQ cuts
     seats: Literal["main", "two"] = "main"
+    bass_db: float | None = Field(default=None, ge=-6, le=12)  # bass above the main speakers; None: leave the levels
 
 
 @router.post("/optimize")
 async def optimize(body: Optimize, request: Request) -> dict:
     s = _session(request)
-    result = await _do(asyncio.to_thread(s.optimize, body.tune, body.cuts, body.profile_id, body.use_mains, body.own_subs, body.seats))
+    result = await _do(asyncio.to_thread(s.optimize, body.tune, body.cuts, body.profile_id, body.use_mains, body.own_subs, body.seats, body.bass_db))
     return {"result": result, "view": s.view(_page(request))}
 
 

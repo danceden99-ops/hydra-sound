@@ -988,6 +988,34 @@ async def read_avr_endpoint(body: AvrReadRequest, request: Request) -> dict:
     return {"ok": True, "read_only": True, "snapshot": res, "avr": cfg.avr.model_dump()}
 
 
+class AvrEqRequest(BaseModel):
+    ip: str
+    pattern: Literal["Pattern_1", "Pattern_2"] = "Pattern_2"
+
+
+@router.post("/avr/eq")
+async def avr_eq_endpoint(body: AvrEqRequest, request: Request) -> dict:
+    """Read the receiver's EQ (Yamaha only, read-only) and put Hydra's movie EQ next to it."""
+    import asyncio
+
+    from app.audio import eq_overlap
+    from app.audio.avr_reader import read_yamaha_eq
+
+    ip = body.ip.strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="AVR IP address is required.")
+    try:
+        ypao = await asyncio.to_thread(read_yamaha_eq, ip, body.pattern)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    cfg: HydraConfig = request.app.state.config_store.get()
+    cfg.avr.ip = ip
+    request.app.state.config_store.save(cfg)
+    result = eq_overlap.build(request.app.state.config_store.get(), ypao)
+    logger.info("[avr] read-only EQ %s: %s type %s, %d overlap(s)", ip, ypao["pattern"], ypao["eq_type"], sum(len(p["overlaps"]) for p in result["paths"]))
+    return {"ok": True, "read_only": True, "receiver": {k: v for k, v in ypao.items() if k != "channels"}, **result}
+
+
 @router.post("/avr/compare")
 async def compare_avr_endpoint(body: AvrCompareRequest, request: Request) -> dict:
     """Compute Before/After speaker distances and suggested lip-sync (read-only)."""

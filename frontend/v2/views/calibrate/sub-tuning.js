@@ -21,6 +21,7 @@ export function mount(el) {
   let tune = null; // ids of the outputs to tune; null: all that can be
   let cuts = true;
   let useMains = true;
+  let bass = ""; // bass above the main speakers, dB; "": leave the levels
   let ownSubs = true; // a movie profile gets its own polarity, left/right delays and EQ cuts
   let seats = ""; // "main" or "two"; "": two for movies, once the second seat is measured
   let profile = "";
@@ -376,9 +377,12 @@ export function mount(el) {
           : movies
             ? h("p", { class: "muted small", id: "st-second-hint" }, "Two people? Measure the second seat in step 5 first. Then you can tune for both seats alike.")
             : null,
+        view.mains.length && useMains
+          ? h("label", { class: "field" }, h("span", { class: "field-label" }, "Bass level against the main speakers"), h("select", { id: "st-bass", onchange: (e) => { bass = e.target.value; } }, [["", "Leave the sub levels as found"], ["0", "Level with the main speakers"], ["3", "3 dB above them"], ["6", "6 dB above them"]].map(([v, label]) => h("option", { value: v, selected: v === bass }, label))))
+          : h("p", { class: "muted small", id: "st-bass-hint" }, "With your main speaker sweeps (step 7), Hydra can also set the subs\u2019 level against the main speakers."),
         movies ? h("label", { class: "st-check" }, h("input", { type: "checkbox", id: "st-own", checked: ownSubs, onchange: (e) => { ownSubs = e.target.checked; } }), ` ${target.name} gets its own polarity, left/right delays and EQ cuts for the subwoofers. ${musicName} keeps its own. Without this they stay as ${musicName} has them.`) : null,
         movies ? h("p", { class: "note", id: "st-movie-note" }, "For movies, first set the subwoofer level with the receiver\u2019s test tone and your meter. Hydra leaves the level of the subs that play the LFE alone. Low cuts, boosts and crossovers never change. Steps: \u201cMovies and the LFE channel\u201d in the user guide.") : null,
-        h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile, own_subs: movies ? ownSubs : null, seats: seatMode }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
+        h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the best settings", () => act("optimize", { tune: chosen(), cuts, use_mains: useMains, profile_id: profile, own_subs: movies ? ownSubs : null, seats: seatMode, bass_db: bass === "" || !useMains || !view.mains.length ? null : Number(bass) }), { primary: !r, id: "st-optimize", off: view.stage === "sweeping" || view.stale })),
       ],
       r
         ? [
@@ -390,6 +394,7 @@ export function mount(el) {
             h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, ["", "Unevenness", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, metric("Now", r.metrics.now), metric("With these settings", r.metrics.predicted))),
             h("p", { class: "muted small" }, "Lower unevenness is better. For late bass, a more negative number is better. The bass level is the average; taking peaks away lowers it a little."),
             seatTable(r),
+            bassLevel(r),
             r.loudness_db && Math.abs(r.loudness_db) >= 0.5 ? h("p", { class: `note${r.loudness_db > 1 ? " warn" : ""}`, id: "st-loudness" }, `After Apply everything plays ${louder(r.loudness_db)}, the main speakers too, because the subs\u2019 boost needs ${r.loudness_db > 0 ? "less" : "more"} room. The balance stays right. Check the fixed movie volume again.`) : null,
             bassChart(r.curves.freqs_hz, [[r.curves.now, "#8b949e", "Now"], [r.curves.predicted, "#39c5cf", "With these settings"]], "Bass at the seat now and with the settings that were found"),
             r.alternative_rear ? h("p", { class: "note" }, `The rear sub would also score well with normal polarity (${r.alternative_rear.left_ms} ms, ${r.alternative_rear.trim_db} dB), but then it is no longer a bass array. It is not applied from here.`) : null,
@@ -404,6 +409,16 @@ export function mount(el) {
         : null,
       view.check ? h("p", { class: view.check.matches ? "note" : "note warn", id: "st-check-result" }, view.check.matches ? `It matches: left within ${view.check.left.difference_db} dB and right within ${view.check.right.difference_db} dB of what was worked out.` : `It does not match (left ${view.check.left.difference_db} dB, right ${view.check.right.difference_db} dB apart). Was the microphone or an amplifier\u2019s level moved? Measure again, or press Undo.`) : null
     );
+  }
+
+  /** The subs' level against the main speakers, when their sweeps are there. */
+  function bassLevel(r) {
+    const b = r.bass_vs_mains;
+    if (!b) return null;
+    const rel = (db) => (Math.abs(db) < 0.5 ? "level with" : `${Math.abs(db).toFixed(1)} dB ${db > 0 ? "above" : "below"}`);
+    return h("p", { class: "note", id: "st-bass-result" },
+      `Bass (25 to 80 Hz) is ${rel(b.now_db)} the main speakers (100 to 250 Hz) now, and ${rel(b.then_db)} them with these settings.`,
+      b.shift_db ? ` All subs that play the front bass are turned ${b.shift_db > 0 ? "up" : "down"} by ${Math.abs(b.shift_db).toFixed(1)} dB for that, the ones that stay as they are included.` : "");
   }
 
   /** Up to where the bass was made even, and what is needed to go further. */

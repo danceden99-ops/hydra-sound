@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from app.audio import eq_overlap
 from app.audio.avr_reader import (
     _yamaha_get_xml,
     compute_avr_calibration,
     parse_denon_distance_xml,
     parse_yamaha_distance_xml,
     parse_yamaha_lipsync_xml,
+    read_yamaha_eq,
 )
+from app.config import EQBand, EQPreset, HydraConfig
 
 # Exact live XML captured read-only from the Yamaha RX-A3060 (Pattern_2)
 SAMPLE_RX_A3060_DIST = (
@@ -118,3 +121,65 @@ def test_parse_yamaha_pattern_sel_xml() -> None:
     xml = '<YAMAHA_AV rsp="GET" RC="0"><System><Speaker_Preout><Pattern_Sel>Pattern 2</Pattern_Sel></Speaker_Preout></System></YAMAHA_AV>'
     assert parse_yamaha_pattern_sel_xml(xml) == "Pattern 2"
 
+
+
+def _peq(*bands: tuple[str, int, str], rc: str = "0") -> str:
+    inner = "".join(f"<Band_{i}><Freq>{f}</Freq><Gain><Val>{g}</Val><Exp>1</Exp><Unit>dB</Unit></Gain><Q>{q}</Q></Band_{i}>" for i, (f, g, q) in enumerate(bands, 1))
+    return f'<YAMAHA_AV rsp="GET" RC="{rc}"><System><Speaker_Preout><Pattern_2><PEQ><Front_Data><X>{inner}</X></Front_Data></PEQ></Pattern_2></Speaker_Preout></System></YAMAHA_AV>'
+
+
+def _fake_receiver(monkeypatch, eq_type: str = "Front") -> list[str]:
+    """Answers the way the RX-A3060 did; returns every request that was sent."""
+    sent: list[str] = []
+
+    def reply(value: str) -> str:
+        return f'<YAMAHA_AV rsp="GET" RC="0">{value}</YAMAHA_AV>'
+
+    def get(_ip, body, timeout=4.0):
+        sent.append(body)
+        if "Pattern_Sel" in body:
+            return reply("<System><Speaker_Preout><Pattern_Sel>Pattern 2</Pattern_Sel></Speaker_Preout></System>")
+        if "<Sel>GetParam</Sel>" in body:
+            return reply(f"<System><PEQ><Sel>{eq_type}</Sel></PEQ></System>")
+        if "Subwoofer_1></" in body or "<Subwoofer_1>GetParam" in body:
+            return _peq(("49.6 Hz", -5, "1.260"), ("250.0 Hz", 40, "0.630"), ("1.00 kHz", 0, "1.000"))
+        if "<Subwoofer_2>GetParam" in body:
+            return _peq(("49.6 Hz", 0, "1.260"), rc="2")
+        if "_Data>" in body:
+            return _peq(("62.5 Hz", 0, "1.000"), ("1.00 kHz", 0, "1.000"))
+        if "YPAO_Volume" in body:
+            return reply("<Main_Zone><Sound_Video><YPAO_Volume>Auto</YPAO_Volume></Sound_Video></Main_Zone>")
+        if "<Subwoofer>GetParam" in body:
+            return reply("<Config><Subwoofer><Subwoofer_1><Type>Use</Type></Subwoofer_1></Subwoofer></Config>")
+        return reply("")
+
+    monkeypatch.setattr("app.audio.avr_reader._yamaha_get_xml", get)
+    return sent
+
+
+def test_yamaha_eq_is_read_from_the_pattern_in_use_and_only_read(monkeypatch) -> None:
+    sent = _fake_receiver(monkeypatch)
+    out = read_yamaha_eq("1.2.3.4", pattern="Pattern_1")
+    assert out["pattern"] == "Pattern_2" and out["eq_type"] == "Front" and out["ypao_volume"] == "Auto" and out["subwoofer_1"] == "Use"
+    assert out["channels"]["Front_L"] == [] and "Subwoofer_2" not in out["channels"]
+    assert out["channels"]["Subwoofer_1"] == [{"freq": 49.6, "gain": -0.5, "q": 1.26}, {"freq": 250.0, "gain": 4.0, "q": 0.63}]
+    assert all(b.startswith('<YAMAHA_AV cmd="GET">') and "PUT" not in b for b in sent)
+
+
+def test_yamaha_eq_through_has_no_bands(monkeypatch) -> None:
+    sent = _fake_receiver(monkeypatch, "Through")
+    out = read_yamaha_eq("1.2.3.4")
+    assert all(v == [] for v in out["channels"].values()) and not any("_Data>" in b for b in sent)
+
+
+def test_movie_eq_overlap(monkeypatch) -> None:
+    cfg = HydraConfig()
+    cfg.eq_presets = [EQPreset(id="p", name="Room", bands=[EQBand(freq=50.0, gain=-6.0, q=2.0)])]
+    cfg.outputs[0].eq_enabled, cfg.outputs[0].eq_preset_id = True, "p"
+    cfg.profiles.enabled = False
+    ypao = {"eq_type": "Manual", "ypao_volume": "Auto", "adaptive_drc": "Off", "channels": {"Front_L": [{"freq": 50.0, "gain": -4.0, "q": 1.26}], "Front_R": [{"freq": 50.0, "gain": 4.0, "q": 1.26}]}}
+    out = eq_overlap.build(cfg, ypao)
+    found = {o["receiver"]: o for o in out["paths"][0]["overlaps"]}
+    assert found["Receiver front left"]["kind"] == "add" and found["Receiver front right"]["kind"] == "oppose"
+    assert 25 < found["Receiver front left"]["from_hz"] < 50 < found["Receiver front left"]["to_hz"] < 90
+    assert len(out["paths"]) == 1 and len(out["warnings"]) == 2 and any("line input is off" in n for n in out["notes"])

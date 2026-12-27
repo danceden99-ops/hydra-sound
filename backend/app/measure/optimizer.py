@@ -29,6 +29,10 @@ CUT_Q = (2.0, 3.0, 4.0, 5.0)  # narrower ones fit one point of the room only
 CUT_APART = 2 ** (1 / 3)  # two cuts closer than this are one deep cut
 CLEARLY = 0.2  # normal rear polarity must be this much better to be mentioned
 NEAR = 0.1
+# Bass against the main speakers: the average level of each, in dB, over these ranges
+BASS_HZ = (25.0, 80.0)  # the subs and the woofers together
+ABOVE_HZ = (100.0, 250.0)  # the main speakers alone; a REW sweep to 300 Hz covers it
+REAR_ID = "rear"
 SAME_DB = (3.0, -10.0, 8.0)  # the check seat: how much worse a hole or peak may get, and from where it matters
 WORST_WEIGHT = 0.5  # with several subs to set: how much the worst seat or side counts extra
 CUT_RANGE_HZ = (22.0, 75.0)
@@ -389,6 +393,46 @@ def got_worse(now: dict[str, float], then: dict[str, float]) -> list[str]:
     return out
 
 
+# ------------------------------------------------------------------ bass against the main speakers
+
+
+def bass_balance(model: Model, groups: dict[str, Group]) -> float | None:
+    """How much louder the bass at the seat is than the main speakers above it, in dB, averaged over
+    the left and right sounds and the places that have main speaker sweeps. None without them."""
+    grid = model.grid
+    sums = model.sides(groups)
+
+    def level(s: np.ndarray, span: tuple[float, float]) -> float:
+        bins, smooth = grid._smoothing(*span, per_octave=24)
+        return float(np.mean(10 * np.log10(smooth @ (np.abs(s[bins]) ** 2) + 1e-30)))
+
+    out = []
+    for i, mains in enumerate(model.mains):
+        for k, side in enumerate(("left", "right")):
+            if side in mains:
+                out.append(level(sums[model.sounds * i + k], BASS_HZ) - level(mains[side], ABOVE_HZ))
+    return float(np.mean(out)) if out else None
+
+
+def shift_levels(model: Model, groups: dict[str, Group], ids: list[str], target_db: float) -> tuple[dict[str, Group], dict[str, float]]:
+    """Every sub in ``ids`` louder or quieter by the same amount, so that the bass lands ``target_db``
+    above the main speakers. Hydra cannot go past a sub's own top level: ``short_db`` is what is left
+    for the amplifiers' gain knobs."""
+
+    def moved(db: float) -> dict[str, Group]:
+        return {gid: replace(g, trim_db=g.trim_db + db) if gid in ids else g for gid, g in groups.items()}
+
+    low, high = -30.0, 30.0
+    for _ in range(40):
+        mid = (low + high) / 2
+        low, high = (low, mid) if bass_balance(model, moved(mid)) > target_db else (mid, high)
+    wanted = (low + high) / 2
+    top = min((REAR_TRIM_DB[1] if gid == REAR_ID else 0.0) - groups[gid].trim_db for gid in ids)
+    bottom = max((REAR_TRIM_DB[0] if gid == REAR_ID else -40.0) - groups[gid].trim_db for gid in ids)
+    shift = min(round(min(top, max(bottom, wanted)) * 2) / 2, math.floor(top * 2 + 1e-9) / 2)
+    return moved(shift), {"shift_db": shift, "short_db": round(wanted - shift, 1) if abs(wanted - shift) >= 0.75 else 0.0}
+
+
 # ------------------------------------------------------------------ the whole job
 
 
@@ -433,10 +477,13 @@ def optimize(
     keep_cuts: bool = False,
     seats: dict[str, Model] | None = None,
     check: Model | None = None,
+    bass_db: float | None = None,
+    bass_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """``now``: the settings in use; groups marked ``free`` are searched. ``in_use``: the room cuts that
     play now; ``keep_cuts``: they stay. ``seats``: one model per place, for the table. ``check``: a seat
-    that only decides between settings that are nearly equal for the others."""
+    that only decides between settings that are nearly equal for the others. ``bass_db``: after the
+    search, move the subs in ``bass_ids`` together so that the bass is this far above the main speakers."""
     in_use = in_use or []
     warnings: list[str] = []
     # The cuts and the timing depend on each other. So the search starts without cuts, and once more with
@@ -465,6 +512,16 @@ def optimize(
             top = g.trim_db == g.trim_range[1]
             if gid == "rear" or not top:
                 warnings.append(f"{{{gid}}}: the best level is at the {'top' if top else 'bottom'} of the range searched.")
+    balance = None
+    before_db = bass_balance(playing, now)
+    if before_db is not None:
+        balance = {"now_db": round(before_db, 1), "target_db": bass_db, "shift_db": 0.0, "short_db": 0.0, "levels": {}}
+        ids = [gid for gid in bass_ids or [] if gid in best]
+        if bass_db is not None and ids:
+            best, moved = shift_levels(fitted, best, ids, bass_db)
+            balance.update(moved, levels={gid: best[gid].trim_db for gid in ids if not best[gid].free})
+            final = metrics(fitted, best)
+        balance["then_db"] = round(bass_balance(fitted, best), 1)
     grid = model.grid
     alone = {anchor: now[anchor]}
     bins, smooth = grid._smoothing(16.0, 150.0, per_octave=24)
@@ -490,6 +547,7 @@ def optimize(
         "alternative_rear": alternative,
         "curves": lines,
         "warnings": warnings,
+        "bass_vs_mains": balance,
         "band_hz": list(BAND_HZ),
     }
 

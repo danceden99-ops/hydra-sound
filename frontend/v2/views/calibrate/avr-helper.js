@@ -3,6 +3,7 @@
 // STRICTLY READ-ONLY: never writes any setting to the receiver.
 
 import { get, post } from "../../core/api.js";
+import { bassChart } from "../../core/bass-chart.js";
 import { clear, h, toast } from "../../core/dom.js";
 
 export function mountAvrHelper(host) {
@@ -10,6 +11,7 @@ export function mountAvrHelper(host) {
   let estimatedFrontMs = null;
   let lastResult = null;
   let lastError = "";
+  let eqResult = null;
   let busy = false;
 
   async function load() {
@@ -68,6 +70,51 @@ export function mountAvrHelper(host) {
     } catch (err) {
       toast(`Could not calculate: ${err.message}`, "error");
     }
+  }
+
+  async function doEq() {
+    const ip = host.querySelector("#avr-ip")?.value?.trim() || "";
+    const pattern = host.querySelector("#avr-pattern")?.value || "Pattern_2";
+    if (!ip) return toast("Enter your AVR IP address first.", "error");
+    busy = true;
+    lastError = "";
+    eqResult = null;
+    render();
+    try {
+      eqResult = await post("/api/v2/avr/eq", { ip, pattern });
+      avr.ip = ip;
+    } catch (err) {
+      lastError = err.message || String(err);
+      toast("Could not read the receiver's EQ \u2014 see details in AVR calibration helper.", "error");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  const hz = (f) => (f >= 1000 ? `${+(f / 1000).toFixed(2)} kHz` : `${Math.round(f)} Hz`);
+  const db = (v) => `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`;
+  const bandText = (bands) => bands.map((b) => `${hz(b.freq)} ${db(b.gain)} (Q ${b.q})`).join(", ") || "No EQ";
+  const EQ_COLORS = ["#d29922", "#f778ba", "#39c5cf", "#7ee787", "#a5a5ff", "#ff7b72", "#8b949e"];
+
+  function renderEq() {
+    if (!eqResult) return null;
+    const r = eqResult;
+    const x = r.receiver;
+    return h("div", { id: "avr-eq", style: "margin-top:14px;" },
+      h("h4", {}, `EQ in movies: receiver and Hydra${r.profile ? ` (profile ${r.profile})` : ""}`),
+      h("p", { class: "small", id: "avr-eq-settings" }, `Receiver ${x.pattern.replace("_", " ")} (in use): EQ type ${x.eq_type}, YPAO Volume ${x.ypao_volume || "?"}, Adaptive DRC ${x.adaptive_drc || "?"}, Extra Bass ${x.extra_bass || "?"}, fronts ${x.front_size || "?"}, Subwoofer 1 ${x.subwoofer_1 || "?"}.`),
+      r.warnings.map((w) => h("p", { class: "note warn" }, w)),
+      r.notes.map((n) => h("p", { class: "note" }, n)),
+      r.paths.map((path) => h("section", { dataset: { eqPath: path.id } },
+        h("h4", {}, path.label),
+        h("div", { class: "as-tablewrap" }, h("table", { class: "lt-results" }, h("thead", {}, h("tr", {}, h("th", {}, "Where"), h("th", {}, "EQ filters"))),
+          h("tbody", {}, [...path.receiver, ...path.hydra].map((e) => h("tr", {}, h("td", {}, e.name), h("td", {}, bandText(e.bands), e.note ? h("div", { class: "muted small" }, e.note) : null)))))),
+        path.overlaps.length
+          ? h("ul", { class: "note warn avr-eq-overlaps", style: "padding-left:28px;" }, path.overlaps.map((o) => h("li", {}, `${hz(o.from_hz)}${o.to_hz > o.from_hz ? ` to ${hz(o.to_hz)}` : ""}: ${o.receiver} ${db(o.first_db)} and ${o.output} ${db(o.second_db)} ${o.kind === "add" ? "add up" : "work against each other"}.`)))
+          : h("p", { class: "note good avr-eq-clear" }, "No overlap: nowhere do both change the level by 1 dB or more."),
+        bassChart(r.freqs_hz, [...path.receiver.filter((e) => e.bands.length), ...path.hydra.filter((e) => e.bands.length)].map((e, i) => [e.response, EQ_COLORS[i % EQ_COLORS.length], e.name]), `EQ of the receiver and Hydra, ${path.label}`))),
+      h("p", { class: "muted small" }, "Only EQ filters are compared, not crossovers, levels or delays. Yamaha does not publish how its Q is defined, so its curve is close but not exact."));
   }
 
   function renderTable() {
@@ -181,6 +228,11 @@ export function mountAvrHelper(host) {
     const afterBtn = h("button", { class: "btn", type: "button", disabled: busy || !avr.baseline, onclick: () => doRead(false) }, "2. Read after sweep & compare");
     const previewBtn = h("button", { class: "btn", type: "button", disabled: busy || !avr.baseline, onclick: () => runCompare(manualInput.value) }, "Calculate table");
 
+    const eqBtn = h("button", { class: "btn", type: "button", id: "avr-read-eq", disabled: busy || avr.brand !== "yamaha", title: "Yamaha only", onclick: doEq }, "3. Read YPAO EQ & compare with Hydra");
+    brandSel.addEventListener("change", () => {
+      eqBtn.disabled = brandSel.value !== "yamaha";
+    });
+
     const basePat = avr.baseline?.pattern ? `, ${avr.baseline.pattern.replace("_", " ")}` : "";
     const activePat = avr.baseline?.active_pattern ? ` [AVR active: ${avr.baseline.active_pattern}]` : "";
     const baseSummary = avr.baseline
@@ -199,7 +251,7 @@ export function mountAvrHelper(host) {
           h(
             "p",
             { class: "muted small", style: "margin:0 0 10px;" },
-            "Optional alternative to REW timing sweeps for hybrid AVR + Hydra Sound 5.1.4 setups. Hydra Sound reads your AVR's speaker distances and lip-sync delay before and after running YPAO / Audyssey, then displays a Before/After summary table for you to enter manually."
+            "Optional alternative to REW timing sweeps for hybrid AVR + Hydra Sound 5.1.4 setups. Hydra Sound reads your AVR's speaker distances and lip-sync delay before and after running YPAO / Audyssey, then displays a Before/After summary table for you to enter manually. It can also read a Yamaha's EQ and show it next to Hydra's EQ for movies."
           ),
           h(
             "div",
@@ -209,10 +261,11 @@ export function mountAvrHelper(host) {
             h("div", { class: "field" }, h("span", { class: "field-label" }, "Pattern (Yamaha)"), patSel),
             h("div", { class: "field" }, h("span", { class: "field-label" }, "Optional manual Hydra delay (ms)"), h("div", { class: "buttons" }, manualInput, previewBtn))
           ),
-          h("div", { class: "buttons", style: "margin-top:8px;" }, baseBtn, afterBtn),
+          h("div", { class: "buttons", style: "margin-top:8px;" }, baseBtn, afterBtn, eqBtn),
           lastError ? h("p", { class: "note warn", role: "alert", style: "margin:10px 0 0;" }, lastError) : null,
           h("p", { class: "muted small", style: "margin:8px 0 0;" }, baseSummary),
-          renderTable()
+          renderTable(),
+          renderEq()
         )
       )
     );

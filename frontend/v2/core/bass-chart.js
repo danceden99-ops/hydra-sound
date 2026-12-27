@@ -23,7 +23,7 @@ export function bassChart(freqs, lines, label) {
     return el;
   };
   const svg = make("svg", { viewBox: `0 0 ${W} ${H + 20}`, class: "dba-chart", role: "img", "aria-label": label });
-  for (const hz of [20, 30, 50, 80, 100, 150, 200]) {
+  for (const hz of f[f.length - 1] > 1000 ? [50, 100, 200, 500, 1000, 2000, 5000, 10000] : [20, 30, 50, 80, 100, 150, 200]) {
     if (hz < f[0] || hz > f[f.length - 1]) continue;
     svg.append(make("text", { x: x(hz), y: H + 14 }, `${hz}`), make("line", { x1: x(hz), x2: x(hz), y1: 0, y2: H, class: "grid" }));
   }

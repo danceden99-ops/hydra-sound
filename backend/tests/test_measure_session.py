@@ -367,6 +367,22 @@ async def test_main_speaker_sweeps_from_rew_are_joined(world, monkeypatch) -> No
     assert abs(back["level_db"]) < 0.1 and abs(back["delay_ms"]) < 0.1 and back["residual_db"] < -30
     result = await asyncio.to_thread(s.optimize, ["rear"], False)
     assert result["with_mains"] and result["tuned_to"] == {"front_hz": 80.0, "lfe_hz": None} and result["mains_missing"] == []
+    # the subs' level against the main speakers: all of them move together, the anchor too
+    found = result["bass_vs_mains"]
+    assert found["shift_db"] == 0 and found["levels"] == {}
+    target = found["now_db"] - 4
+    lower = await asyncio.to_thread(lambda: s.optimize(["rear"], False, bass_db=target))
+    moved = lower["bass_vs_mains"]
+    assert moved["shift_db"] < -2 and moved["short_db"] == 0 and abs(moved["then_db"] - target) < 0.6
+    anchor = s.meta["anchor"]
+    was = next(b.trim_db for b in s.cfg.outputs if b.id == anchor)
+    applied = s._applied(s.cfg, lower)
+    assert next(b.trim_db for b in applied.outputs if b.id == anchor) == pytest.approx(was + moved["shift_db"])
+    assert anchor in moved["levels"] and anchor not in lower["settings"]
+    louder = await asyncio.to_thread(lambda: s.optimize(["rear"], False, bass_db=found["now_db"] + 12))
+    assert louder["bass_vs_mains"]["short_db"] > 0 and any("gain up" in w for w in louder["warnings"])
+    assert max(t for g, t in louder["bass_vs_mains"]["levels"].items() if g != "rear") <= 0
+
     s.sweeps["left"] = s.sweeps["seat"]  # main speakers were only measured at the seat: still used there
     model = s._model()
     assert [bool(m) for m in model.mains] == [True, True, False]

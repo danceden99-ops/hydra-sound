@@ -121,6 +121,32 @@ await shot("6-phone");
 await p.goto(`${BASE}/v2/#/calibrate/plan`);
 await p.waitForSelector('a.btn[href="#/calibrate/sub-tuning"]', { timeout: 8000 }).catch(() => bad.push("the plan links to the page"));
 
+// The receiver's EQ next to Hydra's: a saved answer of the read, as there is no receiver here.
+const sample = (await import("node:fs")).readFileSync(new URL("avr-eq-sample.json", import.meta.url), "utf8");
+await p.route("**/api/v2/avr/eq", (route) => route.fulfill({ contentType: "application/json", body: sample }));
+await p.fill("#avr-ip", "192.0.2.1");
+await p.click("#avr-read-eq");
+await p.waitForSelector("#avr-eq", { timeout: 8000 }).catch(() => bad.push("the EQ comparison appears"));
+expect(/add up/.test(await p.textContent("#avr-eq .avr-eq-overlaps")) && Boolean(await p.$("#avr-eq svg")), "the overlap is listed and drawn");
+expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "the comparison fits a phone");
+await shot("8-eq-phone");
+await p.setViewportSize({ width: 1280, height: 900 });
+await shot("8-eq");
+// With main speaker sweeps the level against them can be chosen. The sweeps are only claimed here; the
+// numbers are tested in test_measure_session.py.
+await p.route(/\/api\/measure(\?.*)?$/, async (route) => {
+  if (route.request().method() !== "GET") return route.continue();
+  const res = await route.fetch();
+  const view = await res.json();
+  view.mains = ["seat"];
+  if (view.result) view.result.bass_vs_mains = { now_db: -2.4, then_db: 3.1, target_db: 3, shift_db: 2.5, short_db: 0, levels: {} };
+  return route.fulfill({ response: res, json: view });
+});
+await p.goto(`${BASE}/v2/#/calibrate/sub-tuning`);
+await p.waitForSelector("#st-bass", { timeout: 10000 }).catch(() => bad.push("the level against the mains can be chosen"));
+expect(/2\.4 dB below.*3\.1 dB above/.test((await p.textContent("#st-bass-result").catch(() => "")) || ""), "the result says where the bass is");
+await shot("9-bass");
+
 await b.close();
 if (bad.length) {
   console.error(`sub-tuning FAILED:\n- ${bad.join("\n- ")}`);
