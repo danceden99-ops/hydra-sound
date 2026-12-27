@@ -16,6 +16,7 @@ from pathlib import Path
 from app.kiosk.drm import SYS
 
 BRIGHTNESS = 0x10
+SILENT = 5
 I2C_SLAVE, DDC_ADDRESS = 0x0703, 0x37
 
 
@@ -70,11 +71,13 @@ class Ddc:
 
 
 class Backlight:
-    """``set`` asks for a level for a stage; it writes only when what is asked for changes."""
+    """``set`` asks for a level for a stage; it writes only when what is asked for changes.
+    ``tell(text, bad)`` hears of every change, for the log."""
 
-    def __init__(self, ddc, store: Path) -> None:
-        self.ddc, self.store = ddc, store
+    def __init__(self, ddc, store: Path, tell=lambda text, bad=False: None) -> None:
+        self.ddc, self.store, self.tell = ddc, store, tell
         self.asked: tuple | None = None
+        self._silent = 0  # unanswered questions in a row
 
     def _kept(self) -> int | None:
         try:
@@ -88,14 +91,18 @@ class Backlight:
         if (full, percent) == self.asked:
             return
         now = self.ddc.read()
-        if now is None:
-            return  # no answer (yet): tried again the next time
+        if now is None:  # no answer (yet): tried again the next time
+            self._silent += 1
+            if self._silent == SILENT:  # a monitor may need some seconds after it wakes
+                self.tell("the monitor does not answer over DDC/CI, so its backlight stays as it is", True)
+            return
+        self._silent = 0
         kept = self._kept()
         own = now[0] if kept is None else kept
         base = round(now[1] * full / 100) if full else own
         level = round(base * percent / 100)
         if level == own:
-            self._write(own)
+            self._change(own, now, "the monitor's own level is back" if kept is not None else "the monitor's own level")
             self.store.unlink(missing_ok=True)
         else:
             if kept is None:
@@ -103,19 +110,28 @@ class Backlight:
                     self.store.write_text(str(own), encoding="ascii")
                 except OSError:
                     return  # without the note the old level could be lost, so leave it alone
-            self._write(level)
+            self._change(level, now, f"{percent}% of the bright picture" if percent != 100 else "the bright picture")
         self.asked = (full, percent)
 
-    def _write(self, level: int) -> None:
+    def _change(self, level: int, before: tuple[int, int] | None, what: str) -> None:
+        after = self._write(level)
+        if before is not None and before[0] == level and after == level:
+            return  # it was there already
+        self.tell(f"backlight: asked for {level}{f' of {before[1]}' if before else ''} ({what}), the monitor reports {'nothing' if after is None else after}", after != level)
+
+    def _write(self, level: int) -> int | None:
+        """What the monitor reports afterwards."""
+        now = None
         for _ in range(3):
             self.ddc.write(level)
             now = self.ddc.read()
             if now is None or now[0] == level:
-                return
+                break
+        return now[0] if now else None
 
     def restore(self) -> None:
         kept = self._kept()
         if kept is not None:
-            self._write(kept)
+            self._change(kept, None, "the monitor's own level is back")
             self.store.unlink(missing_ok=True)
         self.asked = None
