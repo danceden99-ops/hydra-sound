@@ -1,0 +1,140 @@
+# Hydra Sound Release Notes
+
+Major feature history for Hydra Sound across releases `1.x` through `8.x`, derived from repository tags and commit history.
+
+Each section lists the date of the first tagged release in that major series, the tag range covered, and the major feature updates introduced across that series.
+
+## Summary
+
+| Major Version | First Release | Date | Latest Tag in Series | Headline |
+| :--- | :--- | :--- | :--- | :--- |
+| **1.x** | `v1.0.0` | 2026-11-25 | `v1.0.15` (2026-11-27) | Core multi-protocol audio streamer, CamillaDSP, volume safety, and Web GUI |
+| **2.x** | `v2.0.1`* | 2026-11-27 | `v2.0.30` (2026-12-12) | Room EQ (REW/rePhase FIR), diagnostics, OS tooling, and network audio (VBAN/AES67) |
+| **3.x** | `v3.0.0` | 2026-12-12 | `v3.0.14` (2026-12-13) | Slimproto (squeezelite), Bluetooth A2DP, Dante/USB capture, and live filter swaps |
+| **4.x** | `v4.0.0` | 2026-12-15 | `v4.0.29` (2026-12-19) | PTP-synchronized Double Bass Array (DBA), Master/Slave pairing, and Home Assistant |
+| **5.x** | `v5.0.0` | 2026-12-19 | `v5.0.2` (2026-12-19) | Analog Line/S/PDIF input, AES67 forwarding, priority override, and `aes67-bridge` profile |
+| **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
+| **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
+| **8.x** | `v8.0.0` | 2026-12-25 | `v8.5.0` (2026-12-27) | Subwoofer Tuning, REW Sweeps, Floor Plan, HDMI Status Screen, and MIMO-EQ |
+
+\* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
+
+---
+
+## 1.x — Core Streamer & Volume Safety
+
+- **First release:** `v1.0.0` — **2026-11-25**
+- **Range:** `v1.0.0` – `v1.0.15` (2026-11-27)
+
+### Major Features
+- **Initial Hydra Sound platform (`v1.0.0`):** Raspberry Pi streaming audio appliance with Web GUI and CamillaDSP audio pipeline.
+- **ARM64 prebuilt release binaries (`v1.0.1`–`v1.0.9`):** GitHub Actions builds for `librespot` / `go-librespot` and `pibuz` (Qobuz), with Zeroconf (`with-libmdns`), `gmediarender` ALSA fixes, and no-cache headers for Web GUI assets.
+- **Live status badges (`v1.0.3`):** Real-time renderer connection status indicators in the Web GUI.
+- **24-bit S/PDIF dither (`v1.0.10`):** Optional 24-bit dither setting integrated into the Web GUI and CamillaDSP pipeline.
+- **Qobuz bidirectional volume sync (`v1.0.11`–`v1.0.13`):** Two-way volume synchronization and `volume_mode` configuration for `pibuz`, feedback-loop prevention, update coalescing, and hardware-mixer availability warnings.
+- **Expanded logging & DSP quality (`v1.0.14`–`v1.0.15`):** 2,000-entry rolling log file (`Rolling500FileHandler`), locking fixes, `alsa_cdsp` DSP quality improvements, and format probing fixes.
+
+---
+
+## 2.x — Room EQ, System Tooling & Network Audio
+
+- **First release:** `v2.0.1` — **2026-11-27** (initial v2.0 commit `e8aecbd`: 2026-11-27)
+- **Range:** `v2.0.1` – `v2.0.30` (2026-12-12)
+
+### Major Features
+- **Room EQ & FIR convolution (`v2.0.1`):** REW filter and measurement import, Auto-EQ solver, rePhase FIR convolution, and responsive Hybrid Web GUI (`v2.0.2`).
+- **Audio & OS health diagnostics (`v2.0.11`–`v2.0.14`):** Raspberry Pi audio optimizations, hardware/firmware info for Pi 4/5, live OS update console, active Wi-Fi signal display, and health checks.
+- **Backup, restore & SSH management (`v2.0.15`):** Web GUI SSH controls plus full config and Room EQ backup/restore.
+- **Network speed & audio quality test (`v2.0.16`–`v2.0.18`):** Latency/jitter testing, router ping, Wi-Fi power-save controls, and speed test logging.
+- **Updater & volume safety (`v2.0.9`–`v2.0.10`):** Fixed Spotify/Qobuz module updates with logging; automatic ALSA hardware mixer reset to unity when switching to software volume mode.
+- **DLNA playback detection & CI (`v2.0.20`–`v2.0.23`):** Now Playing detection for `gmediarender` DLNA streams, Ruff linting pinned in CI, and CamillaDSP `S24_3LE` fixes.
+- **Network audio receivers (`v2.0.24`–`v2.0.30`):** Native VBAN and AES67 receivers sharing network-audio code, test tone WAV uploads, and a Windows AES67 test sender.
+
+---
+
+## 3.x — Expanded Inputs, Renderers & Live Filter Swaps
+
+- **First release:** `v3.0.0` — **2026-12-12**
+- **Range:** `v3.0.0` – `v3.0.14` (2026-12-13)
+
+### Major Features
+- **Slimproto renderer (`v3.0.0`):** Integrated `squeezelite` support with DLNA hardening, cleaner logs, and diagnostic log headers.
+- **Seamless Room EQ / FIR updates (`v3.0.0`):** Live filter swapping inside the running CamillaDSP instance without restarting playback.
+- **Selective renderer restarts & GUI polish (`v3.0.0`–`v3.0.3`):** Restart only changed renderers on save, unsaved-changes warnings, orphaned CamillaDSP cleanup, and original impulse filename display per FIR channel.
+- **Bluetooth & USB/Dante inputs (`v3.0.4`–`v3.0.5`):** Bluetooth A2DP sink and Dante AVIO USB capture bridge with full input lifecycle logging.
+
+---
+
+## 4.x — Double Bass Array (DBA) & PTP Synchronization
+
+- **First release:** `v4.0.0` — **2026-12-15**
+- **Range:** `v4.0.0` – `v4.0.29` (2026-12-19)
+
+### Major Features
+- **PTP-synchronized Double Bass Array (`v4.0.0`):** Master/Slave DBA architecture with IEEE 1588 PTP synchronization and confidence tests.
+- **Discovery, pairing & Slave runtime (`v4.0.1`–`v4.0.13`, `v4.0.17`–`v4.0.22`):** UDP DBA discovery beacon, manual IP pairing, hardware/software PTP fallback (`eth0`/`end0`, Debian Trixie `ethtool -T` parsing), `ptp4l` step threshold, Master–Slave health heartbeat, auto-start AES67 TX, Minimal Slave Runtime Mode, and Master-side green/red Slave status indicator.
+- **DBA filters, charts & inspector (`v4.0.6`–`v4.0.8`, `v4.0.16`, `v4.0.28`):** REW filter breakdown/chart, Rear Sub curve with relative ±dB axis, passband-accurate prediction, persistent loaded sweeps readout, Now Playing DBA/PTP strip, and CamillaDSP inspector.
+- **Real-time audio & OS tuning (`v4.0.14`–`v4.0.15`, `v4.0.17`, `v4.0.26`):** `SCHED_FIFO/60` priority for AES67 `aplay`, Flat dither for Rear DBA pipeline, `zram`/`gpu_mem`/Wi-Fi/BT memory optimizations, and USB autosuspend disabled.
+- **Front FIR delay compensation (`v4.0.25`, `v4.0.27`):** Automatic rear DBA delay adjustment for active Front FIR latency, raising `dba.rear_delay_ms` limit to 600 ms.
+- **Home Assistant integration (`v4.0.23`):** REST API push integration for both Master and Slave nodes.
+- **Dedicated `dba-slave` release profile (`v4.0.29`):** Slim release build for rear DBA nodes exposing Audio Output controls.
+
+---
+
+## 5.x — Analog/S/PDIF Inputs & AES67 Bridge
+
+- **First release:** `v5.0.0` — **2026-12-19**
+- **Range:** `v5.0.0` – `v5.0.2` (2026-12-19)
+
+### Major Features
+- **Analog Line & S/PDIF input (`v5.0.0`):** Capture routing with bypass or DSP modes, AES67 forwarding, priority override lock, and IR input controls.
+- **Relay & device gating fixes (`v5.0.1`):** Fixed `relay_dsp` shutdown on settings reload and gated the S/PDIF option on compatible analog capture devices.
+- **`aes67-bridge` release profile (`v5.0.2`):** Purpose-built profile with Line/S/PDIF/USB I/O, AES67 TX/RX, and volume/bit-perfect controls without streaming renderers or EQ/FIR.
+
+---
+
+## 6.x — Web UI v2, Multichannel, Focusrite & Low-Delay DBA
+
+- **First release:** `v6.0.0` — **2026-12-20**
+- **Range:** `v6.0.0` – `v6.8.29` (2026-12-24)
+
+### Major Features
+- **Web UI v2 & `config_version: 2` (`v6.0.0`–`v6.3.0`):** Complete UI overhaul featuring signal flow diagram, Now Playing (including Qobuz artwork/metadata), settings search, schema-generated fields, output buses (`/api/v2`), Room EQ and DBA wizards, calibration ledger, and temporary-settings tracker. Classic UI retired in `v6.3.0`.
+- **AES67 quality & clock recovery (`v6.1.0`–`v6.1.1`, `v6.3.x`):** TPDF dither for `S32 → L24` AES67 TX, bit-exact-until-needed sender rate matching (disabled on PTP nodes), and AES67 silence detection/logging.
+- **Multichannel & active crossover (`v6.4.0`–`v6.5.0`):** 2-input, up to 4-output bus routing with active crossover and tweeter protection.
+- **DBA wizard & DSP profiles (`v6.5.0`–`v6.6.0`):** Skip-measure with stored sweeps, feet/meters display, Master `phc2sys -O 37`, Music / Home Theater DSP profiles, and per-profile CamillaDSP latency modes (`standard` / `low` / `lowest`).
+- **Focusrite Scarlett integration & console (`v6.7.0`, `v6.8.4`–`v6.8.5`, `v6.8.19`–`v6.8.21`):** Detection and sync controls for Solo 3rd Gen, 6i6 2nd Gen, and 16i16 4th Gen (`fcp-server`); hardware snapshots (save/load/delete/JSON); and a 5-tab graphical console with SVG routing patchbay, mixer matrix, I/O strips, and live meters.
+- **Cluster Manager & AVR Calibration Helper (`v6.8.0`–`v6.8.7`):** Multi-unit LAN Leader/Follower management, offline `/help/<doc>.md` viewer, discrete IR controls, and read-only Yamaha/Denon/Marantz AVR Calibration Helper.
+- **REW Web Services API (`v6.8.18`, `v6.8.20`):** Direct REW API integration with Base64 array import.
+- **Low-delay rear DBA & fast Master tee (`v6.8.23`–`v6.8.27`):** `pcm_hydratee` fast tee, RTCP play-time reports, dedicated `rear_engine` locked to the front DAC, AES67 subwoofer receiver mode, DBA delay optimizer, multi-output FIR alignment, and maximum-volume safety audit fixes.
+- **Many-channel line input & latency test (`v6.8.29`):** Support for 16i16 multi-channel capture and line-in to line-out latency measurement script.
+
+---
+
+## 7.x — Self-Configuring Interfaces, Builds & Dual-16i16 ADAT
+
+- **First release:** `v7.0.0` — **2026-12-24**
+- **Range:** `v7.0.0` – `v7.6.2` (2026-12-25)
+
+### Major Features
+- **Interfaces as data & guided latency test (`v7.0.0`–`v7.0.1`):** Automatic interface setup via `interfaces.py`, unified `/api/v2/line-input` with S/PDIF clock following/restoration, guided 48 kHz latency test runner, and fix for silent line input under software volume.
+- **Audio Setup page (`v7.1.0`):** Dedicated setup view drawn from saved hardware layouts.
+- **Confidence tests & remote controls (`v7.2.0`):** Expanded confidence tests, network remote buttons, and follower output status.
+- **Per-output DSP & safety (`v7.3.0`):** Per-output mono and speaker EQ, low-cut safety, fixed movie volume, and muted profile switching.
+- **Standard & Lite install profiles (`v7.4.0`):** Formalized Standard and Lite builds with build comparison documentation.
+- **Two Focusrite 16i16s over ADAT (`v7.5.0`–`v7.6.2`):** Dual-16i16 ADAT layout support, rear DBA mute, rear limiter, PTP confidence test, layout backup, setup diagnostics, USB DAC logging, and 16i16 monitor group fixes.
+
+---
+
+## 8.x — Subwoofer Tuning, Status Screen & MIMO-EQ
+
+- **First release:** `v8.0.0` — **2026-12-25**
+- **Range:** `v8.0.0` – `v8.5.0` (2026-12-27)
+
+### Major Features
+- **Subwoofer Tuning (`v8.0.0`–`v8.0.1`, `v8.2.0`):** Guided workflow to measure every subwoofer with a mic on the 16i16 and configure them together up to 80 Hz, separate movie settings and two-seat tuning, manual main speaker sweep integration, LFE channel tuning, and v8.0.0 audit fixes.
+- **Audio Path & wiring warnings (`v8.1.0`, `v8.2.1`):** Live "What plays" diagram rendered from actual settings with wiring warnings, plus clearing rear sub EQ cuts and longer in-memory logs on larger boards.
+- **REW Sweeps integration (`v8.1.0`):** Sweeps captured from a running REW instance appear in Hydra, labelled, listed, and usable directly in calibration (off by default; never triggers a sweep).
+- **Floor Plan (`v8.1.0`, `v8.2.2`):** Interactive room map to record mic positions and measured speakers (annotation only; highlights all active subs for speaker + subs sweeps).
+- **HDMI Status Screen (`v8.2.0`–`v8.2.1`, `v8.4.0`–`v8.5.0`):** Any box can display the main box's live status on an attached HDMI display, with automatic main-box discovery, background timers, sleep/wake/dim controls, and bright/dim/sleep/wake event logging.
+- **MIMO-EQ (`v8.3.0`–`v8.5.0`):** Multi-input/multi-output bass EQ for music using one shared set of bass sweeps across tuning methods, direct sound-scoring optimization, advice for manual hardware adjustments, and Yamaha YPAO vs. Hydra movie EQ comparison.
