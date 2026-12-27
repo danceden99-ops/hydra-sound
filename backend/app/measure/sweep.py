@@ -13,7 +13,7 @@ import numpy as np
 
 from app.audio.dba_optimizer import Impulse
 
-F_LOW, F_HIGH = 15.0, 200.0
+F_LOW, F_HIGH = 15.0, 300.0  # as far as the REW sweeps of the main speakers, so that one set serves every kind of tuning
 SWEEP_S, TAIL_S = 8.0, 1.6
 REF_DB = -12.0
 PRE_S = 0.5  # the stored impulse response starts this long before time zero
@@ -122,7 +122,7 @@ def average(sweeps: list[Impulse]) -> Impulse:
     return Impulse(np.mean([s.data for s in sweeps], axis=0), sweeps[0].fs, sweeps[0].t0)
 
 
-def curve(ir: Impulse, lo: float = 15.0, hi: float = 200.0, per_octave: int = 24) -> tuple[list[float], list[float]]:
+def curve(ir: Impulse, lo: float = 15.0, hi: float = F_HIGH, per_octave: int = 24) -> tuple[list[float], list[float]]:
     """1/12-octave level curve for a graph (dB)."""
     f, h = spectrum(ir)
     centres = lo * 2 ** (np.arange(0, math.log2(hi / lo) + 1e-9, 1 / per_octave))

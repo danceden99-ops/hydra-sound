@@ -18,7 +18,7 @@ const STATUS = {
 // What each stage asks of the user, from the procedure doc.
 const HOWTO = {
   dba: "Bypass Room EQ, measure the fronts and the rear sub in REW, run the analyzer, then live-null the rear delay and trim at the listening position.",
-  measure: "With the DBA on and Room EQ bypassed, take full-range (15 Hz\u201320 kHz) left and right sweeps at the listening position, and build the FIR from them (e.g. in DecayCore).",
+  measure: "With the DBA on and Room EQ bypassed, take left and right sweeps from 15 Hz to 3 kHz or higher at the listening position, and build the FIR from them (e.g. in DecayCore).",
   fir: "Import the left and right FIR files as a Room EQ preset and turn it on. Hydra adds the FIR latency to the rear delay itself. Then take one verification sweep with everything on.",
   backup: "Save a backup so the finished calibration can be restored.",
 };

@@ -36,7 +36,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from app.audio import speaker
+from app.audio import mimo_play, speaker
 from app.audio.alsa import probe_playback_device
 from app.audio.camilladsp import (
     DBA_TEE_SOCKET,
@@ -443,9 +443,14 @@ def build_multichannel_camilladsp_config(
     lfe = lfe_channel(cfg, capture_device, capture_first, capture_channel_count) if bridge else None
     lfe_buses = {s.bus.id for s in slots if lfe is not None and s.bus.lfe and s.bus.crossover_role == "subwoofer" and s.bus.id in routed}
     mapping = []
+    mimo = None if bridge else mimo_play.active(cfg, input_id)
+    filtered = {(f.output, f.side): f for f in mimo.filters} if mimo else {}
+    in_mimo = {output for output, _side in filtered}
     for slot in slots:
         if slot.bus.id not in routed:
             continue  # channels left out of the mapping are silent
+        if slot.bus.id in in_mimo:
+            continue
         if slot.bus.id in lfe_buses:
             mapping += [{"dest": dest, "sources": [{"channel": lfe, "gain": 0.0, "inverted": False}]} for dest in slot.channels]
             continue
@@ -457,10 +462,23 @@ def build_multichannel_camilladsp_config(
     reference = dba_reference_bus(cfg, routed) if tap else None
     if reference is not None:
         mapping += [{"dest": dest, "sources": [{"channel": capture_first + src, "gain": 0.0, "inverted": False}]} for src, dest in enumerate(tap)]
-    mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2 if use_alsa_cdsp else capture_channel_count, "out": total}, "mapping": mapping}}
-
     filters: dict = {}
     pipeline: list[dict] = [{"type": "Mixer", "name": MIXER}]
+    wide = total
+    if mimo:
+        channel = {(s.bus.id, side): ch for s in slots for side, ch in zip(("left", "right"), s.channels, strict=True)}
+        more, convs, steps, sums = mimo_play.stages([(f, channel[key]) for key, f in filtered.items() if key[0] != mimo_play.REAR], total, capture_first)
+        mapping += more
+        wide += len(more)
+        filters.update(convs)
+        pipeline += steps
+        if (mimo_play.REAR, "both") in filtered:
+            convs, steps = mimo_play.rear_stages(filtered[mimo_play.REAR, "both"], tap)
+            filters.update(convs)
+            pipeline += steps
+    mixers = {MIXER: {"description": f"{INPUT_LABELS[input_id]} -> buses", "channels": {"in": 2 if use_alsa_cdsp else capture_channel_count, "out": wide}, "mapping": mapping}}
+    if wide > total:
+        mixers[mimo_play.MIXER] = sums
     every = list(range(total))
 
     # USB speaker protection: the whole output stays muted until 0 dB pass-through is confirmed.
@@ -474,6 +492,9 @@ def build_multichannel_camilladsp_config(
         bus = slot.bus
         if bus.id not in routed:
             continue
+        lead = mimo.lead_ms if mimo else 0.0
+        if bus.id in in_mimo:
+            bus, lead = mimo_play.bare(bus), 0.0
         prefix = f"{bus.id}_"
         ch = list(slot.channels)
         # Crossover first, straight after the routing mixer.
@@ -499,6 +520,9 @@ def build_multichannel_camilladsp_config(
             reserved_db=-reserved,
             trim_db=bus.trim_db,
         )
+        if bus.id in in_mimo:  # filters, speaker EQ and level together, worked out when they were made
+            need = max(f.peak_db for (output, _side), f in filtered.items() if output == bus.id) + 0.1 + reserved
+            extra = -round(need, 2) if need > 0.005 else 0.0
         if extra < 0.0:
             filters[f"{prefix}spk_headroom"] = {"type": "Gain", "parameters": {"gain": extra, "mute": False}}
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}spk_headroom"]})
@@ -511,7 +535,7 @@ def build_multichannel_camilladsp_config(
                 "parameters": {"gain": float(bus.trim_db), "inverted": bool(bus.polarity_inverted), "mute": bool(bus.muted)},
             }
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}trim"]})
-        delay = float(bus.delay_ms) + max(0.0, align_ms - fir_latency_ms(bus_preset(cfg, bus)))
+        delay = float(bus.delay_ms) + lead + max(0.0, align_ms - fir_latency_ms(bus_preset(cfg, bus)))
         if delay > 0.0:
             filters[f"{prefix}delay"] = {"type": "Delay", "parameters": {"delay": round(delay, 4), "unit": "ms", "subsample": True}}
             pipeline.append({"type": "Filter", "channels": ch, "names": [f"{prefix}delay"]})
@@ -526,6 +550,13 @@ def build_multichannel_camilladsp_config(
         filters.update(f)
         pipeline.extend(steps)
         wait = align_ms - fir_latency_ms(bus_preset(cfg, reference))
+        if mimo and mimo_play.REAR not in in_mimo:
+            wait += mimo.lead_ms
+        elif mimo:
+            need = filtered[mimo_play.REAR, "both"].peak_db + 0.1 + f.get("dba_eq_headroom", {}).get("parameters", {}).get("gain", 0.0)
+            if need > 0.005:
+                filters["dba_spk_headroom"] = {"type": "Gain", "parameters": {"gain": -round(need, 2), "mute": False}}
+                pipeline.append({"type": "Filter", "channels": list(tap), "names": ["dba_spk_headroom"]})
         if wait > 0.0:
             filters["dba_delay"] = {"type": "Delay", "parameters": {"delay": round(wait, 4), "unit": "ms", "subsample": True}}
             pipeline.append({"type": "Filter", "channels": list(tap), "names": ["dba_delay"]})

@@ -16,7 +16,7 @@ import threading
 import numpy as np
 import yaml
 from app.config import HydraConfig
-from app.measure.optimizer import cut_response
+from app.measure.optimizer import crossover_response, cut_response
 
 RATE = 96000
 HOP = 8192
@@ -83,7 +83,7 @@ class Room:
         h = np.fft.rfft(self.rear_ir, len(self.rear_ir) * 2) * np.exp(-2j * np.pi * shift * r["rear_delay_ms"] / 1000)
         sign = -1 if r["polarity_inverted"] else 1
         cuts = [{k: b[k] for k in ("freq", "gain", "q")} for b in r.get("peq_bands", []) if b["enabled"]]
-        h = h * cut_response(shift, cuts, RATE)
+        h = h * cut_response(shift, cuts, RATE) * crossover_response(shift, "LinkwitzRiley", int(r.get("lowpass_slope", 24)) // 6, r.get("lowpass_hz", 80.0))
         return np.fft.irfft(h)[: len(self.rear_ir)] * sign * 10 ** (r["absorption_trim_db"] / 20) * (0 if r["rear_muted"] else 1)
 
 

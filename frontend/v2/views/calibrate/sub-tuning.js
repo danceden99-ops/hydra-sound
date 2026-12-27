@@ -23,6 +23,7 @@ export function mount(el) {
   let useMains = true;
   let bass = ""; // bass above the main speakers, dB; "": leave the levels
   let ownSubs = true; // a movie profile gets its own polarity, left/right delays and EQ cuts
+  const mimoAsk = { use: null, lead: "30", strength: "normal", bass: "0" }; // step 8; use null: every sub
   let seats = ""; // "main" or "two"; "": two for movies, once the second seat is measured
   let profile = "";
   let sending = false;
@@ -36,7 +37,7 @@ export function mount(el) {
   const stopButton = h("button", { class: "st-stop", type: "button", id: "st-stop", onclick: () => stop() }, "STOP");
   const stopText = h("span", { id: "st-now", role: "status" });
   const stopBar = h("div", { class: "st-bar", id: "st-bar", hidden: true }, stopButton, stopText);
-  const parts = Object.fromEntries(["error", "ready", "mic", "loud", "match", "sweeps", "result", "rew"].map((id) => [id, h("div", { id: `st-${id}` })]));
+  const parts = Object.fromEntries(["error", "ready", "mic", "loud", "match", "sweeps", "result", "rew", "mimo"].map((id) => [id, h("div", { id: `st-${id}` })]));
   clear(
     el,
     h("h2", {}, "Subwoofer Tuning"),
@@ -123,6 +124,7 @@ export function mount(el) {
     if (room?.revision !== view.room) loadRoom(view.room).then((found) => { if (!gone && found !== room) { room = found; draw(); } }).catch(() => {});
     part("result", [s, view.positions.map((p) => p.done), view.result, view.applied, view.check, view.undo_steps, view.apply_problem, view.profiles, view.stale, view.mains], result);
     part("rew", [view.positions.map((p) => p.sweeps.map((x) => x.id)), view.bridge, view.rew_sent, view.mains, view.mains_old, view.mains_before_sweeps, view.positions.map((p) => p.place?.name), view.profiles], rew);
+    part("mimo", [s, view.mimo, view.positions.map((p) => [p.done, p.place?.name])], mimoEq);
     meter();
   }
 
@@ -307,6 +309,12 @@ export function mount(el) {
         right: "Optional, for one listener: about 30 cm to the right of the main seat. The result then holds for a wider area.",
         second: "For movies with two people: the other seat. It counts as much as the main seat when you tune for two, and not at all for one listener.",
         check: "A seat that only must not get bad, for example in the back row. It never steers the result. It decides between settings that are equally good for the others, and Hydra warns if it gets worse.",
+        front: "Only for MIMO-EQ (step 8): about 45 cm in front of the main seat, at ear height.",
+        back: "Only for MIMO-EQ (step 8): about 45 cm behind the main seat, at ear height.",
+        up: "Only for MIMO-EQ (step 8): at the main seat, about 30 cm higher.",
+        down: "Only for MIMO-EQ (step 8): at the main seat, about 30 cm lower.",
+        sofa_left: "Not used yet. It is kept for MIMO-EQ in movies, which is planned: the left end of the sofa, about 25 cm past the armrest.",
+        sofa_right: "Not used yet. It is kept for MIMO-EQ in movies, which is planned: the right end of the sofa, about 25 cm past the armrest.",
       }[position]),
       busy
         ? h("ul", { class: "checks", id: "st-progress" }, view.progress.map((p) => h("li", { class: `check ${p.state === "done" ? (p.good === false ? "bad" : "ok") : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.state === "done" ? "\u2713" : p.state === "running" ? "\u25B6" : "\u2013"), h("span", {}, p.label))))
@@ -457,7 +465,7 @@ export function mount(el) {
 
   // ------------------------------------------------------------------ 7. REW
   const selects = {};
-  for (const [id, label] of [["cmp", "REW sweep of this sub"], ["left", "Left main speaker"], ["right", "Right main speaker"], ["sub", "The sub that was measured both ways"]]) {
+  for (const [id, label] of [["cmp", "REW sweep of this sub"], ["left", "Left main speaker"], ["right", "Right main speaker"], ["sub", "The sub that was measured both ways"], ["sub2", "A second sub, to check the timing"]]) {
     selects[id] = h("select", { id: `st-rew-${id}`, "aria-label": label }, h("option", { value: "" }, "Connect to REW first"));
   }
   const rewOut = h("div", { id: "st-rew-out" });
@@ -481,6 +489,7 @@ export function mount(el) {
     fillMains();
     populateRewSelect(selects.cmp, list);
     populateRewSelect(selects.sub, list);
+    populateRewSelect(selects.sub2, list, { optional: true });
   } });
 
   const rewId = (id) => (id.includes("_") ? `sub:${id.replace(/_(left|right)$/, ":$1")}` : "rear"); // "bus2_left" is "sub:bus2:left" there
@@ -513,11 +522,13 @@ export function mount(el) {
     if (!measured.some((p) => p.id === mainsAt)) mainsAt = "seat";
     const here = atSeat();
     const both = h("select", { id: "st-rew-both", "aria-label": "Subwoofer" }, here.sweeps.map((q) => h("option", { value: q.id }, q.label)));
+    const both2 = h("select", { id: "st-rew-both2", "aria-label": "Second subwoofer" }, here.sweeps.map((q, i) => h("option", { value: q.id, selected: i === 1 }, q.label)));
     const field = (label, control) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), control);
     const state = (p) => (!p.done ? "Measure the subs there first" : view.mains_old?.includes(p.id) ? "Take them again: the woofers\u2019 crossover or EQ was changed" : view.mains.includes(p.id) ? (view.mains_before_sweeps?.includes(p.id) ? "Added, but the subs were measured there again later. If the microphone was not at exactly the same place, take these again." : "Added") : "Missing");
     const seat = view.positions.find((p) => p.id === "seat");
     const second = view.positions.find((p) => p.id === "second");
     const others = measured.filter((p) => p.id === "left" || p.id === "right");
+    const extra = measured.filter((p) => ["front", "back", "up", "down"].includes(p.id));
     const row = (use, p) => h("tr", { dataset: { mains: p.id } }, h("td", {}, use), h("td", {}, placeName(p)), h("td", {}, state(p)));
     const sub = here.sweeps.find((q) => q.id === view.positions[0].sweeps[0]?.id)?.label || "one subwoofer";
     const sweep = (name, on, off) => h("tr", {}, h("td", {}, h("strong", {}, name)), h("td", {}, on), h("td", {}, off));
@@ -527,34 +538,91 @@ export function mount(el) {
       h("summary", {}, "Add your main speaker sweeps (tunes the front bass up to 80 Hz)"),
       h("p", {}, "Hydra never plays your woofers and tweeters, so you take these sweeps by hand in REW. Without them, Hydra makes the front bass even up to 55 Hz only. The LFE in movies does not need them."),
       h("h4", {}, "Where they are needed"),
-      h("table", { class: "lt-results", id: "st-mains-needed" }, h("thead", {}, h("tr", {}, ["For", "Microphone at", "Status"].map((t) => h("th", {}, t)))), h("tbody", {}, row("Music, and movies for one", seat), row("Movies for two, also here", second), others.map((p) => row("One listener, because you measured here too", p)))),
+      h("table", { class: "lt-results", id: "st-mains-needed" }, h("thead", {}, h("tr", {}, ["For", "Microphone at", "Status"].map((t) => h("th", {}, t)))), h("tbody", {}, row("Music, and movies for one", seat), row("Movies for two, also here", second), others.map((p) => row("One listener, because you measured here too", p)), extra.map((p) => row("MIMO-EQ, because you measured here too", p)))),
       h("h4", {}, "Three sweeps at each place"),
       h("table", { class: "lt-results", id: "st-mains-sweeps" }, h("thead", {}, h("tr", {}, ["Sweep", "Amplifiers on", "Amplifiers off"].map((t) => h("th", {}, t)))), h("tbody", {},
         sweep("1. Left main speaker", "Woofers and tweeters", "Every subwoofer, the rear one too"),
         sweep("2. Right main speaker", "Woofers and tweeters", "Every subwoofer, the rear one too"),
-        sweep(`3. One subwoofer alone, for example ${sub}`, "That subwoofer and the tweeters", "Woofers and all other subwoofers"))),
-      h("p", { class: "muted small" }, "The third sweep ties REW\u2019s time and level to Hydra\u2019s. The tweeters must be on in all three, for REW\u2019s timing chirp."),
+        sweep(`3. One subwoofer alone, for example ${sub}`, "That subwoofer and the tweeters", "Woofers and all other subwoofers"),
+        sweep("4. For MIMO-EQ: a second subwoofer alone", "That subwoofer and the tweeters", "Woofers and all other subwoofers"))),
+      h("p", { class: "muted small" }, "The third sweep ties REW\u2019s time and level to Hydra\u2019s. The tweeters must be on in all of them, for REW\u2019s timing chirp. The fourth is only needed for MIMO-EQ: it proves that the timing is right."),
       h("h4", {}, "Settings in REW"),
       h("ul", { id: "st-mains-settings" }, [
-        "Range 15 to 300 Hz. Full range is not needed.",
-        "Timing: the acoustic timing reference, with the same reference speaker for all three.",
-        "The same level and the same length for all three. Length 512k, or 256k with 2 repetitions.",
+        "Range 15 to 300 Hz, the same as Hydra\u2019s own sweeps. Full range is not needed.",
+        "Timing: the acoustic timing reference, with the same reference speaker for all of them, the left and the right sweep included.",
+        "The same level and the same length for all of them. Length 512k, or 256k with 2 repetitions.",
         "Room EQ off in Hydra. Do not change delays, levels or crossovers until the sweeps are added.",
         "The microphone exactly where it stood for Hydra\u2019s own sweeps of that place. Best: take these right after them, without moving it. Press Resume music first (it switches 48V off), then move only the microphone\u2019s plug.",
         "Turn the tweeter amplifier off again before the next Hydra sweeps.",
       ].map((t) => h("li", {}, t))),
       h("h4", {}, "Hand them over"),
       h("div", { class: "fields" },
-        field("Microphone was at", h("select", { id: "st-rew-at", onchange: (e) => { mainsAt = e.target.value; for (const id of ["left", "right", "sub"]) { selects[id].dataset.picked = ""; selects[id].value = ""; } fillMains(); delete drawn.rew; draw(); } }, measured.map((p) => h("option", { value: p.id, selected: p.id === mainsAt }, placeName(p))))),
+        field("Microphone was at", h("select", { id: "st-rew-at", onchange: (e) => { mainsAt = e.target.value; for (const id of ["left", "right", "sub", "sub2"]) { selects[id].dataset.picked = ""; selects[id].value = ""; } fillMains(); delete drawn.rew; draw(); } }, measured.map((p) => h("option", { value: p.id, selected: p.id === mainsAt }, placeName(p))))),
         sweepField("1. Left main speaker", selects.left, connector, () => ({ speaker: "left_main", fir: false, ...labelFor() })),
         sweepField("2. Right main speaker", selects.right, connector, () => ({ speaker: "right_main", fir: false, ...labelFor() })),
         sweepField("3. Subwoofer alone", selects.sub, connector, () => ({ speaker: rewId(both.value), fir: false, ...labelFor() })),
-        field("Which subwoofer that is", both)),
+        field("Which subwoofer that is", both),
+        sweepField("4. Second subwoofer alone (for MIMO-EQ)", selects.sub2, connector, () => ({ speaker: rewId(both2.value), fir: false, ...labelFor() })),
+        field("Which subwoofer that is", both2)),
       view.profiles.length ? h("p", { class: "muted small" }, "Press Add them while the DSP profile is in use in which you took the sweeps.") : null,
       h("div", { class: "btnrow" }, button("Add them", async () => {
-        const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value, position: mainsAt });
+        const res = await act("rew/mains", { rew_url: url(), left: selects.left.value, right: selects.right.value, sub: selects.sub.value, target: both.value, position: mainsAt, ...(selects.sub2.value ? { sub2: selects.sub2.value, target2: both2.value } : {}) });
         if (res) toast(res.warnings?.[0] || `The main speakers at ${placeName(atSeat())} are included now. Press Find the best settings again.`);
       }, { id: "st-rew-mains" }))
+    );
+  }
+
+  // ------------------------------------------------------------------ 8. MIMO-EQ
+  function mimoEq() {
+    const m = view.mimo;
+    if (!view.positions[0].done || !m) return null;
+    const idle = !["sweeping", "starting", "ending", "noise"].includes(view.stage);
+    const use = () => mimoAsk.use || m.outputs.map((o) => o.id);
+    const r = m.result;
+    const good = m.places.filter((p) => p.done && !p.problem).length;
+    const pick = (id, label, key, rows) => h("label", { class: "field" }, h("span", { class: "field-label" }, label), h("select", { id, onchange: (e) => { mimoAsk[key] = e.target.value; } }, rows.map(([v, text]) => h("option", { value: v, selected: v === mimoAsk[key] }, text))));
+    const turn = async (on) => {
+      let res = await act("mimo/switch", { on });
+      if (res && res.ok === false) {
+        if (!window.confirm(`${res.text}\n\nGo on?`)) return;
+        res = await act("mimo/switch", { on, sure: true });
+      }
+      if (res) toast(res.warning || (on ? "MIMO-EQ plays for streamed music now." : "The normal tuning plays again."), res.warning ? "error" : "info");
+    };
+    const row = (name, n) => (n ? h("tr", {}, h("td", {}, name), h("td", {}, fixed(n.unevenness, 1)), h("td", {}, fixed(n.late_db)), h("td", {}, `${n.level_db - r.now.level_db > 0 ? "+" : ""}${fixed(n.level_db - r.now.level_db)} dB`)) : null);
+    const isNew = r && r.made_at !== m.made_at;
+    return block(
+      "8. MIMO-EQ for music (optional)",
+      m.plays ? "Playing" : m.on ? "On, but not playing" : m.made || r ? "Off" : "",
+      h("p", {}, "Every subwoofer gets one filter from the left and one from the right signal, so that together they make the bass even and let it die away faster. It replaces the subs\u2019 delays, crossover and EQ cuts from step 6, for streamed music only. Movies and the line input keep the normal tuning. Your main speakers are not filtered; they only play a little later."),
+      m.problem ? h("p", { class: "note warn", id: "st-mimo-problem" }, m.problem) : null,
+      h("h4", {}, "Places around the main seat"),
+      h("ul", { class: "checks", id: "st-mimo-places" }, m.places.map((p) => h("li", { class: `check ${p.done && !p.problem ? "ok" : p.done ? "bad" : "na"}` }, h("span", { class: "mark", "aria-hidden": "true" }, p.done && !p.problem ? "\u2713" : "\u2013"), h("span", {}, `${p.name[0].toUpperCase()}${p.name.slice(1)}${p.done ? (p.problem ? `: ${p.problem}` : "") : ": not measured"}`)))),
+      h("p", { class: "muted small" }, `Each place needs Hydra\u2019s sweeps (step 5) and your REW sweeps of the main speakers (step 7). ${good} of 7 ready. Three are the least for a result that Hydra can test, five to seven are better.`),
+      h("div", { class: "btnrow" }, m.outputs.map((o) => h("label", { class: "st-check" }, h("input", { type: "checkbox", checked: use().includes(o.id), dataset: { mimo: o.id }, onchange: (e) => { mimoAsk.use = e.target.checked ? [...use(), o.id] : use().filter((x) => x !== o.id); } }), ` ${o.name}`))),
+      h("div", { class: "fields" },
+        pick("st-mimo-strength", "How strongly", "strength", [["gentle", "Gentle"], ["normal", "Normal"], ["strong", "Strong"]]),
+        pick("st-mimo-lead", "Main speakers play later by", "lead", [["15", "15 ms"], ["30", "30 ms"], ["50", "50 ms"]]),
+        pick("st-mimo-bass", "Bass level", "bass", [["-3", "3 dB less than now"], ["0", "As now"], ["3", "3 dB more than now"]])),
+      h("div", { class: "btnrow" }, button(sending ? "Working\u2026" : "Find the filters", () => act("mimo/find", { use: use(), strength: mimoAsk.strength, lead_ms: Number(mimoAsk.lead), bass_db: Number(mimoAsk.bass) }), { id: "st-mimo-find", primary: !r, off: !idle || Boolean(m.problem) })),
+      r
+        ? [
+            r.warnings.map((w) => h("p", { class: "note warn" }, w)),
+            h("table", { class: "lt-results", id: "st-mimo-result" }, h("thead", {}, h("tr", {}, ["", "Unevenness", "Late bass (dB)", "Bass level"].map((t) => h("th", {}, t)))), h("tbody", {}, row("Normal tuning", r.now), row("With MIMO-EQ", r.then), row("With MIMO-EQ, tested", r.untested))),
+            h("p", { class: "muted small" }, r.untested ? "Tested: each place was left out once while the filters were found, then used to check them. That is what to expect a little beside the measured places. Lower unevenness is better; for late bass, a more negative number is better." : "Lower unevenness is better; for late bass, a more negative number is better."),
+            r.spread_db ? h("p", { class: "small" }, `Difference between the places: ${fixed(r.spread_db.now)} dB with the normal tuning, ${fixed(r.spread_db.then)} dB with MIMO-EQ.`) : null,
+            r.at_limit?.length ? h("p", { class: "small" }, `At its limit: ${r.at_limit.join(", ")}. Hydra never asks a subwoofer for more than 3 dB above what plain music asks, and the rear one for nothing above it.`) : null,
+            bassChart(r.curves.freqs_hz, [[r.curves.now_left, "#8b949e", "Normal, left"], [r.curves.then_left, "#39c5cf", "MIMO-EQ, left"], [r.curves.now_right, "#d29922", "Normal, right"], [r.curves.then_right, "#bc8cff", "MIMO-EQ, right"]], "Bass at the main seat with the normal tuning and with MIMO-EQ"),
+            m.result_old ? h("p", { class: "note warn", id: "st-mimo-old" }, "The sweeps or a speaker setting changed after these filters were found. Find them again.") : null,
+          ]
+        : null,
+      m.on && !m.plays ? h("p", { class: "note warn", id: "st-mimo-why" }, `The normal tuning plays now. ${m.why_not || "MIMO-EQ plays again with the music profile."}`) : null,
+      m.made || r
+        ? h("div", { class: "btnrow st-after" },
+            button(isNew ? "Use these filters" : "MIMO-EQ on", () => turn(true), { id: "st-mimo-on", primary: Boolean(isNew), off: !idle || (isNew ? m.result_old : m.on) }),
+            button("Normal tuning", () => turn(false), { id: "st-mimo-off", off: !idle || !m.on }),
+            h("span", { class: "muted small" }, "Switch between the two while music plays to compare them. One can be a little louder; Hydra asks first when it would be more than 1 dB."))
+        : null
     );
   }
 

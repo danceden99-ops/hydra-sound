@@ -183,7 +183,7 @@ def test_a_damaged_file_and_a_bad_address(tmp_path, rew) -> None:
 
 
 def good() -> dict:
-    return {"timing": "Acoustic", "offset": 0.0, "sweep": {"startFrequency": 15, "endFrequency": 250, "length": "512k"}, "level": {"value": -12.0, "unit": "dBFS"}, "protection": {"splLimitAbort": True, "clippingAbort": True, "dBSPLLimit": 95}, "mode": "Single"}
+    return {"timing": "Acoustic", "offset": 0.0, "sweep": {"startFrequency": 15, "endFrequency": 300, "length": "512k"}, "level": {"value": -12.0, "unit": "dBFS"}, "protection": {"splLimitAbort": True, "clippingAbort": True, "dBSPLLimit": 95}, "mode": "Single"}
 
 
 def test_a_good_setup_has_no_remarks() -> None:
@@ -197,7 +197,7 @@ def test_a_good_setup_has_no_remarks() -> None:
         ({"offset": 0.001}, "rear", "warn", "offset of 1 ms"),
         ({"sweep": {"startFrequency": 30, "endFrequency": 250, "length": "512k"}}, "rear", "warn", "Start at 20 Hz"),
         ({"sweep": {"startFrequency": 15, "endFrequency": 150, "length": "512k"}}, "left_subs", "warn", "at least 250 Hz"),
-        ({"sweep": {"startFrequency": 15, "endFrequency": 250, "length": "128k"}}, "rear", "info", "256k or longer"),
+        ({"sweep": {"startFrequency": 15, "endFrequency": 300, "length": "128k"}}, "rear", "info", "256k or longer"),
         ({"level": {"value": -3.0, "unit": "dBFS"}}, "rear", "warn", "high (-3 dBFS)"),
         ({"protection": {"splLimitAbort": False, "clippingAbort": True, "dBSPLLimit": 100}}, "rear", "warn", "loudness stop is off"),
         ({"protection": {"splLimitAbort": True, "clippingAbort": False, "dBSPLLimit": 95}}, "rear", "warn", "input overloads"),
@@ -211,8 +211,9 @@ def test_each_wrong_setting_is_named(change, speaker, level, words) -> None:
 
 def test_a_rear_sweep_to_150_hz_is_fine_and_full_range_is_mentioned_after_the_dba() -> None:
     s = {**good(), "sweep": {"startFrequency": 15, "endFrequency": 150, "length": "512k"}}
-    assert check_setup(s, "rear") == []
-    assert "20000 Hz" in check_setup(good(), "left_subs", dba=True)[0]["text"]
+    (note,) = check_setup(s, "rear")
+    assert note["level"] == "info" and "enough here" in note["text"] and "300 Hz" in note["text"]
+    assert "3000 Hz" in check_setup(good(), "left_subs", dba=True)[0]["text"]
 
 
 def test_settings_are_read_as_text_or_json(tmp_path, rew) -> None:

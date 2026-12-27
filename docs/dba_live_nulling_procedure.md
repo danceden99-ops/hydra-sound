@@ -31,7 +31,7 @@ This guide covers the complete workflow for calibrating a Rear Double Bass Array
 
 ### 2.1 Capture the Front Sweeps
 1. Mute or power off the **Rear DBA Sub(s)**.
-2. In REW's **Measure** dialog, set **Range** to `15 Hz – 250 Hz` (or `15 Hz – 20 kHz` if you also want full-range data), `256k` or `512k` length.
+2. In REW's **Measure** dialog, set **Range** to `15 Hz – 300 Hz` (or `15 Hz – 20 kHz` if you also want full-range data), `256k` or `512k` length.
 3. **Sweep 1 — `Front Left + Front Subs`:**
    - **Output:** `Left` (Channel 1).
    - **Timing:** `Use acoustic timing reference` → **Ref Output:** `Left` (or `Right`) if using REW's Alignment Tool later, or `No timing reference` if only using Hydra Sound's analyzer.
@@ -39,10 +39,10 @@ This guide covers the complete workflow for calibrating a Rear Double Bass Array
    - **Output:** `Right` (Channel 2), using the same **Timing** setting and **Ref Output** as Sweep 1.
 
 ### 2.2 Capture Sweep 3 — `Rear DBA Sub Only`
-To measure the Rear DBA Sub cleanly on its own, **all Front Subs and Front Woofers/Mains must be silent during the `15–250 Hz` sweep**. Choose **Method 1** if you want to use REW's Alignment Tool (needs phase/timing), or **Method 2** if you are only feeding Hydra Sound's Automated REW Analyzer.
+To measure the Rear DBA Sub cleanly on its own, **all Front Subs and Front Woofers/Mains must be silent during the `15–300 Hz` sweep**. Choose **Method 1** if you want to use REW's Alignment Tool (needs phase/timing), or **Method 2** if you are only feeding Hydra Sound's Automated REW Analyzer.
 
 #### Method 1: With Acoustic Timing Reference (Needed for REW's Alignment Tool)
-REW's Acoustic Timing Reference sends a **`5–20 kHz` chirp** to your **Ref Output** channel, then sends the **`15–250 Hz` sweep** to your **Output** channel. Because Hydra Sound's Rear DBA Slave (in standard Mono DBA mode) sums `L + R` and applies a Low-Pass Filter (`50–80 Hz`), it naturally ignores the `5–20 kHz` chirp. Use **Left** for the chirp and **Right** for the bass sweep:
+REW's Acoustic Timing Reference sends a **`5–20 kHz` chirp** to your **Ref Output** channel, then sends the **`15–300 Hz` sweep** to your **Output** channel. Because Hydra Sound's Rear DBA Slave (in standard Mono DBA mode) sums `L + R` and applies a Low-Pass Filter (`50–80 Hz`), it naturally ignores the `5–20 kHz` chirp. Use **Left** for the chirp and **Right** for the bass sweep:
 
 1. **Mute all Front Subs:** Power off or mute all Front Subs (plate amps).
 2. **Mute ONLY the Right Front Main:** Disconnect the **Right** RCA/XLR input at your power amp (or turn preamp Balance full Left, or power off the Right monoblock). Leave the **Left** Front Main **ON**—it will only play the brief `5–20 kHz` timing chirp.
@@ -50,8 +50,8 @@ REW's Acoustic Timing Reference sends a **`5–20 kHz` chirp** to your **Ref Out
 4. **Configure REW's Measure Window:**
    - **Output:** `Right` (Channel 2)
    - **Timing:** `Use acoustic timing reference` → **Ref Output:** `Left` (Channel 1)
-   - **Range:** `15 Hz – 250 Hz`
-5. **Run the Sweep:** REW chirps out of the **Left** main speaker, then sweeps `15–250 Hz` into **Right**, driving **only the Rear DBA Sub**.
+   - **Range:** `15 Hz – 300 Hz`
+5. **Run the Sweep:** REW chirps out of the **Left** main speaker, then sweeps `15–300 Hz` into **Right**, driving **only the Rear DBA Sub**.
 
 > **Important:** Do **not** leave both Front Mains on while only muting Front Subs—main speakers still produce output in the `45–250 Hz` band, which will mix with the Rear DBA sweep and corrupt the measurement.
 
@@ -123,7 +123,7 @@ Live nulling fine-tunes **Rear Delay (ms)** and **Absorption Trim (dB)** in real
 ## Part 5: Post-Null Verification & Gotchas
 
 - **Run a Verification Sweep (`Front + Rear DBA Active`):**
-  With everything active, run a fresh REW sweep across `15–250 Hz` at the exact same mic position and volume. Compare **`Front Only`** vs. **`Front + Rear DBA Active`** in REW:
+  With everything active, run a fresh REW sweep across `15–300 Hz` at the exact same mic position and volume. Compare **`Front Only`** vs. **`Front + Rear DBA Active`** in REW:
   - **`All SPL`:** The main longitudinal mode peak (`f1`, and `2*f1` if within the LPF) should drop cleanly (`5–12+ dB`).
   - **`Waterfall` / `Spectrogram`:** Bass decay tails in the `30–80 Hz` band should shorten significantly.
   - *Gotcha:* Do **not** upload this combined verification sweep to the analyzer (DBA Wizard step 5) unless you want Hydra Sound to overwrite your live-nulled rear delay and trim with fresh sweep estimates. The wizard warns and asks before it does.

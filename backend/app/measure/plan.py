@@ -16,7 +16,7 @@ from app.audio.camilladsp import (
     percent_to_db,
     usb_safety_mute_needed,
 )
-from app.config import HydraConfig, OutputBusConfig
+from app.config import CrossoverFilter, HydraConfig, OutputBusConfig
 
 REAR = "rear"
 MIC_INTERFACES = ("16i16-4g",)  # a mic input Hydra can set by itself, and playback it can record back
@@ -24,6 +24,8 @@ _DROP = ("master_volume", "dsp_dither", "safety_mute")
 MAX_DRIVE_DB = -12.0
 CEILING_DB = -10.0  # nothing louder leaves the test setup, whatever is asked
 LOWEST_MAX_DB = -45.0  # with a lower maximum volume no sub could be heard
+WIDE_LOW_PASS = speaker.WIDE_LOW_PASS  # the front subs while sweeping
+WIDE_REAR_HZ, WIDE_REAR_SLOPE = 200.0, 24  # as far as the rear box can go
 
 
 @dataclass(frozen=True)
@@ -180,14 +182,22 @@ def check_wiring(plan: Plan) -> list[str]:
     return out
 
 
+def rear_low_pass(dba) -> CrossoverFilter:
+    """The rear box's own low-pass, in the same words as an output's."""
+    return CrossoverFilter(enabled=True, order=int(dba.lowpass_slope) // 6, freq=float(dba.lowpass_hz))
+
+
 def neutral(cfg: HydraConfig, plan: Plan) -> HydraConfig:
     """The settings the subs are measured with: their own filters and level, no delay, not inverted.
-    Room EQ is off on every output."""
+    The low-pass is opened wide, so that one sweep serves any crossover: the real one is worked in
+    afterwards. Low cuts and boosts stay as they are. Room EQ is off on every output."""
     c = cfg.model_copy(deep=True)
+    c.mimo.enabled = False
     for b in c.outputs:
         b.eq_enabled = False
         if b.id in plan.buses():
             b.delay_ms, b.polarity_inverted = 0.0, False
+            b.xo_lowpass = WIDE_LOW_PASS.model_copy()
             b.speaker_eq.left_delay_ms = b.speaker_eq.right_delay_ms = 0.0
     return c
 
@@ -210,7 +220,7 @@ def test_config(cfg: HydraConfig, plan: Plan, as_set: bool = False) -> dict:
             now = next(o for o in cfg.outputs if o.id == b.id)
             if b.id in plan.buses():
                 b.delay_ms, b.polarity_inverted = now.delay_ms, now.polarity_inverted
-                b.speaker_eq = now.speaker_eq.model_copy(deep=True)
+                b.speaker_eq, b.xo_lowpass = now.speaker_eq.model_copy(deep=True), now.xo_lowpass.model_copy()
     built = mc_mod.build_multichannel_camilladsp_config(c, "input_a", capture_rate=plan.rate)
     total = built["devices"]["playback"]["channels"]
     mapping = [{"dest": plan.ref_channel, "sources": [{"channel": 0, "gain": 0.0, "inverted": False}]}]

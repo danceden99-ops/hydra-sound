@@ -74,6 +74,7 @@ _FILTER_KINDS: tuple[tuple[str, str, str], ...] = (
     ("eq_band_", "room_eq", "Room EQ (PEQ)"),
     ("eq_delay_", "delay", "Room EQ delay"),
     ("eq_fir_", "fir", "FIR convolution"),
+    ("mimo_", "fir", "MIMO-EQ filters"),
     ("master_volume", "volume", "Volume"),
     ("dsp_dither", "dither", "Dither"),
     ("dba_", "dba", "DBA rear processing"),

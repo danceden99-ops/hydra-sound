@@ -24,12 +24,14 @@ from typing import Any
 
 import numpy as np
 
-from app.audio import interfaces, rew_link, room_plan
+from app.audio import interfaces, mimo_play, rew_link, room_plan
 from app.audio import multichannel as mc_mod
 from app.audio import profiles as dsp_profiles
 from app.audio.dba_optimizer import Impulse, check_timing, decode_impulse
-from app.config import EQBand, HydraConfig
+from app.audio.eq import _write_float32_wav, default_impulses_dir
+from app.config import CrossoverFilter, EQBand, HydraConfig, MimoConfig, MimoFilter
 from app.measure import mic as mics
+from app.measure import mimo
 from app.measure import optimizer as opt
 from app.measure import plan as plans
 from app.measure import sweep as sw
@@ -43,11 +45,19 @@ from app.system.safe_file import write_safely
 logger = logging.getLogger(__name__)
 
 SETTINGS, SWEEPS, REAR_FILE = "measure_settings.json", "measure_sweeps.npz", "measure_rear.json"
+MIMO_FILE = "measure_mimo.npz"  # the filters that were found and not switched on yet
 LFE_PORTS = {j.id for i in interfaces.CATALOG for j in i.inputs if j.lfe}
-POSITIONS = ("seat", "left", "right", "second", "check")
+# Every place the microphone can be. The later ones are for MIMO-EQ, which needs more of them; Subwoofer
+# Tuning itself never counts them.
+POSITIONS = ("seat", "left", "right", "second", "check", "front", "back", "up", "down", "sofa_left", "sofa_right")
+MUSIC_CLOUD = ("seat", "left", "right", "front", "back", "up", "down")  # all around one listener
+MOVIE_CLOUD = ("seat", "second", "sofa_left", "sofa_right")  # along the sofa
 AROUND = ("seat", "left", "right")  # one listener: the main seat counts double, the places beside it once
 TWO_SEATS = ("seat", "second")  # two listeners who count the same
-POSITION_NAMES = {"seat": "main seat", "left": "a little to the left", "right": "a little to the right", "second": "second seat", "check": "check seat"}
+POSITION_NAMES = {
+    "seat": "main seat", "left": "a little to the left", "right": "a little to the right", "second": "second seat", "check": "check seat",
+    "front": "a little to the front", "back": "a little to the back", "up": "a little higher", "down": "a little lower", "sofa_left": "left end of the sofa", "sofa_right": "right end of the sofa",
+}  # fmt: skip
 TARGET_SPL = 75.0
 LIMIT_SPL = 90.0
 LOWEST_SPL = 60.0
@@ -61,6 +71,9 @@ PATH_CHECK_S = 5  # how often the routing inside the interface is looked at whil
 SUSPICIOUS_DB, IMPOSSIBLE_DB = 6.0, 10.0  # the user's meter against the microphone's own file
 LFE_WIDE_HZ = 100.0  # an LFE low-pass from here up leaves the range to 80 Hz alone
 MAINS_RANGE_HZ = (20.5, 200.0)  # what a REW sweep of a main speaker must cover at least
+OLD_TOP_HZ = 200.0  # where Hydra's own sweeps ended up to v8.3
+JOIN_OK_MS, JOIN_MAX_MS = 0.2, 1.0  # timing left over after joining REW's sweeps with Hydra's
+TWO_JOINS_MS = 0.1  # two subs measured both ways must give the same delay
 QUIETEST_ROOM = 20.0  # dB C; no room and no measurement microphone is quieter
 LOUDER_DB = 1.0  # a change of everything's loudness that the user has to agree to
 KEEP_UNDO = 5
@@ -115,7 +128,7 @@ class Session:
         saved = self._load_json(SETTINGS)
         self.settings: dict[str, Any] = {
             "calibration": "", "calibration_name": "", "gain": mics.START_GAIN, "meter_delta_db": None, "target_spl": TARGET_SPL,
-            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], **saved,
+            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], "mimo": None, **saved,
         }  # fmt: skip
         try:
             self.cal = Calibration(self.settings["calibration"])
@@ -197,18 +210,55 @@ class Session:
         eq = next((b.speaker_eq for b in c.outputs if b.id == self.meta.get("anchor")), None)
         return [{k: getattr(b, k) for k in ("freq", "gain", "q")} for b in eq.bands if b.room_cut and b.enabled] if eq and eq.enabled else []
 
-    def _sound_id(self, cfg: HydraConfig) -> str:
-        """Changes when something changes that the saved sweeps depend on."""
+    def _low_passes(self, cfg: HydraConfig, lfe: set[str] = frozenset()) -> dict[str, CrossoverFilter]:
+        """The low-pass each sub plays with. ``lfe``: outputs that play the LFE channel, with that one's."""
+        out = {b.id: CrossoverFilter(enabled=True, order=4, freq=b.lfe_lowpass_hz) if b.id in lfe else b.xo_lowpass for b in cfg.outputs if b.crossover_role == "subwoofer"}
+        return out | {REAR: plans.rear_low_pass(cfg.dba)}
+
+    def _low_pass_note(self, cfg: HydraConfig) -> dict:
+        return {k: v.model_dump() for k, v in self._low_passes(cfg).items()}
+
+    def _open(self) -> bool:
+        """Every saved sweep was made with the low-pass opened, so a change of crossover needs no new ones."""
+        at = self.meta.get("settings_at", {})
+        return all("low_pass" in at.get(p, {}) for p in self.sweeps)
+
+    def _note_low_pass(self, cfg: HydraConfig) -> None:
+        """Sweeps of an older version were made through the crossover in use. Write down which one it was,
+        so that they go on counting next to new ones."""
+        if not self.sweeps or self._open() or self.meta.get("sound_id") != self._sound_id(cfg):
+            return
+        at = self.meta.setdefault("settings_at", {})
+        for p in self.sweeps:
+            at[p] = {"low_pass": {k: v.model_dump() for k, v in self._low_passes(cfg).items()}, "top_hz": OLD_TOP_HZ, **self._measured_at(p)}
+        self.meta["sound_id"] = self._sound_id(cfg)
+
+    def top_hz(self, position: str) -> float:
+        """How far up this place's sweeps go."""
+        return float(self.meta.get("settings_at", {}).get(position, {}).get("top_hz", OLD_TOP_HZ))
+
+    def _crossed(self, position: str, target: str, ir: Impulse, wanted: dict[str, CrossoverFilter]) -> Impulse:
+        """A saved sweep, as that sub sounds with the low-pass ``wanted``."""
+        key = next(t["bus_id"] or REAR for t in self.meta["targets"] if t["id"] == target)
+        then = self.meta.get("settings_at", {}).get(position, {}).get("low_pass", {}).get(key)
+        was = CrossoverFilter.model_validate(then) if then else self._low_passes(self.cfg).get(key)
+        now = wanted.get(key)
+        return ir if was is None or now is None else opt.other_low_pass(ir, was, now, self.top_hz(position))
+
+    def _sound_id(self, cfg: HydraConfig, crossed: bool | None = None) -> str:
+        """Changes when something changes that the saved sweeps depend on. ``crossed``: the low-pass is one
+        of those things (only for sweeps of older versions)."""
+        crossed = not self._open() if crossed is None else crossed
         c = self._without_own_cuts(cfg)
         parts = []
         for b in c.outputs:
             if b.crossover_role == "subwoofer":
                 eq = b.speaker_eq
                 bands = [x.model_dump(exclude={"room_cut"}) for x in eq.bands if x.enabled] if eq.enabled else []
-                parts.append([b.id, b.channel_offset, b.mono, b.xo_highpass.model_dump(), b.xo_lowpass.model_dump(), eq.low_cut.model_dump() if eq.enabled and eq.low_cut.enabled else None, bands])
+                parts.append([b.id, b.channel_offset, b.mono, b.xo_highpass.model_dump(), *([b.xo_lowpass.model_dump()] if crossed else []), eq.low_cut.model_dump() if eq.enabled and eq.low_cut.enabled else None, bands])
         d = c.dba
         if d.enabled:
-            parts.append(["rear", d.lowpass_hz, d.lowpass_slope, d.subsonic_hpf_enabled, d.subsonic_hpf_hz, [x.model_dump(exclude={"room_cut"}) for x in d.peq_bands if x.enabled]])
+            parts.append(["rear", *([d.lowpass_hz, d.lowpass_slope] if crossed else []), d.subsonic_hpf_enabled, d.subsonic_hpf_hz, [x.model_dump(exclude={"room_cut"}) for x in d.peq_bands if x.enabled]])
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
     # ---------------------------------------------------------------- level
@@ -237,7 +287,7 @@ class Session:
     async def _rear_bare(self, cfg: HydraConfig) -> None:
         bare = self._without_own_cuts(cfg)
         async with self._rear_lock:
-            await self._push_rear(rear_muted=False, peq_bands=[b.model_dump() for b in bare.dba.peq_bands])
+            await self._push_rear(rear_muted=False, peq_bands=[b.model_dump() for b in bare.dba.peq_bands], lowpass_hz=plans.WIDE_REAR_HZ, lowpass_slope=plans.WIDE_REAR_SLOPE)
 
     async def _mute_rear(self) -> None:
         async with self._rear_lock:  # never after the settings were given back
@@ -292,12 +342,13 @@ class Session:
             "target_spl": self.settings["target_spl"], "limit_spl": LIMIT_SPL,
             "targets": [{"id": t.id, "label": t.label} for t in self.plan.targets] if self.plan else self.meta.get("targets", []),
             "noise": self.noise, "anchor": self.plan.anchor if self.plan else self.meta.get("anchor"),
-            "positions": [{"id": p, "label": POSITION_NAMES[p], "done": p in self.sweeps, "sweeps": self._sweep_view(p), "place": self.place_of(p)} for p in POSITIONS],
+            "positions": [{"id": p, "label": POSITION_NAMES[p], "done": p in self.sweeps, "cloud": [name for name, places in (("music", MUSIC_CLOUD), ("movies", MOVIE_CLOUD)) if p in places], "top_hz": self.top_hz(p) if p in self.sweeps else None, "sweeps": self._sweep_view(p), "place": self.place_of(p)} for p in POSITIONS],
             "room": room_plan.revision(self.folder),
             "saved_at": self.meta.get("saved_at"), "match": self.match_view(),
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
             "mains": sorted(self.mains), "mains_old": [p for p in self.mains if not self._mains_fit(cfg, p)], "mains_before_sweeps": [p for p in self.mains if self.meta.get("mains_at", {}).get(p, {}).get("older")], "bridge": self.meta.get("bridge"),
             "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
+            "mimo": self.mimo_view(cfg),
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
             "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id, "own_subs": p.own_subs} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
             "main_speakers": [b.name for b in cfg.outputs if b.crossover_role not in ("subwoofer",)],
@@ -327,9 +378,11 @@ class Session:
     def curves(self) -> dict[str, Any]:
         """Each sub at each position, dB SPL at the sweep level, for the graph."""
         out: dict[str, Any] = {"freqs_hz": [], "lines": []}
+        played = self._low_passes(self.cfg)  # shown as the subs play, crossover included
         for pos, row in self.sweeps.items():
             for t, ir in row.items():
-                freqs, db = sw.curve(ir)
+                freqs, db = sw.curve(self._crossed(pos, t, ir, played))
+                db = [v if f <= self.top_hz(pos) else None for f, v in zip(freqs, db, strict=True)]
                 level = 94.0 + self._drive(pos, t)
                 out["freqs_hz"] = freqs
                 out["lines"].append({"position": pos, "id": t, "label": self.label(t), "db": [None if v is None else round(v + level, 1) for v in db]})
@@ -716,7 +769,8 @@ class Session:
                 await self._rear_bare(cfg)
             await self._open_rig()
             self._rig_changed = False
-        sound_id = self._sound_id(cfg)
+        self._note_low_pass(cfg)
+        sound_id = self._sound_id(cfg, crossed=False)
         if self.meta.get("sound_id") != sound_id or [t["id"] for t in self.meta.get("targets", [])] != [t.id for t in self.plan.targets]:
             self.sweeps, self.mains, self.meta = {}, {}, {}  # they no longer fit the subs' settings
         self.progress = [{"id": t.id, "label": t.label, "state": "waiting"} for t in self.plan.targets]
@@ -737,6 +791,8 @@ class Session:
         at[position] = {
             "trims": {b.id: b.trim_db for b in cfg.outputs},
             "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted},
+            "low_pass": {b: plans.WIDE_LOW_PASS.model_dump() for b in self.plan.buses()} | {REAR: CrossoverFilter(enabled=True, order=plans.WIDE_REAR_SLOPE // 6, freq=plans.WIDE_REAR_HZ).model_dump()},
+            "top_hz": sw.F_HIGH,
         }
         self.sweeps[position] = row
         if position in self.mains:
@@ -780,13 +836,14 @@ class Session:
             return ir
         return Impulse(ir.data * sign * sw.amplitude(gain), ir.fs, ir.t0 + ms / 1000)
 
-    def _row(self, position: str, ref: dict) -> dict[str, Impulse]:
-        """One place's sweeps, all as if measured with the settings ``ref``."""
+    def _row(self, position: str, ref: dict, low_pass: dict[str, CrossoverFilter]) -> dict[str, Impulse]:
+        """One place's sweeps, all as if measured with the settings ``ref`` and these crossovers."""
         then, out = self._measured_at(position), {}
         for t in self.meta["targets"]:
             if t["id"] in (row := self.sweeps[position]):
                 key = t["bus_id"] or REAR
-                out[t["id"]] = self._moved(row[t["id"]], t["side"], self._measured_group(key, ref), self._measured_group(key, then))
+                ir = self._crossed(position, t["id"], row[t["id"]], low_pass)
+                out[t["id"]] = self._moved(ir, t["side"], self._measured_group(key, ref), self._measured_group(key, then))
         return out
 
     # ---------------------------------------------------------------- where the microphone was
@@ -919,8 +976,11 @@ class Session:
         room = mics.meter_c(rig.recent(), rate, self.cal) + self.full_scale()
         if room < QUIETEST_ROOM:
             raise Halted(f"The microphone reads {room:.0f} dB in the quiet room, less than any room has. The loudness setting, the calibration file or the gain is wrong, or the microphone is not connected.")
-        data, drive = sw.noise(rate), min(START_DRIVE, last)
-        rig.set_noise(target, drive, data)
+        data, drive, less = sw.noise(rate), min(START_DRIVE, last), 0.0
+        if levels is not None:  # how loud it is in music, so with its crossover, which is open now
+            plain, data = data, self._as_crossed(target, data)
+            less = min(0.0, mics.level_db(data) - mics.level_db(plain))
+        rig.set_noise(target, drive + less, data)
         spl = room
         while True:
             rig.settled(1.5)
@@ -928,7 +988,7 @@ class Session:
             if spl >= want - STEP_DB or drive >= last:
                 break
             drive = min(last, drive + STEP_DB)
-            rig.set_noise(target, drive)
+            rig.set_noise(target, drive + less)
         if levels is not None and spl >= room + 6:  # the noise repeats after 4 s, so all of it counts
             heard = mics.meter_c(rig.listen(len(data) / rate), rate, self.cal) + self.full_scale()
             clean = max(1.0, 10 ** (heard / 10) - 10 ** (room / 10))
@@ -940,6 +1000,15 @@ class Session:
             rig.kill(text)
             raise Halted(text)
         return min(rig.max_drive_db, max(-60.0, drive + want - spl)), room
+
+    def _as_crossed(self, target: str, data: np.ndarray) -> np.ndarray:
+        """Test noise, filtered so that an opened sub plays it as it would with its own crossover."""
+        bus = next(t.bus_id for t in self.plan.targets if t.id == target)
+        was = plans.WIDE_LOW_PASS if bus else CrossoverFilter(enabled=True, order=plans.WIDE_REAR_SLOPE // 6, freq=plans.WIDE_REAR_HZ)
+        f = np.fft.rfftfreq(len(data), 1 / self.plan.rate)
+        h = opt.low_pass_response(f, self._low_passes(self.cfg)[bus or REAR]) / opt.low_pass_response(f, was)
+        out = np.fft.irfft(np.fft.rfft(data) * np.where(f < 500, h, 0), len(data))
+        return out
 
     def _measure(self, target: str, position: str) -> tuple[Impulse, dict]:
         rate, rig = self.plan.rate, self._rig_now()
@@ -985,7 +1054,7 @@ class Session:
             raise Refused("Wait until the sweeps are finished.")
         if position is None:
             self.sweeps, self.mains, self.meta = {}, {}, {}
-            self.settings["places"] = {}
+            self.settings.update(places={}, mimo=None)
             (self.folder / SWEEPS).unlink(missing_ok=True)
         else:
             self.sweeps.pop(position, None)
@@ -1072,13 +1141,11 @@ class Session:
         cfg = cfg or self.cfg
         usable = {p for p in names if mains and p in self.mains and self._mains_fit(cfg, p)}
         shares: dict[str, tuple[float, ...]] = {t["id"]: (t["left"], t["right"]) for t in meta["targets"]}
-        sweeps = [self._row(p, ref) for p in names]
+        sweeps = [self._row(p, ref, self._low_passes(cfg, lfe)) for p in names]
         if lfe:
             # Four sounds: left, right, the LFE channel alone, and all three at once.
             only = {t["id"]: t["bus_id"] in lfe for t in meta["targets"]}
             shares = {t: (0.0, 0.0, 1.0, 1.0) if only[t] else (a, b, 0.0, a + b) for t, (a, b) in shares.items()}
-            bus = {t["id"]: next(b for b in cfg.outputs if b.id == t["bus_id"]) for t in meta["targets"] if only[t["id"]]}
-            sweeps = [{t: opt.other_low_pass(ir, bus[t].xo_lowpass, bus[t].lfe_lowpass_hz) if only[t] else ir for t, ir in row.items()} for row in sweeps]
         model = opt.build(
             sweeps,
             shares,
@@ -1203,7 +1270,7 @@ class Session:
             result["warnings"].append(f"No EQ cuts can be proposed: {' and '.join(full)} already has all of its filters in use, and every sub needs the same cuts.")
         elif want_cuts and count < opt.MAX_CUTS:
             result["warnings"].append(f"Only {count} EQ cut(s) could be proposed: the other filter places are in use.")
-        result.update(cuts_possible=not full, for_profile=self._target_profile(cfg, profile_id), sound_id=self.meta.get("sound_id"), saved_at=self.meta.get("saved_at"))
+        result.update(cuts_possible=not full, for_profile=self._target_profile(cfg, profile_id), low_pass=self._low_pass_note(cfg), sound_id=self.meta.get("sound_id"), saved_at=self.meta.get("saved_at"))
         result.update(names=names, profile_id=profile_id if other else "", tuned=[g for g, x in groups.items() if x.free], positions=counted, cuts_asked=bool(want_cuts), made_at=_now(), with_mains=with_mains, own_subs=own)
         now = self.cfg
         result["loudness_db"] = round(self._mains_db(self._applied(now, result), result["for_profile"]) - self._mains_db(now, result["for_profile"]), 1)
@@ -1313,7 +1380,7 @@ class Session:
             now = self._profile_cfg(res["profile_id"], res.get("own_subs"))[0]
         except Refused as exc:
             return str(exc)
-        if not self.sweeps or res["saved_at"] != self.meta.get("saved_at") or self._sound_id(now) != res["sound_id"]:
+        if not self.sweeps or res["saved_at"] != self.meta.get("saved_at") or self._sound_id(now) != res["sound_id"] or res.get("low_pass", self._low_pass_note(now)) != self._low_pass_note(now):
             return "The sweeps or a subwoofer's filters changed after this result was found. Measure again, or press Find the best settings again."
         return ""
 
@@ -1481,6 +1548,183 @@ class Session:
                 logger.warning("%s: %s", FLASH, warning)
         return {"ok": True, "warning": warning}
 
+    # ---------------------------------------------------------------- MIMO-EQ
+    def _mimo_place(self, cfg: HydraConfig, p: str) -> str:
+        """Why this place cannot count for MIMO-EQ, or ""."""
+        if "low_pass" not in self.meta.get("settings_at", {}).get(p, {}) or self.top_hz(p) < mimo.MIN_TOP_HZ:
+            return "measured with an older version, up to 200 Hz only. Measure all subs there again"
+        if p not in self.mains:
+            return "needs the REW sweeps of your main speakers"
+        if not self._mains_fit(cfg, p):
+            return "needs new REW sweeps of your main speakers: their crossover or EQ was changed"
+        at = self.meta.get("mains_at", {}).get(p, {})
+        if at.get("older"):
+            return "needs new REW sweeps of your main speakers: the subs were measured again after them"
+        if not at.get("timing_ok"):
+            return "needs new REW sweeps of your main speakers: their timing does not fit well enough"
+        return ""
+
+    def _mimo_problem(self, cfg: HydraConfig) -> str:
+        if not mimo_play.is_music(cfg):
+            return f"MIMO-EQ is for streamed music. Switch to the DSP profile {self._profile_name(cfg, cfg.profiles.default_id)} first."
+        if "seat" not in self.sweeps:
+            return "Measure at the main seat first."
+        if self._sound_id(cfg) != self.meta.get("sound_id"):
+            return "A subwoofer's speaker EQ or filter was changed after the sweeps. Measure again."
+        if cfg.audio.latency_mode != "standard":
+            return "MIMO-EQ needs the Standard latency setting."
+        if any(t["id"] == REAR for t in self.meta["targets"]) and cfg.dba.stereo_dba:
+            return "MIMO-EQ does not work with a stereo rear array."
+        if why := self._mimo_place(cfg, "seat"):
+            return f"The main seat {why}." if why.startswith("needs") else f"The main seat was {why}."
+        return ""
+
+    def mimo_view(self, cfg: HydraConfig) -> dict[str, Any]:
+        found = self.settings["mimo"]
+        return {
+            "problem": self._mimo_problem(cfg),
+            "places": [{"id": p, "name": self.seat_name(p), "done": p in self.sweeps, "problem": self._mimo_place(cfg, p) if p in self.sweeps else ""} for p in MUSIC_CLOUD],
+            "result": found,
+            "result_old": bool(found) and (found["saved_at"] != self.meta.get("saved_at") or found["sound_id"] != mimo_play.sound_id(cfg, found["used"])),
+            "made": bool(cfg.mimo.filters), "made_at": cfg.mimo.made_at,
+            "on": cfg.mimo.enabled, "plays": mimo_play.active(cfg, "input_a") is not None,
+            "why_not": mimo_play.problem(cfg) if cfg.mimo.filters else "",
+            "outputs": [{"id": b.id, "name": b.name} for b in cfg.outputs if any(t["bus_id"] == b.id for t in self.meta.get("targets", []))] + ([{"id": REAR, "name": "Rear DBA sub"}] if any(t["id"] == REAR for t in self.meta.get("targets", [])) else []),
+        }  # fmt: skip
+
+    def _mimo_input(self, cfg: HydraConfig, used: list[str], positions: list[str]) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source], dict[str, dict]]:
+        """What every place hears from each sub alone, and from everything that is not filtered."""
+        grid = opt.Grid(next(iter(self.sweeps["seat"].values())).fs)
+        f, groups, cuts = grid.f, self._groups(cfg), self._cuts_in_use(cfg)
+        marked = cfg.model_copy(deep=True)
+        self._mark_own_cuts(marked)
+        rear_cuts = opt.cut_response(f, [{k: getattr(b, k) for k in ("freq", "gain", "q")} for b in marked.dba.peq_bands if b.room_cut and b.enabled])
+        targets = {t["id"]: t for t in self.meta["targets"] if (t["bus_id"] or REAR) in groups}
+        filtered = {i: t for i, t in targets.items() if (t["bus_id"] or REAR) in used}
+        low_pass = self._low_passes(cfg)
+        places = []
+        for p in positions:
+            model = self._model([p], cfg=cfg).with_cuts(cuts)
+            now = model.sides(groups)
+            others = model.sides({k: g for k, g in groups.items() if k not in used})
+            mains = [model.mains[0][side] for side in ("left", "right")]
+            subs = {}
+            for i, t in filtered.items():
+                key, then = t["bus_id"] or REAR, self._measured_at(p)
+                if key == REAR:  # its box goes on doing what it does now; it plays half of either channel
+                    ir = self._moved(self._crossed(p, i, self.sweeps[p][i], low_pass), "both", groups[REAR], self._measured_group(REAR, then))
+                    subs[i] = grid.spectrum(ir) * 0.5 * rear_cuts
+                else:
+                    trim = opt.Group(key, trim_db=groups[key].trim_db)
+                    subs[i] = grid.spectrum(self._moved(self.sweeps[p][i], t["side"], trim, self._measured_group(key, then)))
+            places.append(mimo.Place(p, 2.0 if p == "seat" else 1.0, subs, tuple(others), tuple(mains), tuple(now)))
+        sources = []
+        for i, t in filtered.items():
+            stereo = t["left"] != t["right"]
+            if t["id"] == REAR:
+                sources.append(mimo.Source(i, 1.0, 1.0, boost_db=0.0))
+            else:
+                sources.append(mimo.Source(i, t["left"], t["right"], t["side"] if stereo else ""))
+        return grid, places, sources, filtered
+
+    def mimo_find(self, used: list[str], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0) -> dict:
+        """Work out the filters. Nothing plays differently until ``mimo_switch``."""
+        if self.stage == "sweeping":
+            raise Refused("Wait until the sweeps are finished.")
+        cfg = self.cfg
+        if why := self._mimo_problem(cfg):
+            raise Refused(why)
+        groups = self._groups(cfg)
+        used = [i for i in dict.fromkeys(used) if i in groups]
+        if not used:
+            raise Refused("Choose at least one subwoofer.")
+        positions = [p for p in MUSIC_CLOUD if p in self.sweeps and not self._mimo_place(cfg, p)]
+        grid, places, sources, targets = self._mimo_input(cfg, used, positions)
+        res = mimo.solve(grid, places, sources, (self._woofers(cfg) or cfg.outputs[0]).xo_highpass, lead_ms, strength, bass_db)
+        report, warnings = res.report, []
+        if len(positions) < 3:
+            warnings.append("Only measured at " + ("one place" if len(positions) == 1 else "two places") + ", so the filters can fit that spot and be wrong a foot away, and Hydra cannot test that. Five to seven places around your head are much better.")
+        elif report["untested"]["unevenness"] > report["now"]["unevenness"] - 0.2 and report["untested"]["late_db"] > report["now"]["late_db"] - 0.5:
+            warnings.append("At places that were left out of the search, these filters are hardly better than your normal tuning. Do not expect to hear a gain.")
+        if report["early_db"]["then"] > max(-15.0, report["early_db"]["now"] + 3.0):
+            warnings.append("Some bass would be heard before the main speakers (pre-echo). Choose a shorter delay of the main speakers, or Gentle.")
+        for t, db in report["drive_db"].items():
+            limit = next(s.boost_db for s in sources if s.id == t)
+            if db > limit - 0.2:
+                report.setdefault("at_limit", []).append(self.label(t))
+        peaks = self._mimo_peaks(cfg, res, targets)
+        found = {
+            **report, "used": used, "positions": [{"id": p, "name": self.seat_name(p)} for p in positions], "lead_ms": lead_ms, "strength": strength, "bass_db": bass_db, "peaks": peaks,
+            "names": {t: self.label(t) for t in targets}, "warnings": warnings, "saved_at": self.meta.get("saved_at"), "sound_id": mimo_play.sound_id(cfg, used), "made_at": _now(),
+        }  # fmt: skip
+        buf = io.BytesIO()
+        np.savez_compressed(buf, first=res.first, step=res.step_hz, **{f"taps|{k}": v for k, v in res.taps.items()})
+        write_safely(self.folder / MIMO_FILE, buf.getvalue())
+        self.settings["mimo"] = json.loads(json.dumps(found, default=float))
+        self._save()
+        logger.info("%s: MIMO-EQ filters for %s from %d place(s): now %s, then %s, untested %s", FLASH, used, len(positions), report["now"], report["then"], report["untested"])
+        return self.settings["mimo"]
+
+    @staticmethod
+    def _mimo_peaks(cfg: HydraConfig, res: mimo.Result, targets: dict[str, dict]) -> dict[str, float]:
+        """The strongest signal each output can get, through filters, speaker EQ and level (dB)."""
+        f = np.arange(1.0, 500.0, 1.0)
+        out = {}
+        for i, t in targets.items():
+            h = np.abs(mimo.response(res, i, f))
+            if not t["bus_id"]:
+                out[i] = float(20 * np.log10(h.max() + 1e-6))
+                continue
+            b = next(x for x in cfg.outputs if x.id == t["bus_id"])
+            boost = np.zeros(len(f))
+            for x in b.speaker_eq.bands if b.speaker_eq.enabled else []:
+                if x.enabled and not x.room_cut and x.channel in ("both", t["side"]):
+                    boost += np.array(opt.biquad_magnitude_db(x.type, x.freq, x.gain, x.q, f))
+            out[i] = float((20 * np.log10(h.sum(axis=0) + 1e-6) + boost).max() + min(0.0, b.trim_db))
+        return {k: round(v, 2) for k, v in out.items()}
+
+    async def mimo_switch(self, on: bool, sure: bool = False) -> dict:
+        """Play the filters that were found (or the ones in use before), or the normal tuning again."""
+        if self.stage in ("sweeping", "noise", "starting", "ending"):
+            raise Refused("Wait until the current step is finished, or press STOP.")
+        old = self.cfg
+        cfg, found = old.model_copy(deep=True), self.settings["mimo"]
+        if on:
+            if found and found["made_at"] != old.mimo.made_at:
+                if found["sound_id"] != mimo_play.sound_id(old, found["used"]) or found["saved_at"] != self.meta.get("saved_at"):
+                    raise Refused("The sweeps or a speaker setting changed after these filters were found. Press Find the filters again.")
+                cfg.mimo = await asyncio.to_thread(self._mimo_files, old, found)
+            cfg.mimo.enabled = True
+            if why := mimo_play.problem(cfg):
+                raise Refused(why)
+        else:
+            cfg.mimo.enabled = False
+        louder = round(self._mains_db(cfg) - self._mains_db(old), 1)
+        if louder > LOUDER_DB and not sure:
+            return self._louder(louder, "This")
+        res = await self._take_effect(cfg, f"MIMO-EQ {'on' if on else 'off'}")
+        keep = {Path(p).name for f in cfg.mimo.filters for p in (f.left_path, f.right_path)}
+        for path in default_impulses_dir().glob("mimo_*.wav"):
+            if path.name not in keep:
+                path.unlink(missing_ok=True)
+        return {**res, "loudness_db": louder}
+
+    def _mimo_files(self, cfg: HydraConfig, found: dict) -> MimoConfig:
+        try:
+            with np.load(self.folder / MIMO_FILE, allow_pickle=False) as z:
+                res = mimo.Result(float(z["step"]), {k.split("|")[1]: z[k] for k in z.files if k.startswith("taps|")}, int(z["first"]), found["lead_ms"])
+        except (OSError, KeyError, ValueError) as exc:
+            raise Refused("The filters cannot be read. Press Find the filters again.") from exc
+        rate, stamp, filters = int(mc_mod.fixed_rate(cfg) or 96000), hashlib.sha256(found["made_at"].encode()).hexdigest()[:8], []
+        for t in self.meta["targets"]:
+            if t["id"] not in res.taps:
+                continue
+            paths = [default_impulses_dir() / f"mimo_{stamp}_{t['id']}_{side}.wav" for side in ("left", "right")]
+            for path, data in zip(paths, mimo.render(res, t["id"], rate), strict=True):
+                _write_float32_wav(path, data, rate)
+            filters.append(MimoFilter(output=t["bus_id"] or REAR, side=t["side"], left_path=str(paths[0]), right_path=str(paths[1]), peak_db=found["peaks"][t["id"]]))
+        return MimoConfig(filters=filters, lead_ms=found["lead_ms"], sample_rate=rate, sound_id=found["sound_id"], made_at=found["made_at"])
+
     # ---------------------------------------------------------------- check sweep
     def check(self) -> None:
         """All subs together, with the saved settings, against what was worked out."""
@@ -1540,13 +1784,14 @@ class Session:
         if not self.sweeps:
             raise Refused("There are no sweeps to send.")
         client = REWClient(normalize_rew_base_url(url))
-        gone = 0
+        gone, played = 0, self._low_passes(self.cfg)
         for uuid in self.settings["rew_uuids"]:
             gone += bool(await client.delete_own(uuid))
         self.settings.update(rew_url=url, rew_uuids=[])
         for pos, row in self.sweeps.items():
             for t, ir in row.items():
                 level = 94.0 + self._drive(pos, t)
+                ir = self._crossed(pos, t, ir, played)
                 self.settings["rew_uuids"].append(await client.import_impulse_response(f"Hydra {self.label(t)} ({POSITION_NAMES[pos]})", ir.data, ir.fs, ir.t0, level))
         self._save()
         logger.info("%s: %d sweep(s) sent to REW, %d older one(s) replaced", FLASH, len(self.settings["rew_uuids"]), gone)
@@ -1566,7 +1811,7 @@ class Session:
         """A sub's sweep with the delay, level and polarity that music gets now."""
         if target not in self.sweeps.get(position, {}):
             raise Refused("Measure this sub at that position first.")
-        ir = self.sweeps[position][target]
+        ir = self._crossed(position, target, self.sweeps[position][target], self._low_passes(self.cfg))
         t = next(x for x in self.meta["targets"] if x["id"] == target)
         g = self._groups(self.cfg).get(t["bus_id"] or REAR)
         m = self._measured_group(t["bus_id"] or REAR, self._measured_at(position))
@@ -1589,6 +1834,7 @@ class Session:
         shift = float(np.median(np.array(c) - np.array(a)))
         diff = [round(y - x - shift, 2) for x, y in zip(a, c, strict=True)]
         worst = max(abs(d) for d in diff)
+        b["timing_ms"] = opt.timing_error_ms(ours, moved, 150.0)
         return {**b, "freqs_hz": freqs, "difference_db": diff, "worst_db": round(worst, 2), "matches": worst <= 1.0}
 
     async def _check_range(self, url: str, wanted: dict[str, str]) -> None:
@@ -1602,22 +1848,38 @@ class Session:
             if (start is not None and start > low) or (end is not None and end < high):
                 raise Refused(f"The REW sweep of the {name} covers {start or 0:.0f} to {end or 0:.0f} Hz. Sweep from 15 to 300 Hz.")
 
-    async def add_mains(self, url: str, left: str, right: str, sub: str, target: str, position: str = "seat") -> dict:
-        """Join main speaker sweeps made by hand in REW, through a sub that was measured both ways."""
-        if len({left, right, sub}) != 3:
-            raise Refused("Choose three different REW sweeps.")
+    async def add_mains(self, url: str, left: str, right: str, sub: str, target: str, position: str = "seat", sub2: str = "", target2: str = "") -> dict:
+        """Join main speaker sweeps made by hand in REW, through a sub that was measured both ways.
+        ``sub2``, ``target2``: another sub measured both ways, which only checks the timing."""
+        if len({left, right, sub}) != 3 or (sub2 and sub2 in (left, right, sub)):
+            raise Refused("Choose different REW sweeps.")
+        if sub2 and target2 == target:
+            raise Refused("The second sub must be another one than the first.")
         ours = self._as_played(target, position)
         await self._check_range(url, {"left main speaker": left, "right main speaker": right})
-        rew, warnings = await self._from_rew(url, {"left": left, "right": right, "sub": sub})
+        rew, warnings = await self._from_rew(url, {"left": left, "right": right, "sub": sub, **({"sub2": sub2} if sub2 else {})})
         shape = await asyncio.to_thread(self._shape, ours, rew["sub"])
         if shape["worst_db"] > 3.0:
             raise Refused(f"REW's sweep of {self.label(target)} does not look like Hydra's (up to {shape['worst_db']:.1f} dB apart). Same microphone place, Room EQ off, only this sub playing?")
         if not shape["matches"]:
             warnings.append(f"The two sweeps of {self.label(target)} differ by up to {shape['worst_db']:.1f} dB, so the join is less exact.")
+        if abs(shape["timing_ms"]) > JOIN_MAX_MS:
+            raise Refused(f"The timing of REW's sweep of {self.label(target)} does not fit Hydra's: {abs(shape['timing_ms']):.1f} ms apart at some frequencies. Use the same timing reference for all three sweeps and do not move the microphone, then take them again.")
+        if abs(shape["timing_ms"]) > JOIN_OK_MS:
+            warnings.append(f"The timing of the two sweeps of {self.label(target)} differs by up to {abs(shape['timing_ms']):.1f} ms. That is good enough for Subwoofer Tuning, but not for MIMO-EQ.")
         join = {k: shape[k] for k in ("level_db", "delay_ms", "inverted")}
+        second = None
+        if sub2:
+            other = await asyncio.to_thread(self._shape, self._as_played(target2, position), rew["sub2"])
+            second = round(other["delay_ms"] - shape["delay_ms"], 2)
+            if other["inverted"] != shape["inverted"] or abs(second) > JOIN_MAX_MS:
+                raise Refused(f"{self.label(target)} and {self.label(target2)} do not give the same timing ({abs(second):.1f} ms apart). Are the two REW sweeps the ones of these subs, with the same timing reference?")
+            if abs(second) > TWO_JOINS_MS:
+                warnings.append(f"The two subs give a timing that differs by {abs(second):.2f} ms. Up to {TWO_JOINS_MS:g} ms is good for MIMO-EQ.")
+        good = abs(shape["timing_ms"]) <= JOIN_OK_MS and (second is None or abs(second) <= TWO_JOINS_MS)
         self.mains[position] = {s: await asyncio.to_thread(opt.resample, opt.through_bridge(rew[s], join), ours.fs, ours.t0, len(ours.data)) for s in ("left", "right")}
-        self.meta.setdefault("mains_at", {})[position] = self._mains_now(self.cfg)
-        self.meta["bridge"] = {**join, "worst_db": shape["worst_db"], "target": target, "position": position, "at": _now()}
+        self.meta.setdefault("mains_at", {})[position] = {**self._mains_now(self.cfg), "timing_ok": good}
+        self.meta["bridge"] = {**join, "timing_ms": shape["timing_ms"], "second_ms": second, "worst_db": shape["worst_db"], "target": target, "position": position, "at": _now()}
         self.settings["result"] = None
         self._save()
         await asyncio.to_thread(self._save_sweeps)

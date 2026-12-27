@@ -94,6 +94,7 @@ Features:
 
 - **DBA Wizard** and delay optimizer (`audio/dba_analyzer.py`, `audio/dba_optimizer.py`) work from REW sweeps.
 - **Subwoofer Tuning** (`measure/`) plays and records its own bass sweeps through a measurement microphone and finds delay, level, polarity and EQ for all subwoofers ([SUBWOOFER-TUNING.md](SUBWOOFER-TUNING.md)).
+- **MIMO-EQ** (`measure/mimo.py` finds the filters, `audio/mimo_play.py` puts them into the multichannel config): two FIR filters per subwoofer channel, one from left and one from right, for streamed music only. `mimo_play.problem` decides on every config build whether they still fit the settings; if not, the normal tuning plays.
 - **Audio Path**, confidence tests and health events show what is wired and what is running.
 - **Status screen on HDMI** (`kiosk/`): a separate low-priority program draws straight to the display driver (no desktop or browser), and every box shows the main box's status ([STATUS-SCREEN.md](STATUS-SCREEN.md)).
 

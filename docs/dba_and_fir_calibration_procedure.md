@@ -22,7 +22,7 @@ When running both **Rear DBA** and **Front Room EQ (DecayCore FIR)** in Hydra So
 ### Phase 1 — Calibrate DBA (Room EQ = Bypassed)
 1. Open **Calibrate → DBA Wizard**. Step 3 (Prepare) bypasses **Room EQ** so measurements have zero FIR latency or pre-EQ, and keeps it bypassed for Phase 2. Hydra records what it changed and puts it back (Calibration Plan → *Temporarily changed*).
    > **Tip:** with **Calibrate → REW Sweeps → Follow REW** on, Hydra checks REW's settings before you press Start, and each new sweep appears in the DBA Wizard by itself.
-2. Capture your bass sweeps (`15–250 Hz`) in REW:
+2. Capture your bass sweeps (`15–300 Hz`, so that they can be used for every kind of tuning) in REW:
    - **Front Left + Front Subs**
    - **Front Right + Front Subs**
    - **Rear DBA Raw** (all rear subs active together if running 2 or 4 rear subs)
@@ -53,7 +53,7 @@ All details, the second seat and the check seat: [SUBWOOFER-TUNING.md](SUBWOOFER
 ### Phase 2 — Measure at MLP for DecayCore FIR (DBA = ON, Room EQ = Bypassed)
 1. Leave **DBA Active** (the **Room EQ Wizard**'s Measure step checks the link: `ONLINE · SLAVE_LOCKED · AES67 RX`, also shown on **Configure → Network & DBA**), with your final `rear_delay_ms` and `absorption_trim_db` loaded.
 2. Keep **Room EQ = Off / Bypassed**. *(Never measure for a new FIR while an existing FIR preset is active, or you will double-EQ. Hydra refuses to mark the FIR measurement as taken while Room EQ is on.)*
-3. In REW, run fresh **full-range (`15 Hz – 20 kHz`)** sweeps with **Acoustic Timing Reference** at the MLP (or your spatial average around the MLP):
+3. In REW, run fresh sweeps from **`15 Hz` to `3 kHz` or higher** (Room EQ corrects nothing above that, and a ribbon tweeter is spared; `20 kHz` works too) with **Acoustic Timing Reference** at the MLP (or your spatial average around the MLP):
    - **Left Full-Range** (`Left Main + Front Subs + Rear DBA`)
    - **Right Full-Range** (`Right Main + Front Subs + Rear DBA`)
 4. Import those post-DBA Left and Right measurements into **DecayCore** and export your Left & Right `96 kHz` FIR `.wav` impulses (e.g., `DecayCore Gentle`).

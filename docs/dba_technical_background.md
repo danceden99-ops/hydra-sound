@@ -52,7 +52,7 @@ rear_delay_ms = (room_length_m / 343.0 * 1000)
 
 ## 4. Interpreting the Hydra Sound DBA Analysis Graph
 
-The **Automated REW `.txt` Sweep Analyzer** plots three curves normalized to `0 dB` (your Front L+R passband mean) across `15–250 Hz`:
+The **Automated REW `.txt` Sweep Analyzer** plots three curves normalized to `0 dB` (your Front L+R passband mean) across `15–300 Hz`:
 
 1. **Front L+R (Amber):** Your measured combined Left + Right + Front Subs response before DBA.
 2. **DBA Rear (Green):** The Rear DBA Sub's output with `absorption_trim_db`, the `22 Hz` Subsonic HPF (when enabled), and the `24 dB/oct` Linkwitz-Riley LPF applied:

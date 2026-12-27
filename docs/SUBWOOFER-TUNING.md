@@ -113,6 +113,18 @@ Do it in this order. Steps 1 and 2 make the subs match each other; step 4 sets a
 - **To measure a place again**, choose it and press **Measure all subs**. The new sweeps replace the old ones there.
 - With main speaker sweeps from REW: for two seats they are used only if both seats have them.
 
+### One set of sweeps for everything
+
+- Each sub is swept from **15 to 300 Hz**, the same range as your REW sweeps of the main speakers.
+- While it is swept, its low-pass (crossover) is opened, the rear sub's too. The low cut, boosts and all protection stay
+  on. Hydra works the real crossover in afterwards, so **you can change a sub's crossover later without new sweeps**: press
+  **Find the best settings** again. After a change of the low cut or speaker EQ, measure again.
+- Sweeps from v8.3 and earlier go on counting for Subwoofer Tuning. They end at 200 Hz and were made through the
+  crossover, so MIMO-EQ needs new ones.
+- More places can be chosen: **a little to the front, to the back, higher, lower**. They are for MIMO-EQ. Subwoofer Tuning
+  shows them in the table and does not count them. The two ends of the sofa are kept for MIMO-EQ in movies, which is
+  planned.
+
 ### Example: music for one seat, movies for two
 
 1. Microphone at the main seat. **Measure all subs**, choose the music profile, **Find the best settings**, **Apply**.
@@ -171,34 +183,81 @@ sum Hydra would tune something you never hear.
 **Where:** at the main seat for music, and for movies with one listener. For movies with two people also at the second
 seat. The check seat does not need them.
 
-**Three sweeps at each place:**
+**Three sweeps at each place, four for MIMO-EQ:**
 
 | Sweep | Amplifiers on | Amplifiers off |
 |---|---|---|
 | 1. Left main speaker | Woofers and tweeters | Every subwoofer, the rear one too |
 | 2. Right main speaker | Woofers and tweeters | Every subwoofer, the rear one too |
 | 3. One subwoofer alone, for example the left one of the first pair | That subwoofer and the tweeters | Woofers and all other subwoofers |
+| 4. Only for MIMO-EQ: a second subwoofer alone | That subwoofer and the tweeters | Woofers and all other subwoofers |
 
-The third sweep ties REW's time and level to Hydra's. The tweeters must be on in all three: REW's timing chirp is 5 to
+The third sweep ties REW's time and level to Hydra's. The fourth proves that the timing is right: both subs must give the
+same delay, within 0.1 ms. The tweeters must be on in all of them: REW's timing chirp is 5 to
 20 kHz.
 
 **Settings in REW:**
 
 - Range **15 to 300 Hz**. Full range is not needed. Hydra refuses a sweep that starts above 20 Hz or stops below 200 Hz.
-- The acoustic timing reference, with the same reference speaker for all three. The same level for all three.
+- The acoustic timing reference, with the same reference speaker for all of them, the left and the right sweep
+  included. The same level for all of them.
 - Length 512k, or 256k with 2 repetitions.
 - Room EQ off in Hydra. Do not change delays, levels or crossovers until the sweeps are added.
 - The microphone exactly where it stood for Hydra's own sweeps of that place. Take these right after them, without moving
   it: press **Resume music** (it switches 48V off), then move only the plug.
 - Turn the tweeter amplifier off again before the next Hydra sweeps.
 
-Then open step 7, choose where the microphone was, choose the three sweeps, and press **Add them** while the DSP profile
+Then open step 7, choose where the microphone was, choose the sweeps, and press **Add them** while the DSP profile
 is in use in which you took them. Press **Find the best settings** again. Hydra allows for a delay, level or polarity of
 the woofers that is different in another profile or changed later. After a change of their crossover or EQ, take the
 sweeps again.
 
 Evening out 55 to 80 Hz can cost a little evenness below 55 Hz. Finding the exact blend at the crossover stays a manual
 job in REW.
+
+## MIMO-EQ for music (optional, step 8)
+
+**What it does.** In the normal tuning every sub has one delay, one level and up to three EQ cuts. With MIMO-EQ every sub gets
+one FIR filter from the left and one from the right signal. They are worked out together, for all measured places at once,
+so that the subs even out the bass and cancel what would ring on.
+
+**What it does not do.**
+
+- It plays for **streamed music only**, with the music profile. Movies and the line input keep the normal tuning. MIMO-EQ
+  for movies and for the LFE channel is planned, not built.
+- **Your main speakers are not filtered.** They are measured, and they play 15, 30 or 50 ms later, so that a sub can start
+  before them.
+- It never asks a front sub for more than 3 dB above what plain music asks, and the rear sub for nothing above it. Low cuts,
+  boosts, the rear sub's own settings and all protection stay as they are.
+
+| Range | What may help |
+|---|---|
+| Up to 60 Hz | All subs, for left and right alike |
+| 60 to 80 Hz | Mono subs and the rear sub fade out. So does a left sub for the right signal, and the other way round |
+| 80 to 120 Hz | Only a stereo sub on its own side |
+| Above 120 Hz | Fades out until 150 Hz |
+
+**What to expect.** In simulated rooms the bass died away 3 to 7 dB faster than with the best normal tuning, and the places
+around the seat became more alike. It was clearly more even in one of three rooms and about the same in the others. It has not been heard
+in a real room yet.
+
+**Steps**
+
+1. Finish the normal tuning first (steps 1 to 6) and press **Apply**. MIMO-EQ starts from it.
+2. Measure all subs at the main seat, then about 30 cm to each side. Better: also 45 cm to the front and back and 30 cm
+   higher and lower. Three places are the least that Hydra can test.
+3. At **every** place take the four REW sweeps described above, without moving the microphone, and add them.
+4. Step 8: **Find the filters**. Look at the line **With MIMO-EQ, tested**: there each place was left out while the filters
+   were found. If that line is hardly better than the normal tuning, stay with the normal tuning.
+5. **Use these filters**. Then switch between **MIMO-EQ on** and **Normal tuning** while music plays.
+6. Check with a REW sweep of left and right, played through Hydra like music.
+
+**When it stops by itself.** The filters fit only the settings they were made for. After a change of a sub's level, low cut or
+speaker EQ, of the woofers' crossover, delay or level, of the rear sub's settings, or of the latency setting, Hydra plays
+the normal tuning again and says why in step 8. Volume and Room EQ do not matter. The change can be a few dB louder or
+quieter.
+
+If you use a FIR or Room EQ made with the normal tuning, measure again with MIMO-EQ on and make a new one.
 
 ## DSP profiles
 

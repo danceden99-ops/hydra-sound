@@ -40,6 +40,8 @@ KEEP = 300  # sweeps remembered
 FOLDER = "rew_sweeps"
 MAX_STORED = 100
 MAX_BYTES = 40_000_000  # one sweep, unpacked: far more than a 20 kHz sweep needs
+REUSE_HZ = 300  # a bass sweep this far up serves every kind of tuning
+ROOM_EQ_HZ = 3000  # well above what Room EQ corrects, and kind to ribbon tweeters
 TRIES = 3  # to copy a sweep from REW
 OWN_TITLE = "Hydra "  # what Subwoofer Tuning sends to REW
 
@@ -132,8 +134,10 @@ def _range_notes(speaker: str, start: float | None, end: float | None, past: boo
     need = 120 if speaker == "rear" or speaker.startswith("sub:") else 250
     if end < need * 0.98:
         return [_note("warn", f"{rng} It needs to go up to at least {need} Hz.")]
-    if speaker.endswith("_subs") and dba and end < 18000:
-        return [_note("info", f"{rng} That is enough for bass. Full-range Room EQ needs 20000 Hz.")]
+    if end < REUSE_HZ * 0.98:
+        return [_note("info", f"{rng} That is enough here. Up to {REUSE_HZ} Hz takes no more time, and the sweep can then be used for MIMO-EQ as well.")]
+    if speaker.endswith("_subs") and dba and end < ROOM_EQ_HZ * 0.98:
+        return [_note("info", f"{rng} That is enough for bass. For a Room EQ or FIR filter, sweep up to {ROOM_EQ_HZ} Hz.")]
     return []
 
 

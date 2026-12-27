@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from app.audio import focusrite, interfaces, multichannel, profiles
+from app.audio import focusrite, interfaces, mimo_play, multichannel, profiles
 from app.audio.interfaces import CATALOG, Interface, Jack
 from app.config import CrossoverFilter, HydraConfig, OutputBusConfig
 from app.features import feature_available
@@ -270,16 +270,17 @@ def _local_output(cfg: HydraConfig, bus: OutputBusConfig, blocked: dict[str, str
             state, reason = "muted", "Muted"
         else:
             state, reason = "plays", "LFE only" if lfe else "Left + right, mixed to mono" if bus.mono else "Left and right"
+        rows = [["Crossover", _crossover(bus, lfe) if multi else "None"], ["Speaker EQ", _speaker_eq(bus)], ["Room EQ", _room_eq(cfg, bus)], ["Level and delay", _level(bus, multi)]]
+        mimo = mimo_play.active(cfg, inp) if state == "plays" and multi else None
+        if mimo and bus.id in mimo_play.used_outputs(mimo):
+            reason, own = "Left and right, each through its own MIMO-EQ filter", mimo_play.bare(bus)
+            rows = [["Crossover", "In the MIMO-EQ filters"], ["Speaker EQ", _speaker_eq(own)], rows[2], ["Level and delay", f"{_db(bus.trim_db)}, delay in the MIMO-EQ filters"]]
+        elif mimo:
+            rows[3][1] += f". {_num(mimo.lead_ms)} ms later for MIMO-EQ"
         paths[inp] = {
             "state": state,
             "plays": reason,
-            "rows": [
-                ["Plays", reason],
-                ["Crossover", _crossover(bus, lfe) if multi else "None"],
-                ["Speaker EQ", _speaker_eq(bus)],
-                ["Room EQ", _room_eq(cfg, bus)],
-                ["Level and delay", _level(bus, multi)],
-            ],
+            "rows": [["Plays", reason], *rows],
         }
     return paths
 

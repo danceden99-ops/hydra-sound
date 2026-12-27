@@ -132,6 +132,28 @@ expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth
 await shot("8-eq-phone");
 await p.setViewportSize({ width: 1280, height: 900 });
 await shot("8-eq");
+// MIMO-EQ: what is missing, then the filters, then on and off.
+await p.goto(`${BASE}/v2/#/calibrate/sub-tuning`);
+await p.waitForSelector("#st-mimo-problem", { timeout: 10000 }).catch(() => bad.push("MIMO-EQ says what is missing"));
+expect(/REW sweeps of your main speakers/.test(await p.textContent("#st-mimo-problem")) && (await p.isDisabled("#st-mimo-find")), "no filters without the main speakers");
+expect((await p.request.post(`${BASE}/api/test/mains`)).ok(), "main speaker sweeps are there");
+await p.waitForSelector("#st-mimo-find:not([disabled])", { timeout: 10000 });
+await p.click("#st-mimo-find");
+await p.waitForSelector("#st-mimo-result", { timeout: 60000 });
+expect(/Only measured at one place/.test(await p.textContent("#st-mimo")), "one place is not enough to be sure");
+expect(await p.isDisabled("#st-mimo-off"), "finding changes nothing yet");
+await p.click("#st-mimo-on");
+await p.waitForSelector("#st-mimo-off:not([disabled])", { timeout: 20000 }).catch(() => bad.push("the filters are used"));
+expect((await (await p.request.get(`${BASE}/api/measure`)).json()).mimo.plays, "MIMO-EQ plays");
+await shot("10-mimo");
+await p.setViewportSize({ width: 390, height: 844 });
+await p.waitForTimeout(400);
+expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "MIMO-EQ fits a phone");
+await p.setViewportSize({ width: 1280, height: 900 });
+await p.click("#st-mimo-off");
+await p.waitForSelector("#st-mimo-on:not([disabled])", { timeout: 20000 }).catch(() => bad.push("the normal tuning is back"));
+expect(!(await (await p.request.get(`${BASE}/api/measure`)).json()).mimo.plays, "the normal tuning plays");
+
 // With main speaker sweeps the level against them can be chosen. The sweeps are only claimed here; the
 // numbers are tested in test_measure_session.py.
 await p.route(/\/api\/measure(\?.*)?$/, async (route) => {

@@ -337,14 +337,19 @@ def crossover_response(f: np.ndarray, kind: str, order: int, freq: float) -> np.
     return h**twice
 
 
-def other_low_pass(ir: Impulse, measured, lfe_hz: float) -> Impulse:
-    """What a sub does with the LFE channel: that has a low-pass of its own (Linkwitz-Riley, 24 dB/oct)."""
+def low_pass_response(f: np.ndarray, p) -> np.ndarray:
+    return crossover_response(f, p.kind, p.order, p.freq) if p is not None and p.enabled else np.ones(len(f), complex)
+
+
+def other_low_pass(ir: Impulse, measured, wanted, top_hz: float = 200.0) -> Impulse:
+    """A sub that was measured with one low-pass, as it is with another. ``top_hz``: where the sweep ended."""
+    same = ("enabled", "kind", "order", "freq")
+    if all(getattr(measured, k) == getattr(wanted, k) for k in same):
+        return ir
     n = 1 << math.ceil(math.log2(len(ir.data) * 2))
     f = np.fft.rfftfreq(n, 1 / ir.fs)
-    h = np.fft.rfft(ir.data, n) * crossover_response(f, "LinkwitzRiley", 4, lfe_hz)
-    if measured.enabled:
-        h /= crossover_response(f, measured.kind, measured.order, measured.freq)
-    h *= np.clip((250.0 - f) / 50.0, 0, 1)  # above the sweep there is only noise
+    h = np.fft.rfft(ir.data, n) * low_pass_response(f, wanted) / low_pass_response(f, measured)
+    h *= np.clip((1.25 * top_hz - f) / (0.25 * top_hz), 0, 1)  # above the sweep there is only noise
     return Impulse(np.fft.irfft(h, n)[: len(ir.data)], ir.fs, ir.t0)
 
 
@@ -593,6 +598,29 @@ def bridge(ours: Impulse, rew: Impulse, band: tuple[float, float] = (30.0, 90.0)
     fits = np.real(np.exp(2j * np.pi * np.outer(taus / 1000, f)) @ cross) / np.sum(np.abs(cross))
     i = int(np.argmax(np.abs(fits)))
     return {"level_db": round(level, 3), "delay_ms": round(float(taus[i]), 2), "inverted": bool(fits[i] < 0), "match": round(float(abs(fits[i])), 3)}
+
+
+def timing_error_ms(ours: Impulse, moved: Impulse, top_hz: float) -> float:
+    """After joining: how far the two still differ in time, in the half-octave where it differs most.
+
+    One delay fitted over the deep bass can look right and still be off higher up, where the same
+    error turns the phase much further. Only parts where the sub is really heard are used.
+    """
+    from app.measure.sweep import spectrum
+
+    f, a = spectrum(ours)
+    f2, b = spectrum(moved)
+    b = np.interp(f, f2, b.real) + 1j * np.interp(f, f2, b.imag)
+    loud = 10 * np.log10(np.mean(np.abs(a[(f >= 30) & (f <= 90)]) ** 2)) - 15
+    worst, low = 0.0, 40.0
+    while low * 2**0.5 <= top_hz * 1.001:
+        use = (f >= low) & (f < low * 2**0.5)
+        if 10 * np.log10(np.mean(np.abs(a[use]) ** 2) + 1e-30) >= loud:
+            turn = float(np.angle(np.sum(b[use] * np.conj(a[use]))))
+            ms = -turn / (2 * math.pi * low * 2**0.25) * 1000
+            worst = ms if abs(ms) > abs(worst) else worst
+        low *= 2**0.5
+    return round(worst, 2)
 
 
 def through_bridge(rew: Impulse, b: dict[str, float]) -> Impulse:

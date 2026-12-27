@@ -225,6 +225,9 @@ def restore_backup_bytes(
                 if preset.right_impulse_path is None:
                     preset.right_impulse_source = None
 
+        for f in restored_cfg.mimo.filters:  # a missing file is noticed when they are to be played
+            f.left_path, f.right_path = (str(impulses_dir / Path(p).name) for p in (f.left_path, f.right_path))
+
         if prepare is not None:
             prepare(restored_cfg)
         config_store.save(restored_cfg)

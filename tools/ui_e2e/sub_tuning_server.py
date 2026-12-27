@@ -64,4 +64,19 @@ sessions.REAR_SETTLE_S = 0.5
 ess = sweep.ess
 sweep.ess = lambda rate, seconds=2.5: ess(rate, seconds)
 
+
+
+@app.post("/api/test/mains")
+async def mains() -> dict:
+    """As if the user had added REW sweeps of the main speakers at every measured place."""
+    import test_mimo as t
+
+    s, bus = app.state.measure_session, app.state.config_store.get().outputs[0]
+    unit = t._unit(s, {"irs": room.irs})
+    for name, row in s.sweeps.items():
+        s.mains[name] = {side: t._heard(room.irs[ch], bus, unit, row["bus2_left"]) for ch, side in enumerate(("left", "right"))}
+        s.meta.setdefault("mains_at", {})[name] = {**s._mains_now(s.cfg), "timing_ok": True}
+    return {"places": list(s.mains)}
+
+
 uvicorn.run(app, port=PORT, log_level="warning")

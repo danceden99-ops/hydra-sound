@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/api/measure", tags=["measure"])
 logger = logging.getLogger(__name__)
 
-Position = Literal["seat", "left", "right", "second", "check"]
+Position = Literal["seat", "left", "right", "second", "check", "front", "back", "up", "down", "sofa_left", "sofa_right"]
 
 
 def _session(request: Request) -> sessions.Session:
@@ -212,6 +212,29 @@ async def undo(request: Request, body: Sure | None = None) -> dict:
     return await _call(request, sessions.Session.undo, bool(body and body.sure))
 
 
+class MimoFind(BaseModel):
+    use: list[str] = Field(max_length=8)  # bus ids, and "rear"
+    lead_ms: float = Field(default=30.0, ge=10, le=60)
+    strength: Literal["gentle", "normal", "strong"] = "normal"
+    bass_db: float = Field(default=0.0, ge=-6, le=6)
+
+
+@router.post("/mimo/find")
+async def mimo_find(body: MimoFind, request: Request) -> dict:
+    s = _session(request)
+    result = await _do(asyncio.to_thread(s.mimo_find, body.use, body.lead_ms, body.strength, body.bass_db))
+    return {"result": result, "view": s.view(_page(request))}
+
+
+class MimoSwitch(Sure):
+    on: bool
+
+
+@router.post("/mimo/switch")
+async def mimo_switch(body: MimoSwitch, request: Request) -> dict:
+    return await _call(request, sessions.Session.mimo_switch, body.on, body.sure)
+
+
 @router.post("/check")
 async def check(request: Request) -> dict:
     return await _sound(request, sessions.Session.check)
@@ -256,8 +279,10 @@ class RewMains(Rew):
     sub: str = Field(max_length=80)
     target: str = Field(max_length=40)
     position: Position = "seat"
+    sub2: str = Field(default="", max_length=80)  # a second sub measured both ways, to check the timing
+    target2: str = Field(default="", max_length=40)
 
 
 @router.post("/rew/mains")
 async def rew_mains(body: RewMains, request: Request) -> dict:
-    return await _call(request, sessions.Session.add_mains, body.rew_url, body.left, body.right, body.sub, body.target, body.position)
+    return await _call(request, sessions.Session.add_mains, body.rew_url, body.left, body.right, body.sub, body.target, body.position, body.sub2, body.target2)

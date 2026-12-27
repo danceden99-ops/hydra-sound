@@ -86,12 +86,12 @@ def test_a_sweep_gives_the_true_response(tmp_path) -> None:
         rig.close()
     same = sw.compare(irs[0], irs[1])
     assert abs(same["level_db"]) < 0.05 and abs(same["delay_ms"]) <= 0.02 and same["residual_db"] < -35
-    # Against the simulated room itself, with CamillaDSP's low-pass on top.
+    # Against the simulated room itself, with the opened low-pass on top (the crossover is worked in later).
     f, h = sw.spectrum(irs[0])
-    use = (f > 25) & (f < 90)
+    use = (f > 25) & (f < 280)
     ir = room.response(2) * room.gain
     want = np.array([np.sum(ir * np.exp(-2j * np.pi * fx * np.arange(len(ir)) / sim.RATE)) for fx in f[use]])
-    s = 1j * f[use] / 120
+    s = 1j * f[use] / 600
     want = want / (s * s + np.sqrt(2) * s + 1) ** 2
     # The HSU's boost lowers every output by the same amount.
     want *= sw.amplitude(rig.config["filters"]["bus2_balance"]["parameters"]["gain"])

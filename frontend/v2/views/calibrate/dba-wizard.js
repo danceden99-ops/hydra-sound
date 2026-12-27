@@ -325,7 +325,7 @@ export function mount(el) {
       clear(
         methodText,
         saved.method === "1"
-          ? h("ol", {}, h("li", {}, "Power off or mute all front subs."), h("li", {}, "Mute only the RIGHT front main (pull its amp input, or balance full left). The left main stays on: it only plays REW's 5\u201320 kHz timing chirp, which the rear node's low-pass ignores."), h("li", {}, "REW: Output Right, Timing \u201cUse acoustic timing reference\u201d, Ref output Left, range 15\u2013250 Hz."))
+          ? h("ol", {}, h("li", {}, "Power off or mute all front subs."), h("li", {}, "Mute only the RIGHT front main (pull its amp input, or balance full left). The left main stays on: it only plays REW's 5\u201320 kHz timing chirp, which the rear node's low-pass ignores."), h("li", {}, "REW: Output Right, Timing \u201cUse acoustic timing reference\u201d, Ref output Left, range 15\u2013300 Hz."))
           : h("ol", {}, h("li", {}, "Power off or mute all front subs AND the main speaker amplifier (both mains silent)."), h("li", {}, "REW: Timing \u201cNo timing reference\u201d, sweep 15\u2013120 Hz on one channel, same level as sweeps 1 and 2."))
       );
     }
@@ -359,7 +359,7 @@ export function mount(el) {
       "div",
       { id: "measure-guide", hidden: Boolean(saved.skipMeasure) },
       h("h3", {}, "Sweeps 1 and 2: the fronts"),
-        h("ol", {}, h("li", {}, "Mute or power off the rear DBA sub."), h("li", {}, "REW Measure: range 15\u2013250 Hz, length 256k or 512k."), h("li", {}, "Sweep 1 \u201cFront Left + Front Subs\u201d: output Left. Sweep 2 \u201cFront Right + Front Subs\u201d: output Right, same timing setting."), h("li", {}, "For the delay optimizer, set Timing \u201cUse acoustic timing reference\u201d with the same Ref output (Left) for all three sweeps."), h("li", {}, "Export each: File \u2192 Export \u2192 Export measurement as text. (Not needed if Hydra reads the sweeps from REW over the network.)")),
+        h("ol", {}, h("li", {}, "Mute or power off the rear DBA sub."), h("li", {}, "REW Measure: range 15\u2013300 Hz, length 256k or 512k."), h("li", {}, "Sweep 1 \u201cFront Left + Front Subs\u201d: output Left. Sweep 2 \u201cFront Right + Front Subs\u201d: output Right, same timing setting."), h("li", {}, "For the delay optimizer, set Timing \u201cUse acoustic timing reference\u201d with the same Ref output (Left) for all three sweeps."), h("li", {}, "Export each: File \u2192 Export \u2192 Export measurement as text. (Not needed if Hydra reads the sweeps from REW over the network.)")),
         frontState,
         h("div", { class: "buttons" }, h("button", { class: "btn", type: "button", id: "measure-rear-muted", onclick: () => act(() => manual("manual.rear_muted", "Rear DBA sub muted or off", "dba/measure")) }, "I muted the rear sub")),
         h("h3", {}, "Sweep 3: the rear sub alone"),
@@ -785,7 +785,7 @@ export function mount(el) {
       el: h(
         "div",
         {},
-        h("p", {}, "Run one verification sweep (15\u2013250 Hz) with everything on, at the same mic position and volume, and compare it in REW with the front-only sweep."),
+        h("p", {}, "Run one verification sweep (15\u2013300 Hz) with everything on, at the same mic position and volume, and compare it in REW with the front-only sweep."),
         ticks(
           [
             ["v_spl", "All SPL: the f1 peak (and 2\u00b7f1 within the low-pass) dropped clearly, typically 5\u201312 dB"],

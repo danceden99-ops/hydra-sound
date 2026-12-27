@@ -19,6 +19,9 @@ from app.config import (
 )
 
 MIXER = "hydra_mono"
+# On a sub while its real low-pass is worked in elsewhere (sweeps, MIMO-EQ): high enough to leave the bass
+# alone, low enough that no treble ever gets there.
+WIDE_LOW_PASS = CrossoverFilter(enabled=True, kind="LinkwitzRiley", order=4, freq=600.0)
 MONO_GAIN_DB = -6.0206  # (left + right) / 2: a full-scale signal on both can not clip
 
 

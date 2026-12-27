@@ -957,6 +957,28 @@ class DspProfileRear(BaseModel):
 DBA_REAR_PROFILE_FIELDS = tuple(DspProfileRear.model_fields)
 
 
+class MimoFilter(BaseModel):
+    """What one subwoofer plays: a FIR filter from left plus one from right."""
+
+    output: str = Field(max_length=16)  # bus id, or "rear"
+    side: Literal["left", "right", "both"]
+    left_path: str
+    right_path: str
+    # The strongest signal behind the filters, speaker EQ and level of this sub (dB above full scale).
+    peak_db: float = Field(default=0.0, ge=-120.0, le=40.0)
+
+
+class MimoConfig(BaseModel):
+    """MIMO-EQ for streamed music (app.audio.mimo_play plays it, app.measure.mimo finds it)."""
+
+    enabled: bool = False
+    filters: list[MimoFilter] = Field(default_factory=list, max_length=16)
+    lead_ms: float = Field(default=0.0, ge=0.0, le=100.0)  # how much later everything else plays
+    sample_rate: int = 96000
+    sound_id: str = ""  # the settings the filters were made for
+    made_at: str = ""
+
+
 class EquipmentMonitorConfig(BaseModel):
     """Watch a Scarlett 16i16 that works on its own next to this box (app.audio.equipment)."""
 
@@ -1055,6 +1077,7 @@ class HydraConfig(BaseModel):
     avr: AvrConfig = Field(default_factory=AvrConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
+    mimo: MimoConfig = Field(default_factory=MimoConfig)
 
     @model_validator(mode="before")
     @classmethod

@@ -56,7 +56,7 @@ class World:
             if not self.rear_online:
                 raise httpx.ConnectError("no route")
             self.rear_pushes.append(data)
-            self.room.rear = {k: data[k] for k in ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "rear_muted", "peq_bands")}
+            self.room.rear = {k: data[k] for k in ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "rear_muted", "peq_bands", "lowpass_hz", "lowpass_slope")}
             return {"ok": True, "dba": data}
 
         monkeypatch.setattr(focusrite, "set_focusrite_control", write)
