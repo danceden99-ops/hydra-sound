@@ -20,7 +20,7 @@ export function mount(root) {
   function buildRepo(target = repo) {
     clear(target, block({
       sections: ["system"],
-      skip: ["system.status_display"], // drawn in its own card below
+      skip: ["system.status_display", "system.screen_sleep", "system.screen_dim_look", "system.screen_dim_backlight", "system.screen_backlight"], // drawn in their own card below
       id: "repo",
       title: "Software source and system",
       summary: `${value("system.github_repo") || "no repository"} \u00b7 ${value("system.length_unit") === "m" ? "meters" : "feet"}`,
@@ -44,14 +44,31 @@ export function mount(root) {
     pictureUrl = URL.createObjectURL(await res.blob());
     clear(picture, h("img", { src: pictureUrl, alt: "The status screen as a display on this box shows it now", style: "width:100%;max-width:960px;margin-top:12px;border:1px solid var(--border);border-radius:8px;display:block;" }));
   }, { id: "screen-preview" });
+  // What the selects show now, saved or not, so that a choice can be judged before Apply.
+  const tryOn = (stage, label, id) => actionButton(label, async () => {
+    await post("/api/kiosk/try", {
+      stage,
+      look: value("system.screen_dim_look"),
+      backlight: Number(value("system.screen_backlight")),
+      dim_backlight: Number(value("system.screen_dim_backlight")),
+    });
+    toast("The display shows it for 30 seconds");
+  }, { id });
+  const tryDim = tryOn("dim", "Try the dimmed screen", "screen-try-dim");
+  const tryBright = tryOn("bright", "Try the bright screen", "screen-try-bright");
+  const percent = (list) => list.map(([v, label]) => ({ value: v, label }));
   function buildScreen(target = screen) {
     clear(target, block({
       id: "status-screen",
       title: "Status screen on HDMI",
       summary: value("system.status_display") === false ? "Off" : "On when a display is plugged in",
       basic: [
-        toggle("@system.status_display", "Show the status on a plugged-in display", { hint: "Plug a monitor or TV into this box: it shows what plays, the signal path and every box, without touch or mouse. In a system with several boxes each of them shows the main box\u2019s status. After 10 minutes without music and without anybody using it, a screen saver starts. Switch it off to see the text console on HDMI instead." }),
-        h("div", { class: "field wide" }, screenState, h("div", { class: "rowactions" }, preview), picture),
+        toggle("@system.status_display", "Show the status on a plugged-in display", { hint: "Plug a monitor or TV into this box: it shows what plays, the signal path and every box, without touch or mouse. In a system with several boxes each of them shows the main box\u2019s status. Switch it off to see the text console on HDMI instead." }),
+        toggle("@system.screen_sleep", "Put the display to sleep when idle", { hint: "Master or single box: asleep after 10 minutes without music; in a movie profile 2 minutes bright, 5 minutes dimmed, then asleep. Follower or rear box: asleep 1 minute after the sound stops. Using this page wakes it. Off: a moving sentence is shown instead of sleeping." }),
+        select("@system.screen_dim_look", "Colours of the dimmed screen", percent([["warm", "One warm colour"], ["grey", "No colours"], ["half", "Half brightness"], ["quarter", "Quarter brightness"], ["full", "Full colours"]])),
+        select("@system.screen_dim_backlight", "Backlight of the dimmed screen", percent([[100, "Same as bright"], [75, "75% of bright"], [50, "Half of bright"], [25, "A quarter of bright"], [10, "A tenth of bright"]]), { hint: "Needs a monitor that allows it over HDMI; others only change colours." }),
+        select("@system.screen_backlight", "Backlight of the bright screen", percent([[0, "As set on the monitor"], [100, "100%"], [75, "75%"], [50, "50%"], [25, "25%"], [10, "10%"]])),
+        h("div", { class: "field wide" }, screenState, h("div", { class: "rowactions" }, tryDim, tryBright, preview), picture),
       ],
     }));
   }

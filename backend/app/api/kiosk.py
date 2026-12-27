@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from typing import Literal
 
 from app.api.routes import get_audio_health
-from app.kiosk import status
+from app.kiosk import rest, status
 from app.kiosk.supervisor import render_preview
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/kiosk", tags=["kiosk"])
 _own: dict = {"at": 0.0, "value": None}
@@ -30,7 +32,25 @@ async def get_screen(request: Request, hops: int = Query(0, ge=0, le=8)) -> dict
     """What a display on this box shows: the main box's status."""
     state = request.app.state
     found = await state.kiosk_main.screen(state, state.config_store.get(), hops)
-    return found if found is not None else await _own_screen(state)
+    if found is None:
+        found = {**await _own_screen(state), "browsed_s": state.kiosk_rest.browsed_s()}
+    # Sleep and dimming are for the display on this box; another box that asks decides for its own.
+    return found if hops else {**found, "panel": await rest.update(state, found)}
+
+
+class TryScreen(BaseModel):
+    stage: Literal["bright", "dim"] = "dim"
+    look: Literal["warm", "grey", "half", "quarter", "full"] = "warm"
+    backlight: int = Field(default=0, ge=0, le=100)
+    dim_backlight: int = Field(default=50, ge=0, le=100)
+    seconds: int = Field(default=30, ge=5, le=120)
+
+
+@router.post("/try")
+async def try_screen(body: TryScreen, request: Request) -> dict:
+    """Show a look on this box's display for a moment. Saves nothing."""
+    request.app.state.kiosk_rest.try_out(body.model_dump(exclude={"seconds"}), body.seconds)
+    return {"ok": True}
 
 
 @router.get("/art/{art}")
@@ -52,6 +72,7 @@ async def get_art(art: str, request: Request, hops: int = Query(0, ge=0, le=8)) 
 async def activity(request: Request) -> dict:
     """Somebody uses this box's web page: no screen saver for the next minutes."""
     request.app.state.kiosk_idle.touch()
+    request.app.state.kiosk_rest.touch()
     return {"ok": True}
 
 
@@ -62,10 +83,11 @@ async def get_display(request: Request) -> dict:
 
 
 @router.get("/preview.png")
-async def preview(request: Request, saver: bool = False) -> Response:
+async def preview(request: Request, saver: bool = False, look: str = Query("", max_length=8)) -> Response:
     """The picture as a display on this box would show it now, for a look without one."""
     screen = {**await get_screen(request, 0)}
     screen["saver"] = saver
+    screen["panel"] = {"stage": "dim" if look else "bright", "look": look}
     try:
         cover = (await get_art(screen["art"], request, 0)).body if screen.get("art") else b""
     except HTTPException:

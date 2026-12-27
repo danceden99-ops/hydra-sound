@@ -113,6 +113,9 @@ async def watch(state) -> None:
     while True:
         try:
             await tick(state)
+            from app.kiosk import rest  # here: rest builds on this module
+
+            await rest.keep_time(state)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

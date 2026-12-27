@@ -370,6 +370,12 @@ class SystemConfig(BaseModel):
     headless_gpu_mem: bool = False
     # A display plugged into this box's HDMI shows the status screen (app.kiosk).
     status_display: bool = True
+    # That display: sleep when idle (else a moving sentence), the colours and backlight of the dimmed
+    # stage, and the backlight in percent for the bright one (0 = as set on the monitor). See app.kiosk.rest.
+    screen_sleep: bool = True
+    screen_dim_look: Literal["warm", "grey", "half", "quarter", "full"] = "warm"
+    screen_dim_backlight: int = Field(default=50, ge=0, le=100)
+    screen_backlight: int = Field(default=0, ge=0, le=100)
     # Unit for lengths typed and shown in the interface (the DBA wizard's room dimensions).
     # Everything is stored in metres; this only changes what the page shows.
     length_unit: Literal["ft", "m"] = "ft"

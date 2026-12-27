@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 SHIFTS = [(0, 0), (6, 3), (8, 8), (2, 9), (-5, 6), (-8, 0), (-6, -6), (0, -9), (7, -5)]
 SHIFT_S = 120  # a still picture burns into some displays, so it moves a few pixels now and then
@@ -45,7 +46,7 @@ def _get(url: str, timeout: float = 6.0) -> bytes:
 
 
 def png() -> None:
-    from app.kiosk import draw
+    from app.kiosk import draw, looks
 
     data = json.load(sys.stdin)
     screen = data["screen"]
@@ -55,6 +56,9 @@ def png() -> None:
         image.paste(strip, ((draw.WIDTH - strip.width) // 2, (draw.HEIGHT - strip.height) // 2))
     else:
         image = draw.status_picture(screen, base64.b64decode(data.get("cover") or ""))
+        panel = screen.get("panel") or {}
+        if panel.get("stage") == "dim":
+            image = looks.apply(image, panel["look"])
     image.save(sys.stdout.buffer, "PNG")
 
 
@@ -76,8 +80,10 @@ class Bouncer:
 
 
 class Screen:
-    def __init__(self, display, url: str, fetch=_get, clock=time.monotonic) -> None:
+    def __init__(self, display, url: str, fetch=_get, clock=time.monotonic, backlight=None) -> None:
         self.display, self.url, self.fetch, self.clock = display, url, fetch, clock
+        self.backlight = backlight
+        self.asleep, self.no_sleep = False, False
         self.shown: object = None
         self.cover_id, self.cover, self.cover_tried = "", b"", 0.0
         self.data: dict | None = None
@@ -103,10 +109,16 @@ class Screen:
 
     def paint(self) -> None:
         """Draw only what is new."""
-        from app.kiosk import draw
+        from app.kiosk import draw, looks
 
         d, data = self.display, self.data
-        if data.get("saver"):
+        panel = data.get("panel") or {"stage": "sleep" if data.get("saver") else "bright"}
+        stage = panel["stage"]
+        if self._power(stage == "sleep" and panel.get("sleep", False)):
+            return
+        if self.backlight and stage != "sleep":
+            self.backlight.set(panel.get("backlight", 0), panel.get("dim_backlight", 100) if stage == "dim" else 100)
+        if stage == "sleep":
             key = ("saver", data["saver_text"])
             if key != self.shown:
                 strip = draw.saver_text(data["saver_text"], d.width, d.height)
@@ -117,12 +129,35 @@ class Screen:
             return
         self.saver = None
         shift = SHIFTS[int(self.clock() // SHIFT_S) % len(SHIFTS)]
-        key = (json.dumps(data, sort_keys=True), bool(self.cover), shift)
+        look = panel["look"] if stage == "dim" else ""
+        steady = {k: v for k, v in data.items() if k not in ("panel", "browsed_s", "saver")}  # these change nothing to see
+        key = (json.dumps(steady, sort_keys=True), bool(self.cover), shift, look)
         if key != self.shown:
-            image = draw.status_picture(data, self.cover, d.width, d.height, shift)
+            image = looks.apply(draw.status_picture(data, self.cover, d.width, d.height, shift), look)
             d.draw(draw.pixels(image), 0, 0, d.width, d.height)
             self.shown = key
             d.changed()
+
+    def _power(self, sleep: bool) -> bool:
+        """Sleeps or wakes the display as asked. True: it is asleep, nothing is to be drawn."""
+        if sleep == self.asleep or (sleep and self.no_sleep):
+            return self.asleep
+        try:
+            self.display.power(not sleep)
+        except OSError as exc:
+            print(f"the display cannot be put to sleep: {exc}", flush=True)
+            self.no_sleep = True
+            return False
+        self.asleep, self.saver, self.shown = sleep, None, None
+        if not sleep and self.backlight:
+            self.backlight.asked = None  # ask again: some monitors forget while asleep
+        return sleep
+
+    def wake(self) -> None:
+        """Leave the display as it was found: awake, with its own backlight."""
+        self._power(False)
+        if self.backlight:
+            self.backlight.restore()
 
     def move(self, seconds: float) -> None:
         if self.saver:
@@ -132,8 +167,14 @@ class Screen:
             self.display.changed()
 
 
+def _backlight_note() -> Path:
+    """Where the monitor's own backlight level is kept while it is changed: beside the settings."""
+    note = Path(os.environ.get("HYDRA_CONFIG_PATH", "/etc/hydrasound/config.json")).with_name("screen-backlight")
+    return note if note.parent.is_dir() else Path("/tmp/hydra-screen-backlight")
+
+
 def run(url: str, card: str, connector: str) -> int:
-    from app.kiosk import drm
+    from app.kiosk import drm, panel
 
     try:
         display = drm.Display(card, connector)
@@ -143,7 +184,8 @@ def run(url: str, card: str, connector: str) -> int:
     print(f"showing {display.width}x{display.height}", flush=True)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
-    screen = Screen(display, url)
+    ddc = panel.Ddc(card, connector)
+    screen = Screen(display, url, backlight=panel.Backlight(ddc, _backlight_note()))
     asked, last = -1e9, time.monotonic()
     try:
         while not stop:
@@ -158,6 +200,8 @@ def run(url: str, card: str, connector: str) -> int:
             last = now
             time.sleep(FRAME_S if screen.saver else 0.25)
     finally:
+        screen.wake()
+        ddc.close()
         display.close()
     return 0
 
