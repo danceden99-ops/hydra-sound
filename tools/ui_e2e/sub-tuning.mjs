@@ -156,7 +156,7 @@ expect((await p.request.post(`${BASE}/api/test/mains`)).ok(), "main speaker swee
 await p.waitForSelector("#st-mimo-find:not([disabled])", { timeout: 10000 });
 await p.click("#st-mimo-find");
 await p.waitForSelector("#st-mimo-search", { timeout: 10000 }).catch(() => bad.push("the search shows how far it is"));
-await p.waitForFunction(() => /Finding the filters\. \d+%/.test(document.getElementById("st-mimo-how-far")?.textContent || ""), null, { timeout: 60000 }).catch(() => bad.push("the progress is in words too"));
+await p.waitForFunction(() => /Working: finding the filters\. \d+%/.test(document.getElementById("st-mimo-how-far")?.textContent || ""), null, { timeout: 60000 }).catch(() => bad.push("the progress is in words too"));
 await shot("9b-mimo-search");
 await p.click("#st-mimo-cancel");
 await p.waitForSelector("#st-mimo-find:not([disabled])", { timeout: 10000 }).catch(() => bad.push("the search can be cancelled"));

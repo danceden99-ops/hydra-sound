@@ -599,12 +599,16 @@ export function mount(el) {
         "The microphone exactly where it stood for Hydra\u2019s own sweeps of that place. Best: take these right after them, without moving it. Press Resume music first (it switches 48V off), then move only the microphone\u2019s plug.",
         "Turn the tweeter amplifier off again before the next Hydra sweeps.",
       ].map((t) => h("li", {}, t))),
-      h("h4", {}, "All places at once, by name"),
-      h("p", {}, "Give each sweep in REW the name from this table. Then Hydra finds them all by itself, so you can do every place first and press one button at the end. Capital letters do not matter, and a take number at the end (t1, t2) is fine. Of two sweeps with the same name the newer one counts."),
-      h("table", { class: "lt-results", id: "st-rew-names" }, h("thead", {}, h("tr", {}, ["Microphone at", "Names in REW", ""].map((t) => h("th", {}, t)))), h("tbody", {}, view.rew_names.map((p) => {
+      h("h4", {}, "All places at once"),
+      h("p", {}, "Take the sweeps at every place first, then hand them all over with one button. Hydra has to know what each sweep is. There are two ways, and you can mix them:"),
+      h("ul", {},
+        h("li", {}, h("strong", {}, "Click. "), "On ", h("a", { href: "#/calibrate/rew" }, "REW Sweeps"), ", choose the speaker and the microphone\u2019s place of each sweep, in the list or on the floor plan. Click the microphone\u2019s place in step 5 here as well, so that both are the same spot. Higher and lower look the same on a floor plan: name those."),
+        h("li", {}, h("strong", {}, "Name. "), "Give the sweep in REW the name from this table. Capital letters do not matter, and a take number at the end (t1, t2) is fine.")),
+      h("p", { class: "muted small" }, "Of two sweeps of the same thing the newer one counts."),
+      h("table", { class: "lt-results", id: "st-rew-names" }, h("thead", {}, h("tr", {}, ["Microphone at", "Sweeps, by their names", ""].map((t) => h("th", {}, t)))), h("tbody", {}, view.rew_names.map((p) => {
         const got = rewAll?.places?.find((q) => q.position === p.position);
         const done = rewAll?.rows?.find((q) => q.position === p.position);
-        return h("tr", { dataset: { names: p.position } }, h("td", {}, p.name[0].toUpperCase() + p.name.slice(1)), h("td", {}, p.names.map((n) => h("div", {}, h("code", {}, n), got ? (got.missing.includes(n) ? " \u2013 missing" : " \u2713") : ""))), h("td", {}, done ? `${done.ok ? "Added. " : "Not added. "}${done.text}` : got ? (got.ready ? (got.missing.length ? "Can be added, but not good enough for MIMO-EQ" : "Complete") : "Not complete") : ""));
+        return h("tr", { dataset: { names: p.position } }, h("td", {}, p.name[0].toUpperCase() + p.name.slice(1)), h("td", {}, p.names.map((n) => h("div", {}, h("code", {}, n), got ? (got.missing.includes(n) ? " \u2013 missing" : " \u2713") : ""))), h("td", {}, got?.found.length ? h("div", { class: "muted small" }, `Found: ${got.found.join(", ")}`) : null, done ? `${done.ok ? "Added. " : "Not added. "}${done.text}` : got ? (got.ready ? (got.missing.length ? "Can be added, but not good enough for MIMO-EQ" : "Complete") : "Not complete") : ""));
       }))),
       h("div", { class: "btnrow" },
         button("Look in REW", async () => { const res = await act("rew/find", { rew_url: url() }); if (res) { rewAll = { places: res.places }; redrawRew(); } }, { id: "st-rew-find", off: !view.rew_names.length }),
@@ -655,7 +659,7 @@ export function mount(el) {
     const isNew = r && r.made_at !== m.made_at;
     return block(
       "8. MIMO-EQ for music (optional)",
-      m.plays ? "Playing" : m.on ? "On, but not playing" : m.made || r ? "Off" : "",
+      searching ? "Finding the filters\u2026" : m.plays ? "Playing" : m.on ? "On, but not playing" : m.made || r ? "Off" : "",
       h("p", {}, "Every subwoofer gets one filter from the left and one from the right signal, so that together they make the bass even and let it die away fast. It replaces the subs\u2019 delays, crossover and EQ cuts from step 6, for streamed music only. Movies and the line input keep the normal tuning. Your main speakers are not filtered; they only play a little later."),
       m.problem ? h("p", { class: "note warn", id: "st-mimo-problem" }, m.problem) : null,
       h("h4", {}, "Places around the main seat"),
@@ -666,9 +670,9 @@ export function mount(el) {
         pick("st-mimo-strength", "How strongly", "strength", [["gentle", "Gentle"], ["normal", "Normal"], ["strong", "Strong"]]),
         pick("st-mimo-lead", "Main speakers play later by", "lead", [["15", "15 ms"], ["30", "30 ms"], ["50", "50 ms"]]),
         pick("st-mimo-bass", "Bass level", "bass", [["-3", "3 dB less than now"], ["0", "As now"], ["3", "3 dB more than now"]])),
-      h("p", { class: "muted small" }, "This takes some minutes with many places, because Hydra also finds the filters once without each place, to test them there. Music can go on playing, and you can leave this page."),
+      h("p", { class: "muted small" }, "A Raspberry Pi 5 needs about half a minute for 3 places and under 2 minutes for 7, because Hydra also finds the filters once without each place, to test them there. Music can go on playing, and you can leave this page."),
       searching
-        ? h("div", { id: "st-mimo-search" }, h("progress", { id: "st-mimo-bar", max: 1, value: 0, "aria-label": "Finding the filters" }), h("p", { class: "small", id: "st-mimo-how-far", role: "status" }, ""), h("div", { class: "btnrow" }, button("Cancel", () => act("mimo/cancel"), { id: "st-mimo-cancel" })))
+        ? h("div", { id: "st-mimo-search" }, h("progress", { id: "st-mimo-bar", max: 1, value: 0, "aria-label": "Finding the filters" }), h("p", { class: "small", id: "st-mimo-working" }, h("span", { class: "st-spin", "aria-hidden": "true" }), h("span", { id: "st-mimo-how-far", role: "status" }, "Working\u2026")), h("div", { class: "btnrow" }, button("Cancel", () => act("mimo/cancel"), { id: "st-mimo-cancel" })))
         : h("div", { class: "btnrow" }, button("Find the filters", () => act("mimo/find", { use: use(), strength: mimoAsk.strength, lead_ms: Number(mimoAsk.lead), bass_db: Number(mimoAsk.bass) }), { id: "st-mimo-find", primary: !r, off: !idle || Boolean(m.problem) })),
       m.search?.error ? h("p", { class: "note bad", id: "st-mimo-failed" }, `The search did not finish: ${m.search.error}`) : null,
       r
@@ -703,7 +707,13 @@ export function mount(el) {
     const left = s.done > 0.05 ? Math.round((s.seconds * (1 - s.done)) / s.done) : null;
     const time = (n) => (n < 90 ? `${n} s` : `${Math.round(n / 60)} min`);
     const what = !s.part ? "Getting ready" : s.part === 1 ? "Finding the filters" : `Testing without place ${s.part - 1} of ${s.parts - 1}`;
-    document.getElementById("st-mimo-how-far").textContent = `${what}. ${Math.round(s.done * 100)}% after ${time(s.seconds)}${left === null ? "" : `, about ${time(left)} to go`}.`;
+    const stuck = s.quiet_s >= 30;
+    document.getElementById("st-mimo-working").classList.toggle("st-stuck", stuck);
+    if (stuck) {
+      document.getElementById("st-mimo-how-far").textContent = `No step for ${time(s.quiet_s)}. The box may be very busy. If this goes on for some minutes, press Cancel and start again.`;
+      return;
+    }
+    document.getElementById("st-mimo-how-far").textContent = `Working: ${what[0].toLowerCase()}${what.slice(1)}. ${Math.round(s.done * 100)}% after ${time(s.seconds)}${left === null ? "" : `, about ${time(left)} to go`}.`;
   }
 
   /** All subs together through the real filters, against what was worked out. */

@@ -207,8 +207,14 @@ same delay, within 0.1 ms. The tweeters must be on in all of them: REW's timing 
   it: press **Resume music** (it switches 48V off), then move only the plug.
 - Turn the tweeter amplifier off again before the next Hydra sweeps.
 
-**All places at once, by name.** Give the sweeps in REW these names; step 7 shows the list for your subs. Capital letters do
-not matter, a take number at the end is fine, and of two sweeps with the same name the newer one counts.
+**All places at once.** Hydra has to know what each sweep is. There are two ways, and you can mix them. Of two sweeps of the same
+thing the newer one counts.
+
+- **Click:** with **Follow REW** on, every sweep appears on **Calibrate → REW Sweeps**. Choose its speaker and the microphone's
+  place there, in the list or on the floor plan. Click the microphone's place in step 5 of Subwoofer Tuning as well, on the same spot
+  (within 6 inches). Higher and lower look the same on a floor plan, so give those a name.
+- **Name:** give the sweep in REW one of these names; step 7 shows the list for your subs. Capital letters do not matter, and a
+  take number at the end is fine.
 
 | Microphone at | Names |
 |---|---|
@@ -284,7 +290,8 @@ they do not beat your normal tuning at those places, Hydra says so and does not 
    higher and lower. Three places are the least that Hydra can test.
 3. At **every** place take the four REW sweeps described above, without moving the microphone. Name them as in the list, then
    press **Add all places** once at the end.
-4. Step 8: **Find the filters**. That takes some minutes with many places. The page shows how far it is, music can go on, and
+4. Step 8: **Find the filters**. A Raspberry Pi 5 needs about 30 seconds for 3 places and 100 for 7. The page shows how far it is and
+   says so when nothing happens for half a minute. Music can go on, and
    **Cancel** stops it. What was found before stays until the new search is finished. Look at the line **With MIMO-EQ, tested**: there
    each place was left out while the filters were found. That is what to expect a little beside the measured places.
 5. Open the session again (**Start**), microphone at the main seat, and press **Check with a sweep** in step 8. The subs play

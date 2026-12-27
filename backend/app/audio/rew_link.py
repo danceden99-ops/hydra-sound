@@ -674,9 +674,11 @@ class Sweeps:
         return await asyncio.to_thread(self._link.stored, uuid) if self._link else None
 
     async def list_measurements(self) -> list[dict[str, Any]]:
-        """Names of all sweeps, the newest last: what REW has open, and before that Hydra's own copies of others."""
+        """Names of all sweeps, the newest last: what REW has open, and before that Hydra's own copies of others.
+        ``label``: what the user said about a sweep on the page REW Sweeps (speaker, position, mic, fir)."""
         link = self._link
-        kept = [{"uuid": u, "title": e.get("title") or ""} for u, e in (link.sweeps.items() if link else ()) if e.get("stored") and u not in link.removed]
+        said = {u: {k: e.get(k) for k in ("speaker", "position", "mic", "fir")} for u, e in link.sweeps.items() if u not in link.removed and e.get("speaker")} if link else {}
+        kept = [{"uuid": u, "title": e.get("title") or "", "label": said.get(u)} for u, e in (link.sweeps.items() if link else ()) if e.get("stored") and u not in link.removed]
         try:
             rows = await self._rew.list_measurements()
         except httpx.HTTPError:
@@ -684,7 +686,7 @@ class Sweeps:
                 raise
             return kept  # REW is closed; the copies are enough
         there = {str(r.get("uuid")) for r in rows}
-        return [*(k for k in kept if k["uuid"] not in there), *rows]
+        return [*(k for k in kept if k["uuid"] not in there), *({**r, "label": said.get(str(r.get("uuid")))} for r in rows)]
 
     async def get_impulse_response(self, uuid: str) -> dict[str, Any]:
         copy = await self._copy(uuid)

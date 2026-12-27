@@ -1741,7 +1741,7 @@ class Session:
         found = self.settings["mimo"]
         return {
             "problem": self._mimo_problem(cfg),
-            "search": None if self.search is None else {**self.search, "seconds": round(self.search["seconds"] if self.search["error"] else time.monotonic() - self.search["seconds"])},
+            "search": self._search_view(),
             "check": self.settings["mimo_check"], "check_problem": self._mimo_check_problem(cfg),
             "room_eq": cfg.mimo.room_eq, "room_eq_outputs": self._room_eq_outputs(cfg), "presets": [{"id": p.id, "name": p.name} for p in cfg.eq_presets],
             "places": [{"id": p, "name": self.seat_name(p), "done": p in self.sweeps, "problem": self._mimo_place(cfg, p) if p in self.sweeps else ""} for p in MUSIC_CLOUD],
@@ -1799,6 +1799,14 @@ class Session:
         ask = self._mimo_ask(used, lead_ms, strength, bass_db)
         return self._mimo_found(ask, mimo.solve(*ask["input"]))
 
+    def _search_view(self) -> dict | None:
+        """``quiet_s``: how long the search has not made a step. It normally makes several a second."""
+        s = self.search
+        if s is None:
+            return None
+        now = time.monotonic()
+        return {**s, "seconds": round(s["seconds"] if s["error"] else now - s["seconds"]), "heard": None, "quiet_s": 0 if s["error"] else round(now - s["heard"])}
+
     def _searching(self) -> bool:
         return self.search is not None and not self.search["error"]
 
@@ -1806,7 +1814,7 @@ class Session:
         """The same in a process of its own, with progress in ``view()``, and ``mimo_cancel``."""
         if self._searching():
             raise Refused("Hydra is searching already.")
-        self.search = {"part": 0, "parts": 0, "done": 0.0, "seconds": time.monotonic(), "error": ""}
+        self.search = {"part": 0, "parts": 0, "done": 0.0, "seconds": time.monotonic(), "heard": time.monotonic(), "error": ""}
         try:
             ask = await asyncio.to_thread(self._mimo_ask, used, lead_ms, strength, bass_db)
         except BaseException:
@@ -1825,7 +1833,7 @@ class Session:
                 with errors.open("wb") as err:
                     proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.measure.mimo_job", tmp, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=err, cwd=BACKEND, env={**os.environ, **threads})
                     async for line in proc.stdout:
-                        self.search.update({k: v for k, v in json.loads(line).items() if k in ("part", "parts", "done")})
+                        self.search.update({k: v for k, v in json.loads(line).items() if k in ("part", "parts", "done")} | {"heard": time.monotonic()})
                     code = await proc.wait()
                 if code:
                     logger.error("%s: the search for MIMO-EQ filters ended with %s: %s", FLASH, code, errors.read_text(errors="replace")[-2000:])
@@ -2224,13 +2232,34 @@ class Session:
                         return place, t
         return None
 
+    def _label_read(self, label: dict) -> tuple[str, str] | None:
+        """The same from what the user chose on the page REW Sweeps. A click on the floor plan means the
+        measured place whose own note is nearest. Higher and lower look alike there, so they need a name."""
+        what = str(label.get("speaker") or "")
+        what = {"left_main": "left", "right_main": "right", "rear": REAR}.get(what) or ("_".join(what.split(":")[1:]) if what.startswith("sub:") else "")
+        place, mic = str(label.get("position") or ""), label.get("mic")
+        if place == "other" and mic:
+            room, near = room_plan.load(self.folder), []
+            for p in self.sweeps:
+                if p not in ("up", "down") and (at := self.place_of(p)):
+                    near.append((math.dist((mic["x"], mic["y"]), (at["x"], at["y"])), p))
+            place = min(near)[1] if near and min(near)[0] <= (6 if room is None or room.unit == "in" else 15) else ""
+        if not what or place not in REW_PLACES or label.get("fir"):
+            return None
+        return (place, what) if what in ("left", "right") or what in self.sweeps.get(place, {}) else None
+
     async def rew_find(self, url: str) -> dict:
-        """What REW has for each place. Of two sweeps with the same meaning the newer one counts."""
+        """What REW has for each place, by what the user said on the page REW Sweeps, else by the names.
+        Of two sweeps with the same meaning the newer one counts."""
         from app.audio.rew_link import source
 
         found: dict[str, dict[str, dict]] = {}
         for m in await source(self.state, url).list_measurements():
-            if hit := self._rew_read(str(m.get("title") or "")):
+            label = m.get("label") or {}
+            hit = self._label_read(label) if label.get("position") else None
+            if hit is None and (not label.get("position") or label["position"] == "other") and not label.get("fir"):
+                hit = self._rew_read(str(m.get("title") or ""))
+            if hit:
                 found.setdefault(hit[0], {})[hit[1]] = {"uuid": str(m.get("uuid")), "title": str(m.get("title"))}
         places = []
         for row in self.rew_names():

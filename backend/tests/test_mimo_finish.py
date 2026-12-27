@@ -190,7 +190,10 @@ async def test_the_search_runs_beside_the_music_and_can_be_cancelled(world, monk
     with pytest.raises(sessions.Refused, match="still searching"):
         s.start()
     await until(lambda: s.search["part"] >= 1)
-    assert s.view()["mimo"]["search"]["parts"] == 4
+    shown = s.view()["mimo"]["search"]
+    assert shown["parts"] == 4 and shown["quiet_s"] <= 5
+    s.search["heard"] -= 60
+    assert s.view()["mimo"]["search"]["quiet_s"] >= 55 or s.search["heard"] > time.monotonic() - 5
     await s.mimo_cancel()
     assert s.view()["mimo"]["search"] is None and s.settings["mimo"] is None
 
@@ -259,3 +262,44 @@ async def test_all_rew_sweeps_are_taken_over_by_name(world, monkeypatch) -> None
     names.remove("seat - main right")
     del files["seat - main right"]
     assert "\u201cseat - main right\u201d" in (await s.add_all_mains("x"))["rows"][0]["text"]
+
+
+def test_sweeps_are_known_by_the_clicks_on_the_floor_plan(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.audio import room_plan
+
+    seat = SimpleNamespace(id="front3", kind="seat", name="MLP", main=True, x=168.5, y=66.0)
+    room = SimpleNamespace(unit="in", main_seat=seat, spots=[seat])
+    monkeypatch.setattr(room_plan, "load", lambda _folder: room)
+    cfg = sim.settings()
+    s = sessions.Session(SimpleNamespace(config_store=SimpleNamespace(path=tmp_path / "config.json", get=lambda: cfg)))
+    s.sweeps = {p: {"bus2_left": None, "bus2_right": None, "rear": None} for p in ("seat", "left", "front", "up")}
+    s.settings["places"] = {"left": {"x": 168.5, "y": 54.0, "spot": "", "name": ""}, "front": {"x": 186.5, "y": 66.0, "spot": "", "name": ""}, "up": {"x": 168.5, "y": 66.0, "spot": "", "name": ""}}
+
+    def read(speaker, position, xy=None, **more):
+        return s._label_read({"speaker": speaker, "position": position, "mic": xy and {"x": xy[0], "y": xy[1], "spot": ""}, **more})
+
+    assert read("left_main", "seat") == ("seat", "left") and read("right_main", "left") == ("left", "right")
+    assert read("sub:bus2:right", "other", (184.0, 68.0)) == ("front", "bus2_right") and read("rear", "seat") == ("seat", "rear")
+    assert read("left_main", "other", (168.5, 67.0)) == ("seat", "left")  # never "higher"
+    assert read("left_main", "other", (120.0, 66.0)) is None  # nothing was measured there
+    assert read("left_subs", "seat") is None and read("sub:bus4:left", "seat") is None and read("left_main", "seat", fir=True) is None
+
+    # the label wins over the name; without one, or somewhere unknown, the name counts
+    rows = [
+        {"uuid": "1", "title": "take 5", "label": {"speaker": "left_main", "position": "seat", "mic": None, "fir": False}},
+        {"uuid": "2", "title": "seat - main right", "label": {"speaker": "right_subs", "position": "seat", "mic": None, "fir": False}},
+        {"uuid": "3", "title": "up - main left", "label": {"speaker": "left_main", "position": "other", "mic": {"x": 20.0, "y": 20.0, "spot": ""}, "fir": False}},
+        {"uuid": "4", "title": "left - main left", "label": None},
+        {"uuid": "5", "title": "left - main right", "label": {"speaker": "right_main", "position": "left", "mic": None, "fir": True}},
+    ]
+
+    async def listed(_self):
+        return rows
+
+    monkeypatch.setattr("app.audio.rew_link.Sweeps.list_measurements", listed)
+    s._save = lambda: None
+    s.meta = {"targets": [{"id": t, "label": n} for t, n in (("bus2_left", "SVS left"), ("bus2_right", "SVS right"), ("rear", "Rear DBA sub"))]}
+    found = {p["position"]: p["use"] for p in asyncio.run(s.rew_find("x"))["places"]}
+    assert found == {"seat": {"left": "1"}, "left": {"left": "4"}, "front": {}, "up": {"left": "3"}}
