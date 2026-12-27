@@ -600,11 +600,10 @@ def predict(model: Model, groups: dict[str, Group], cuts: list[dict], side: str,
     return model.sides(groups)[model.sounds * position + (side == "right")] * cut_response(model.grid.f, cuts)
 
 
-def check(model: Model, expected: np.ndarray, measured: Impulse) -> dict[str, Any]:
-    """Does a sweep of all subs together match what was worked out? In dB, 22-55 Hz."""
-    grid = model.grid
+def check(grid: _Grid, expected: np.ndarray, measured: Impulse, band: tuple[float, float] = BAND_HZ) -> dict[str, Any]:
+    """Does a sweep of all subs together match what was worked out? In dB, over ``band``."""
     got = grid.spectrum(measured)
-    bins, smooth = grid._smoothing(*BAND_HZ, per_octave=12)
+    bins, smooth = grid._smoothing(*band, per_octave=12)
     a, b = np.array(_curve(grid, [expected], bins, smooth)), np.array(_curve(grid, [got], bins, smooth))
     diff = float(np.sqrt(np.mean((a - b) ** 2)))
     return {"difference_db": round(diff, 2), "matches": diff <= 2.0, "unevenness": round(grid.unevenness(got), 2), "expected_unevenness": round(grid.unevenness(expected), 2)}

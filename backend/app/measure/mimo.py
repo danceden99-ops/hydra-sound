@@ -23,7 +23,9 @@ the music arrives. What a sub may do is limited per frequency:
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -111,6 +113,17 @@ def response(res: Result, source: str, f: np.ndarray) -> np.ndarray:
     """(2, frequencies): this sub's filter from left and from right. Time zero is the start of the file."""
     points = res.first + np.arange(res.taps[source].shape[1])
     return res.taps[source] @ _basis(f, points, res.step_hz).T
+
+
+def file_response(path: str | Path, f: np.ndarray) -> np.ndarray:
+    """What a filter file does, as Hydra wrote it (one channel of 32-bit floats). Time zero is its start."""
+    raw = Path(path).read_bytes()
+    rate, at = int.from_bytes(raw[24:28], "little"), raw.index(b"data") + 8
+    x = np.frombuffer(raw[at:], "<f4").astype(float)
+    out = np.zeros(len(f), complex)
+    for i in range(0, len(x), 4096):
+        out += np.exp(-2j * np.pi * np.outer(f, np.arange(i, min(len(x), i + 4096)) / rate)) @ x[i : i + 4096]
+    return out
 
 
 def render(res: Result, source: str, rate: int) -> np.ndarray:
@@ -361,12 +374,16 @@ class _Problem:
         turn = np.exp(-2j * np.pi * best[1][:, :1] / 1000 * self.f) * (best[1][:, 2] * 10 ** (best[1][:, 1] / 20))[:, None]
         return self._fit(base * turn[:, None])
 
-    def solve(self, steps: int = STEPS) -> dict[str, np.ndarray]:
+    def solve(self, steps: int = STEPS, tell: Callable[[float], None] | None = None) -> dict[str, np.ndarray]:
+        """``tell`` hears how far it is, 0 to 1."""
         best = (np.inf, self.start)
-        for home in (self.start, self.plain()):
+        rounds = 2 * len(LIMIT_COSTS)
+        for i, home in enumerate((self.start, self.plain())):
             x = home
-            for cost in LIMIT_COSTS:
-                value, x = _descend(lambda x, h=home, c=cost: self.score(x, h, c), x, steps)
+            for k, cost in enumerate(LIMIT_COSTS):
+                before = i * len(LIMIT_COSTS) + k
+                heard = (lambda step, b=before: tell((b + step / steps) / rounds)) if tell else None
+                value, x = _descend(lambda x, h=home, c=cost: self.score(x, h, c), x, steps, tell=heard)
             if value < best[0]:
                 best = (value, x)
         out = {}
@@ -389,11 +406,13 @@ class _Problem:
         return [place.fixed[c] + early * sum(place.subs[s] * (basis @ t[c]) for s, t in taps.items()) for c in (0, 1)]
 
 
-def _descend(score, x: np.ndarray, steps: int, memory: int = 12) -> tuple[float, np.ndarray]:
+def _descend(score, x: np.ndarray, steps: int, memory: int = 12, tell: Callable[[int], None] | None = None) -> tuple[float, np.ndarray]:
     """Downhill in small numbers of steps (L-BFGS), without needing SciPy on the box."""
     value, grad = score(x)
     past: list[tuple[np.ndarray, np.ndarray, float]] = []
     for step in range(steps):
+        if tell:
+            tell(step)
         q = grad.copy()
         used = []
         for s, y, r in reversed(past):
@@ -456,15 +475,21 @@ def rating(n: dict[str, float]) -> float:
     return n["unevenness"] + DECAY_WEIGHT * n["late_db"] - LEVEL_REWARD * n["level_db"]
 
 
-def solve(grid: Grid, places: list[Place], sources: list[Source], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0) -> Result:
-    """The filters, and a report that compares them with the settings in use at every place."""
+def solve(grid: Grid, places: list[Place], sources: list[Source], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0, tell: Callable[[int, int, float], None] | None = None) -> Result:
+    """The filters, and a report that compares them with the settings in use at every place.
+    ``tell``: hears which search runs now, how many there are, and how far all of it is (0 to 1)."""
     if not sources or not places:
         raise ValueError("MIMO-EQ needs at least one subwoofer and one microphone place.")
     if not LEADS_MS[0] <= lead_ms <= LEADS_MS[1]:
         raise ValueError(f"The main speakers' delay must be {LEADS_MS[0]:g} to {LEADS_MS[1]:g} ms.")
     f = grid.f
     problem = _Problem(grid, places, sources, lead_ms, bass_db, STRENGTHS[strength])
-    taps = problem.solve()
+    parts = 1 + (len(places) if len(places) >= 3 else 0)
+
+    def part(n: int) -> Callable[[float], None] | None:
+        return (lambda x: tell(n, parts, (n - 1 + x) / parts)) if tell else None
+
+    taps = problem.solve(tell=part(1))
     res = Result(STEP_HZ, taps, problem.first, lead_ms)
 
     def average(rows: list[dict[str, float]]) -> dict[str, float]:
@@ -476,7 +501,7 @@ def solve(grid: Grid, places: list[Place], sources: list[Source], lead_ms: float
         row = {"id": p.id, "now": average([_numbers(grid, s) for s in p.now]), "then": average([_numbers(grid, s) for s in then[i]]), "untested": None}
         if len(places) >= 3:
             # The honest number: this place's own sweeps are left out while the filters are found.
-            other = _Problem(grid, [x for x in places if x is not p], sources, lead_ms, bass_db, STRENGTHS[strength]).solve()
+            other = _Problem(grid, [x for x in places if x is not p], sources, lead_ms, bass_db, STRENGTHS[strength]).solve(tell=part(i + 2))
             row["untested"] = average([_numbers(grid, s) for s in problem.heard(f, p, other)])
         rows.append(row)
     weights = np.array([p.weight for p in places]) / sum(p.weight for p in places)

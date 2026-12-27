@@ -207,7 +207,25 @@ same delay, within 0.1 ms. The tweeters must be on in all of them: REW's timing 
   it: press **Resume music** (it switches 48V off), then move only the plug.
 - Turn the tweeter amplifier off again before the next Hydra sweeps.
 
-Then open step 7, choose where the microphone was, choose the sweeps, and press **Add them** while the DSP profile
+**All places at once.** Hydra has to know what each sweep is. There are two ways, and you can mix them. Of two sweeps of the same
+thing the newer one counts.
+
+- **Click:** with **Follow REW** on, every sweep appears on **Calibrate → REW Sweeps**. Choose its speaker and the microphone's
+  place there, in the list or on the floor plan. Click the microphone's place in step 5 of Subwoofer Tuning as well, on the same spot
+  (within 6 inches). Higher and lower look the same on a floor plan, so give those a name.
+- **Name:** give the sweep in REW one of these names; step 7 shows the list for your subs. Capital letters do not matter, and a
+  take number at the end is fine.
+
+| Microphone at | Names |
+|---|---|
+| Main seat | `seat - main left`, `seat - main right`, `seat - SVS left`, `seat - SVS right` |
+| A little to the left | `left - main left`, `left - main right`, `left - SVS left`, `left - SVS right` |
+| Other places | The same with `right`, `front`, `back`, `up`, `down` or `second` in front |
+
+**Look in REW** says what is there and what is missing. **Add all places** adds every place that has its sweeps. A place that
+does not fit is named with the reason, and the others are added all the same.
+
+**One place by hand:** open step 7, choose where the microphone was, choose the sweeps, and press **Add them** while the DSP profile
 is in use in which you took them. Press **Find the best settings** again. Hydra allows for a delay, level or polarity of
 the woofers that is different in another profile or changed later. After a change of their crossover or EQ, take the
 sweeps again.
@@ -270,18 +288,30 @@ they do not beat your normal tuning at those places, Hydra says so and does not 
 1. Finish the normal tuning first (steps 1 to 6) and press **Apply**. MIMO-EQ starts from it.
 2. Measure all subs at the main seat, then about 30 cm to each side. Better: also 45 cm to the front and back and 30 cm
    higher and lower. Three places are the least that Hydra can test.
-3. At **every** place take the four REW sweeps described above, without moving the microphone, and add them.
-4. Step 8: **Find the filters**. That takes a few minutes with many places. Look at the line **With MIMO-EQ, tested**: there
+3. At **every** place take the four REW sweeps described above, without moving the microphone. Name them as in the list, then
+   press **Add all places** once at the end.
+4. Step 8: **Find the filters**. A Raspberry Pi 5 needs about 30 seconds for 3 places and 100 for 7. The page shows how far it is and
+   says so when nothing happens for half a minute. Music can go on, and
+   **Cancel** stops it. What was found before stays until the new search is finished. Look at the line **With MIMO-EQ, tested**: there
    each place was left out while the filters were found. That is what to expect a little beside the measured places.
-5. **Use these filters**. Then switch between **MIMO-EQ on** and **Normal tuning** while music plays.
-6. Check with a REW sweep of left and right, played through Hydra like music.
+5. Open the session again (**Start**), microphone at the main seat, and press **Check with a sweep** in step 8. The subs play
+   through the real filter files, for the left and for the right signal. The main speakers stay silent. Between 22 and 80 Hz the
+   result should be within 2 dB of what was worked out. This works before the filters are switched on.
+6. **Use these filters**. Then switch between **MIMO-EQ on** and **Normal tuning** while music plays.
+7. Check left and right with the main speakers in REW, played through Hydra like music.
 
 **When it stops by itself.** The filters fit only the settings they were made for. After a change of a sub's level, low cut or
 speaker EQ, of the woofers' crossover, delay or level, of the rear sub's settings, or of the latency setting, Hydra plays
 the normal tuning again and says why in step 8. Volume and Room EQ do not matter. The change can be a few dB louder or
 quieter.
 
-If you use a FIR or Room EQ made with the normal tuning, measure again with MIMO-EQ on and make a new one.
+**Room EQ.** A FIR or Room EQ made with the normal tuning is wrong in the bass for MIMO-EQ, and the other way round. So make
+two: one with the normal tuning, one with MIMO-EQ on. Choose the second one in step 8 under **Room EQ while MIMO-EQ plays**,
+for each output: a preset, **Off**, or the normal one. Hydra changes over by itself. The normal Room EQ plays with the
+normal tuning, for movies, for the line input, and whenever MIMO-EQ stops by itself. A preset that was deleted counts as Off.
+
+**How much a box has to work.** `sudo /opt/hydrasound/venv/bin/python /opt/hydrasound/scripts/mimo_speed_test.py` shows how long
+the search takes on this box and what the filters add while music plays. It plays nothing and changes nothing.
 
 ## DSP profiles
 

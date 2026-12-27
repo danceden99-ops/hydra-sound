@@ -331,3 +331,8 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .rm-mic { fill: var(--danger); stroke: var(--danger); pointer-events: none; } .rm-reach { stroke: var(--good); pointer-events: none; } .rm-distance { fill: var(--good); pointer-events: none; }
 .ap-controls { border-top: 1px solid var(--border); padding-top: 12px; } .ap-controls[hidden] { display: none; }
 .ap-controls .mcbus, .ap-controls .line-input { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+/* Subwoofer Tuning, step 8: the search is at work */
+.st-spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%; animation: st-spin 1s linear infinite; }
+.st-stuck { color: var(--warn, #e3b341); } .st-stuck .st-spin { animation: none; border-top-color: var(--muted); }
+@keyframes st-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .st-spin { animation-duration: 4s; } }

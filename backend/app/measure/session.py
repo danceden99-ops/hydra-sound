@@ -16,6 +16,10 @@ import io
 import json
 import logging
 import math
+import os
+import re
+import sys
+import tempfile
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -31,7 +35,7 @@ from app.audio.dba_optimizer import Impulse, check_timing, decode_impulse
 from app.audio.eq import _write_float32_wav, default_impulses_dir
 from app.config import CrossoverFilter, EQBand, HydraConfig, MimoConfig, MimoFilter
 from app.measure import mic as mics
-from app.measure import mimo
+from app.measure import mimo, mimo_job
 from app.measure import optimizer as opt
 from app.measure import plan as plans
 from app.measure import sweep as sw
@@ -46,6 +50,13 @@ logger = logging.getLogger(__name__)
 
 SETTINGS, SWEEPS, REAR_FILE = "measure_settings.json", "measure_sweeps.npz", "measure_rear.json"
 MIMO_FILE = "measure_mimo.npz"  # the filters that were found and not switched on yet
+BACKEND = Path(__file__).resolve().parents[2]
+MIMO_CHECK_HZ = (22.0, 80.0)  # where all subs play together with the filters
+# The word a REW sweep's name starts with, for each microphone place. The first one is the one to type.
+REW_PLACES = {
+    "seat": ("seat", "main seat", "mlp"), "left": ("left",), "right": ("right",), "second": ("second", "second seat"), "front": ("front",), "back": ("back",),
+    "up": ("up", "higher"), "down": ("down", "lower"), "sofa_left": ("sofa left",), "sofa_right": ("sofa right",),
+}  # fmt: skip
 LFE_PORTS = {j.id for i in interfaces.CATALOG for j in i.inputs if j.lfe}
 # Every place the microphone can be. The later ones are for MIMO-EQ, which needs more of them; Subwoofer
 # Tuning itself never counts them.
@@ -131,7 +142,7 @@ class Session:
         saved = self._load_json(SETTINGS)
         self.settings: dict[str, Any] = {
             "calibration": "", "calibration_name": "", "gain": mics.START_GAIN, "meter_delta_db": None, "target_spl": TARGET_SPL,
-            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], "mimo": None, "spots": None, **saved,
+            "rew_url": "", "own_cuts": [], "applied": None, "rew_uuids": [], "check": None, "check_softer_db": 0.0, "result": None, "levels": {}, "wiring": "", "history": [], "mimo": None, "spots": None, "mimo_check": None, **saved,
         }  # fmt: skip
         try:
             self.cal = Calibration(self.settings["calibration"])
@@ -143,6 +154,8 @@ class Session:
         self.spots: dict[str, dict[str, Impulse]] = {}  # another position of one sub: its name -> microphone place -> sweep
         self.meta: dict[str, Any] = {}
         self._load_sweeps()
+        self.search: dict | None = None  # the search for MIMO-EQ filters that runs now, or how the last one failed
+        self._search_task: asyncio.Task | None = None
 
     # ---------------------------------------------------------------- files
     def _load_json(self, name: str) -> dict:
@@ -352,7 +365,7 @@ class Session:
             "stale": bool(self.sweeps) and self.meta.get("sound_id") != self._sound_id(cfg),
             "mains": sorted(self.mains), "mains_old": [p for p in self.mains if not self._mains_fit(cfg, p)], "mains_before_sweeps": [p for p in self.mains if self.meta.get("mains_at", {}).get(p, {}).get("older")], "bridge": self.meta.get("bridge"),
             "result": self.settings["result"], "applied": self.settings["applied"], "can_undo": bool(self.settings["history"]), "undo_steps": len(self.settings["history"]), "apply_problem": self.apply_problem(), "check": self.settings["check"],
-            "mimo": self.mimo_view(cfg), "spots": self.spots_view(),
+            "mimo": self.mimo_view(cfg), "rew_names": self.rew_names(), "spots": self.spots_view(),
             "rew_url": self.settings["rew_url"], "rew_sent": len(self.settings["rew_uuids"]),
             "profiles": [{"id": p.id, "name": p.name, "active": p.id == cfg.profiles.active_id, "music": p.id == cfg.profiles.default_id, "own_subs": p.own_subs} for p in cfg.profiles.profiles] if cfg.profiles.enabled else [],
             "main_speakers": [b.name for b in cfg.outputs if b.crossover_role not in ("subwoofer",)],
@@ -400,6 +413,9 @@ class Session:
         if self._busy():
             job.close()
             raise Refused("Something is still running. Press STOP first.")
+        if self._searching():
+            job.close()
+            raise Refused("Hydra is still searching MIMO-EQ filters. Wait until it is done, or press Cancel there.")
         self.stage, self.error, self._job = stage, "", name or stage
         self._used = self._seen = self._job_began = time.monotonic()
         self._job_turn = self._turn
@@ -579,7 +595,8 @@ class Session:
         now.targets = [t for t in now.targets if t.id in ids]
         return now == self.plan
 
-    async def _open_rig(self, as_set: bool = False) -> None:
+    async def _open_rig(self, as_set: bool = False, filtered: HydraConfig | None = None) -> None:
+        """``filtered``: settings whose MIMO-EQ filters are in the test setup too."""
         self._go_on()
         old, self.rig = self.rig, None
         if old is not None:
@@ -591,7 +608,7 @@ class Session:
         self.message = "Silent check of every output"
         cfg = self.cfg if as_set else self._without_own_cuts(self.cfg)
         self._go_on()
-        rig = self.rig = Rig(self.plan, cfg, self.folder, as_set, self._launch)
+        rig = self.rig = Rig(self.plan, filtered or cfg, self.folder, as_set, self._launch, mimo=filtered is not None)
         self._set_limit()
 
         def work(r: Rig) -> None:
@@ -689,6 +706,7 @@ class Session:
 
     async def shutdown(self) -> None:
         self._halt("Hydra Sound is closing.")
+        await self.mimo_cancel()
         if self.hold is not None:
             await self.end()
 
@@ -1723,6 +1741,9 @@ class Session:
         found = self.settings["mimo"]
         return {
             "problem": self._mimo_problem(cfg),
+            "search": self._search_view(),
+            "check": self.settings["mimo_check"], "check_problem": self._mimo_check_problem(cfg),
+            "room_eq": cfg.mimo.room_eq, "room_eq_outputs": self._room_eq_outputs(cfg), "presets": [{"id": p.id, "name": p.name} for p in cfg.eq_presets],
             "places": [{"id": p, "name": self.seat_name(p), "done": p in self.sweeps, "problem": self._mimo_place(cfg, p) if p in self.sweeps else ""} for p in MUSIC_CLOUD],
             "result": found,
             "result_old": bool(found) and (found["saved_at"] != self.meta.get("saved_at") or found["sound_id"] != mimo_play.sound_id(cfg, found["used"])),
@@ -1732,8 +1753,9 @@ class Session:
             "outputs": [{"id": b.id, "name": b.name} for b in cfg.outputs if any(t["bus_id"] == b.id for t in self.meta.get("targets", []))] + ([{"id": REAR, "name": "Rear DBA sub"}] if any(t["id"] == REAR for t in self.meta.get("targets", [])) else []),
         }  # fmt: skip
 
-    def _mimo_input(self, cfg: HydraConfig, used: list[str], positions: list[str]) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source], dict[str, dict]]:
-        """What every place hears from each sub alone, and from everything that is not filtered."""
+    def _mimo_input(self, cfg: HydraConfig, used: list[str], positions: list[str], mains: bool = True) -> tuple[opt.Grid, list[mimo.Place], list[mimo.Source], dict[str, dict]]:
+        """What every place hears from each sub alone, and from everything that is not filtered.
+        ``mains`` False: only the subs, as in a check sweep."""
         grid = opt.Grid(next(iter(self.sweeps["seat"].values())).fs)
         f, groups, cuts = grid.f, self._groups(cfg), self._cuts_in_use(cfg)
         marked = cfg.model_copy(deep=True)
@@ -1745,10 +1767,10 @@ class Session:
         cut = opt.cut_response(f, cuts) if cuts else np.ones(len(f))
         places = []
         for p in positions:
-            model = self._model([p], cfg=cfg).with_cuts(cuts)
+            model = self._model([p], mains, cfg=cfg).with_cuts(cuts)
             now = model.sides(groups)
             others = model.sides({k: g for k, g in groups.items() if k not in used})
-            mains = [model.mains[0][side] for side in ("left", "right")]
+            alone = [model.mains[0][side] if mains else np.zeros(len(f), complex) for side in ("left", "right")]
             subs = {}
             for i, t in filtered.items():
                 key, then = t["bus_id"] or REAR, self._measured_at(p)
@@ -1758,7 +1780,7 @@ class Session:
                 else:
                     trim = opt.Group(key, trim_db=groups[key].trim_db)
                     subs[i] = grid.spectrum(self._moved(self.sweeps[p][i], t["side"], trim, self._measured_group(key, then)))
-            places.append(mimo.Place(p, 2.0 if p == "seat" else 1.0, subs, tuple(others), tuple(mains), tuple(now)))
+            places.append(mimo.Place(p, 2.0 if p == "seat" else 1.0, subs, tuple(others), tuple(alone), tuple(now)))
         sources = []
         for i, t in filtered.items():
             stereo = t["left"] != t["right"]
@@ -1773,7 +1795,75 @@ class Session:
         return grid, places, sources, filtered
 
     def mimo_find(self, used: list[str], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0) -> dict:
-        """Work out the filters. Nothing plays differently until ``mimo_switch``."""
+        """Work out the filters, and wait for them. Nothing plays differently until ``mimo_switch``."""
+        ask = self._mimo_ask(used, lead_ms, strength, bass_db)
+        return self._mimo_found(ask, mimo.solve(*ask["input"]))
+
+    def _search_view(self) -> dict | None:
+        """``quiet_s``: how long the search has not made a step. It normally makes several a second."""
+        s = self.search
+        if s is None:
+            return None
+        now = time.monotonic()
+        return {**s, "seconds": round(s["seconds"] if s["error"] else now - s["seconds"]), "heard": None, "quiet_s": 0 if s["error"] else round(now - s["heard"])}
+
+    def _searching(self) -> bool:
+        return self.search is not None and not self.search["error"]
+
+    async def mimo_start(self, used: list[str], lead_ms: float = 30.0, strength: str = "normal", bass_db: float = 0.0) -> None:
+        """The same in a process of its own, with progress in ``view()``, and ``mimo_cancel``."""
+        if self._searching():
+            raise Refused("Hydra is searching already.")
+        self.search = {"part": 0, "parts": 0, "done": 0.0, "seconds": time.monotonic(), "heard": time.monotonic(), "error": ""}
+        try:
+            ask = await asyncio.to_thread(self._mimo_ask, used, lead_ms, strength, bass_db)
+        except BaseException:
+            self.search = None
+            raise
+        self._search_task = asyncio.create_task(self._mimo_search(ask))
+
+    async def _mimo_search(self, ask: dict) -> None:
+        proc, began = None, self.search["seconds"]
+        with tempfile.TemporaryDirectory(prefix="hydra_mimo_") as tmp:
+            folder = Path(tmp)
+            try:
+                await asyncio.to_thread(mimo_job.pack, folder / "in.npz", *ask["input"])
+                threads = dict.fromkeys(("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"), str(mimo_job.CORES))
+                errors = folder / "errors.txt"
+                with errors.open("wb") as err:
+                    proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.measure.mimo_job", tmp, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=err, cwd=BACKEND, env={**os.environ, **threads})
+                    async for line in proc.stdout:
+                        self.search.update({k: v for k, v in json.loads(line).items() if k in ("part", "parts", "done")} | {"heard": time.monotonic()})
+                    code = await proc.wait()
+                if code:
+                    logger.error("%s: the search for MIMO-EQ filters ended with %s: %s", FLASH, code, errors.read_text(errors="replace")[-2000:])
+                    raise RuntimeError("The search ended with an error. See the log.")
+                res = await asyncio.to_thread(mimo_job.load, folder / "out.npz")
+                await asyncio.to_thread(self._mimo_found, ask, res)
+                logger.info("%s: the search took %.0f s", FLASH, time.monotonic() - began)
+                self.search = None
+            except asyncio.CancelledError:
+                self.search = None
+                logger.info("%s: the search for MIMO-EQ filters was cancelled after %.0f s", FLASH, time.monotonic() - began)
+                raise
+            except Exception as exc:
+                logger.exception("%s: the search for MIMO-EQ filters failed", FLASH)
+                self.search.update(error=str(exc) or type(exc).__name__, seconds=time.monotonic() - began)
+            finally:
+                if proc is not None and proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+    async def mimo_cancel(self) -> None:
+        """Whatever was found before stays."""
+        task, self._search_task = self._search_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait([task])
+        self.search = None
+
+    def _mimo_ask(self, used: list[str], lead_ms: float, strength: str, bass_db: float) -> dict:
+        """Everything the search needs, as it is now."""
         if self.stage == "sweeping":
             raise Refused("Wait until the sweeps are finished.")
         cfg = self.cfg
@@ -1785,7 +1875,14 @@ class Session:
             raise Refused("Choose at least one subwoofer.")
         positions = [p for p in MUSIC_CLOUD if p in self.sweeps and not self._mimo_place(cfg, p)]
         grid, places, sources, targets = self._mimo_input(cfg, used, positions)
-        res = mimo.solve(grid, places, sources, lead_ms, strength, bass_db)
+        return {
+            "input": (grid, places, sources, lead_ms, strength, bass_db), "cfg": cfg, "used": used, "positions": positions, "targets": targets,
+            "saved_at": self.meta.get("saved_at"),
+        }  # fmt: skip
+
+    def _mimo_found(self, ask: dict, res: mimo.Result) -> dict:
+        _grid, _places, sources, lead_ms, strength, bass_db = ask["input"]
+        cfg, used, positions, targets = ask["cfg"], ask["used"], ask["positions"], ask["targets"]
         report, warnings = res.report, []
         if len(positions) < 3:
             warnings.append("Only measured at " + ("one place" if len(positions) == 1 else "two places") + ", so the filters can fit that spot and be wrong a foot away, and Hydra cannot test that. Five to seven places around your head are much better.")
@@ -1800,7 +1897,7 @@ class Session:
         peaks = self._mimo_peaks(cfg, res, targets)
         found = {
             **report, "used": used, "positions": [{"id": p, "name": self.seat_name(p)} for p in positions], "lead_ms": lead_ms, "strength": strength, "bass_db": bass_db, "peaks": peaks,
-            "names": {t: self.label(t) for t in targets}, "warnings": warnings, "saved_at": self.meta.get("saved_at"), "sound_id": mimo_play.sound_id(cfg, used), "made_at": _now(),
+            "names": {t: self.label(t) for t in targets}, "warnings": warnings, "saved_at": ask["saved_at"], "sound_id": mimo_play.sound_id(cfg, used), "made_at": _now(),
         }  # fmt: skip
         buf = io.BytesIO()
         np.savez_compressed(buf, first=res.first, step=res.step_hz, **{f"taps|{k}": v for k, v in res.taps.items()})
@@ -1838,8 +1935,7 @@ class Session:
             if found and found["made_at"] != old.mimo.made_at:
                 if found.get("better") is False:
                     raise Refused(NOT_BETTER)
-                if found["sound_id"] != mimo_play.sound_id(old, found["used"]) or found["saved_at"] != self.meta.get("saved_at"):
-                    raise Refused("The sweeps or a speaker setting changed after these filters were found. Press Find the filters again.")
+                self._mimo_fresh(old, found)
                 cfg.mimo = await asyncio.to_thread(self._mimo_files, old, found)
             cfg.mimo.enabled = True
             if why := mimo_play.problem(cfg):
@@ -1856,6 +1952,29 @@ class Session:
                 path.unlink(missing_ok=True)
         return {**res, "loudness_db": louder}
 
+    def _mimo_fresh(self, cfg: HydraConfig, found: dict) -> None:
+        if found["sound_id"] != mimo_play.sound_id(cfg, found["used"]) or found["saved_at"] != self.meta.get("saved_at"):
+            raise Refused("The sweeps or a speaker setting changed after these filters were found. Press Find the filters again.")
+
+    @staticmethod
+    def _room_eq_outputs(cfg: HydraConfig) -> list[dict]:
+        """The outputs that play streamed music, and what Room EQ each has with the normal tuning."""
+        names, routed = {p.id: p.name for p in cfg.eq_presets}, mc_mod.routed_bus_ids(cfg, "input_a")
+        return [{"id": b.id, "name": b.name, "normal": names.get(b.eq_preset_id or "", "") if b.eq_enabled else ""} for b in cfg.outputs if b.id in routed and b.transport == "local"]
+
+    async def mimo_room_eq(self, chosen: dict[str, str]) -> dict:
+        """Room EQ while MIMO-EQ plays: output -> "" (as with the normal tuning), "off" or a preset."""
+        if self.stage in ("sweeping", "noise", "starting", "ending"):
+            raise Refused("Wait until the current step is finished, or press STOP.")
+        cfg = self.cfg.model_copy(deep=True)
+        known, presets = {o["id"] for o in self._room_eq_outputs(cfg)}, {p.id for p in cfg.eq_presets}
+        if unknown := [k for k, v in chosen.items() if k not in known or (v not in ("", "off") and v not in presets)]:
+            raise Refused(f"That output or Room EQ preset does not exist any more ({unknown[0]}). Load the page again.")
+        cfg.mimo.room_eq = {k: v for k, v in {**cfg.mimo.room_eq, **chosen}.items() if v and k in known}
+        if cfg.mimo.room_eq == self.cfg.mimo.room_eq:
+            return {"ok": True}
+        return await self._take_effect(cfg, "Room EQ for MIMO-EQ")
+
     def _mimo_files(self, cfg: HydraConfig, found: dict) -> MimoConfig:
         try:
             with np.load(self.folder / MIMO_FILE, allow_pickle=False) as z:
@@ -1870,7 +1989,7 @@ class Session:
             for path, data in zip(paths, mimo.render(res, t["id"], rate), strict=True):
                 _write_float32_wav(path, data, rate)
             filters.append(MimoFilter(output=t["bus_id"] or REAR, side=t["side"], left_path=str(paths[0]), right_path=str(paths[1]), peak_db=found["peaks"][t["id"]]))
-        return MimoConfig(filters=filters, lead_ms=found["lead_ms"], sample_rate=rate, sound_id=found["sound_id"], made_at=found["made_at"])
+        return MimoConfig(filters=filters, lead_ms=found["lead_ms"], sample_rate=rate, sound_id=found["sound_id"], made_at=found["made_at"], room_eq=cfg.mimo.room_eq)
 
     # ---------------------------------------------------------------- check sweep
     def check(self) -> None:
@@ -1882,29 +2001,77 @@ class Session:
             raise Refused("A subwoofer's filters were changed after the sweeps. Measure again.")
         self._run("sweeping", self._check_all(), "check")
 
-    async def _check_all(self) -> None:
-        cfg = self.cfg
+    def _mimo_check_problem(self, cfg: HydraConfig) -> str:
+        """Why the subs cannot be checked with the MIMO-EQ filters, or ""."""
+        if "seat" not in self.sweeps:
+            return "Measure at the main seat first."
+        if self._sound_id(cfg) != self.meta.get("sound_id"):
+            return "A subwoofer's filters were changed after the sweeps. Measure again."
+        if "low_pass" not in self._measured_at("seat") or self.top_hz("seat") < mimo.MIN_TOP_HZ:
+            return "The main seat was measured with an older version. Measure all subs there again."
+        found = self.settings["mimo"]
+        if found and found["made_at"] != cfg.mimo.made_at:
+            return "" if found["sound_id"] == mimo_play.sound_id(cfg, found["used"]) and found["saved_at"] == self.meta.get("saved_at") else "The sweeps or a speaker setting changed after these filters were found. Press Find the filters again."
+        return mimo_play.problem(cfg)
+
+    def mimo_check(self) -> None:
+        """All subs together through the MIMO-EQ filters: the ones just found, else the ones in use.
+        They need not be switched on."""
+        self._need("ready")
+        if why := self._mimo_check_problem(self.cfg):
+            raise Refused(why)
+        self._run("sweeping", self._check_all(filtered=True), "check")
+
+    def _with_filters(self, cfg: HydraConfig) -> HydraConfig:
+        found, cfg = self.settings["mimo"], cfg.model_copy(deep=True)
+        if found and found["made_at"] != cfg.mimo.made_at:
+            cfg.mimo = self._mimo_files(cfg, found)
+        cfg.mimo.enabled = True
+        return cfg
+
+    def _mimo_expected(self, cfg: HydraConfig) -> tuple[opt.Grid, dict[str, np.ndarray], float]:
+        """What the microphone at the main seat should get from all subs through the filter files, for a left
+        and a right sound, and how much louder than plain music a sub can be driven (dB)."""
+        grid, (place,), sources, targets = self._mimo_input(cfg, mimo_play.used_outputs(cfg.mimo), ["seat"], mains=False)
+        plain = {s.id: s.left + s.right for s in sources}
+        early, most = np.exp(2j * np.pi * grid.f * cfg.mimo.lead_ms / 1000), 0.0
+        sums = list(place.fixed)
+        for m in cfg.mimo.filters:
+            key = next(i for i, t in targets.items() if (t["bus_id"] or REAR) == m.output and (m.output == REAR or t["side"] == m.side))
+            answers = [mimo.file_response(p, grid.f) for p in (m.left_path, m.right_path)]
+            most = max(most, float(sum(np.abs(a) for a in answers).max()) / max(plain[key], 1e-6))
+            sums = [s + early * place.subs[key] * a for s, a in zip(sums, answers, strict=True)]
+        return grid, dict(zip(("left", "right"), sums, strict=True)), max(0.0, 20 * math.log10(most + 1e-9))
+
+    async def _check_all(self, filtered: bool = False) -> None:
+        cfg = await asyncio.to_thread(self._with_filters, self.cfg) if filtered else self.cfg
         self.progress = [{"id": s, "label": f"All subs, {s} sound", "state": "waiting"} for s in ("left", "right")]
         if self._has_rear:
             async with self._rear_lock:
                 self._go_on()
                 await self._push_rear(rear_muted=False)
         self._rig_changed = True
-        await self._open_rig(as_set=True)
-        model = self._model(["seat"], mains=False)
-        groups = self._groups(cfg)
+        await self._open_rig(as_set=True, filtered=cfg if filtered else None)
+        groups, louder = self._groups(cfg), 0.0
         if not self._has_rear:
             groups.pop(REAR, None)
-        cuts = self._cuts_in_use(cfg)
+        if filtered:
+            grid, expected, louder = await asyncio.to_thread(self._mimo_expected, cfg)
+        else:
+            model, cuts = self._model(["seat"], mains=False), self._cuts_in_use(cfg)
+            grid, expected = model.grid, {side: opt.predict(model, groups, cuts, side) for side in ("left", "right")}
         rig = self._rig_now()
-        drive = min(rig.max_drive_db, *(self.meta["level_db"][t.id] - rig.common_db for t in self.plan.targets)) - 6 - self.settings["check_softer_db"]
+        drive = min(rig.max_drive_db, *(self.meta["level_db"][t.id] - rig.common_db for t in self.plan.targets)) - 6 - louder - self.settings["check_softer_db"]
         x = sw.ess(self.plan.rate)
         unit = sw.amplitude(self.full_scale() - 94.0)
         out: dict[str, Any] = {"at": _now()}
         for step in self.progress:
             side = step["id"]
             step["state"], self.message = "running", step["label"]
-            feed = {t.id: sw.amplitude(drive) * (t.left if side == "left" else t.right) for t in self.plan.targets if (t.bus_id or REAR) in groups}
+            if filtered:  # the first two inputs of the test setup are left and right
+                feed = {self.plan.targets[side == "right"].id: sw.amplitude(drive)}
+            else:
+                feed = {t.id: sw.amplitude(drive) * (t.left if side == "left" else t.right) for t in self.plan.targets if (t.bus_id or REAR) in groups}
             await asyncio.to_thread(self._check_path)
             for _try in range(3):
                 self._go_on()
@@ -1916,13 +2083,15 @@ class Session:
             else:
                 raise RuntimeError("Samples keep getting lost. Check the 16i16's USB cable.")
             ir = sw.response(rec[:, 0] / 2147483647.0 * unit, rec[start : start + len(x), 1] / 2147483647.0, start, self.plan.rate, drive + rig.common_db, self.cal)
-            out[side] = await asyncio.to_thread(opt.check, model, opt.predict(model, groups, cuts, side), ir)
+            out[side] = await asyncio.to_thread(opt.check, grid, expected[side], ir, MIMO_CHECK_HZ if filtered else opt.BAND_HZ)
             step.update(state="done", good=out[side]["matches"])
         out["matches"] = out["left"]["matches"] and out["right"]["matches"]
-        self.settings["check"] = out
+        if filtered:
+            out["made_at"] = cfg.mimo.made_at
+        self.settings["mimo_check" if filtered else "check"] = out
         self._save()
         self.message = "The check matches." if out["matches"] else "The check does not match what was worked out."
-        logger.info("%s: check sweep %s", FLASH, out)
+        logger.info("%s: check sweep%s %s", FLASH, " with the MIMO-EQ filters" if filtered else "", out)
 
     # ---------------------------------------------------------------- REW
     async def send_to_rew(self, url: str) -> dict:
@@ -2032,6 +2201,97 @@ class Session:
         await asyncio.to_thread(self._save_sweeps)
         logger.info("%s: main speaker sweeps joined at %s: %s", FLASH, position, self.meta["bridge"])
         return {"ok": True, "bridge": self.meta["bridge"], "warnings": warnings}
+
+
+    # Many REW sweeps at once, found by their names: "seat - main left", "left - SVS right".
+    def rew_names(self) -> list[dict]:
+        """How to name the REW sweeps of each measured place. Two subs away from the network play each time the
+        same way, so those come first."""
+        out = []
+        for p in POSITIONS:
+            if p not in self.sweeps or p == "check":
+                continue
+            subs = sorted(self.sweeps[p], key=lambda t: t == REAR)[:2]
+            word = REW_PLACES[p][0]
+            out.append({"position": p, "name": self.seat_name(p), "names": [f"{word} - main left", f"{word} - main right", *(f"{word} - {self.label(t)}" for t in subs)]})
+        return out
+
+    def _rew_read(self, title: str) -> tuple[str, str] | None:
+        """(place, "left" | "right" | a sub's id) from a sweep's name, or None: it is another sweep."""
+        words = [w for w in re.findall(r"[a-z0-9]+", title.lower()) if not re.fullmatch(r"t\d+", w)]
+        for place, starts in REW_PLACES.items():
+            for start in starts:
+                n = len(start.split())
+                if words[:n] != start.split():
+                    continue
+                rest = [w for w in words[n:] if w not in ("sub", "only", "alone")]
+                if sorted(rest) in (["left", "main"], ["main", "right"]):
+                    return place, "left" if "left" in rest else "right"
+                for t in self.sweeps.get(place, {}):
+                    if rest and sorted(rest) == sorted(w for w in re.findall(r"[a-z0-9]+", self.label(t).lower()) if w != "sub"):
+                        return place, t
+        return None
+
+    def _label_read(self, label: dict) -> tuple[str, str] | None:
+        """The same from what the user chose on the page REW Sweeps. A click on the floor plan means the
+        measured place whose own note is nearest. Higher and lower look alike there, so they need a name."""
+        what = str(label.get("speaker") or "")
+        what = {"left_main": "left", "right_main": "right", "rear": REAR}.get(what) or ("_".join(what.split(":")[1:]) if what.startswith("sub:") else "")
+        place, mic = str(label.get("position") or ""), label.get("mic")
+        if place == "other" and mic:
+            room, near = room_plan.load(self.folder), []
+            for p in self.sweeps:
+                if p not in ("up", "down") and (at := self.place_of(p)):
+                    near.append((math.dist((mic["x"], mic["y"]), (at["x"], at["y"])), p))
+            place = min(near)[1] if near and min(near)[0] <= (6 if room is None or room.unit == "in" else 15) else ""
+        if not what or place not in REW_PLACES or label.get("fir"):
+            return None
+        return (place, what) if what in ("left", "right") or what in self.sweeps.get(place, {}) else None
+
+    async def rew_find(self, url: str) -> dict:
+        """What REW has for each place, by what the user said on the page REW Sweeps, else by the names.
+        Of two sweeps with the same meaning the newer one counts."""
+        from app.audio.rew_link import source
+
+        found: dict[str, dict[str, dict]] = {}
+        for m in await source(self.state, url).list_measurements():
+            label = m.get("label") or {}
+            hit = self._label_read(label) if label.get("position") else None
+            if hit is None and (not label.get("position") or label["position"] == "other") and not label.get("fir"):
+                hit = self._rew_read(str(m.get("title") or ""))
+            if hit:
+                found.setdefault(hit[0], {})[hit[1]] = {"uuid": str(m.get("uuid")), "title": str(m.get("title"))}
+        places = []
+        for row in self.rew_names():
+            has = found.get(row["position"], {})
+            subs = sorted((t for t in has if t not in ("left", "right")), key=lambda t: t == REAR)[:2]
+            missing = [n for key, n in zip(("left", "right"), row["names"], strict=False) if key not in has]
+            missing += [n for n in row["names"][2:] if self._rew_read(n)[1] not in subs][: 2 - len(subs)]
+            places.append({**row, "found": [has[k]["title"] for k in ("left", "right", *subs) if k in has], "missing": missing, "ready": "left" in has and "right" in has and bool(subs), "use": {k: has[k]["uuid"] for k in ("left", "right", *subs) if k in has}, "subs": subs})
+        self.settings["rew_url"] = url
+        self._save()
+        return {"places": places}
+
+    async def add_all_mains(self, url: str) -> dict:
+        """Join every place whose sweeps are there. One that does not fit does not stop the others."""
+        rows = []
+        for p in (await self.rew_find(url))["places"]:
+            row = {"position": p["position"], "name": p["name"], "ok": False, "text": ""}
+            rows.append(row)
+            if not p["ready"]:
+                row["text"] = "Missing in REW: " + ", ".join(f"\u201c{n}\u201d" for n in p["missing"])
+                continue
+            subs, use = p["subs"], p["use"]
+            try:
+                res = await self.add_mains(url, use["left"], use["right"], use[subs[0]], subs[0], p["position"], *((use[subs[1]], subs[1]) if len(subs) > 1 else ()))
+            except (Refused, ValueError) as exc:
+                row["text"] = str(exc)
+                continue
+            notes = list(res["warnings"])
+            if len(subs) < 2:
+                notes.append("Only one subwoofer was found, so the timing is not proven for MIMO-EQ.")
+            row.update(ok=True, text=" ".join(notes))
+        return {"ok": all(r["ok"] for r in rows), "rows": rows}
 
 
 async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
