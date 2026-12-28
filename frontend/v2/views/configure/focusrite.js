@@ -894,7 +894,8 @@ export function mountFocusrite(host) {
           loadSnapBtn.disabled = true;
           try {
             const res = await post("/api/v2/focusrite/snapshots/load", { card: d.card, name: snapSel.value });
-            toast(`Loaded '${res.name}' (${res.applied_count} controls)`);
+            const failed = res.errors?.length || 0;
+            toast(`Loaded '${res.name}': ${res.changed_count} setting(s) changed${failed ? `, ${failed} not accepted (${res.errors[0]})` : ""}`, failed ? "error" : undefined);
             mixerState = null;
             refresh();
           } catch (err) {

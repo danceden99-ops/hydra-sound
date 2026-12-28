@@ -262,7 +262,7 @@ def set_up_if_new(device_id: str, snapshots_dir: Path | None = None) -> str:
         return "left"
     if snapshots_dir is not None:
         try:
-            fr.save_focusrite_snapshot(card_number(device_id), "before-hydra-setup", snapshots_dir)
+            fr.save_focusrite_snapshot(card_number(device_id), "before-hydra-setup", snapshots_dir, why="before Hydra set it up")
         except Exception as exc:
             logger.warning("[interface] the old settings could not be saved: %s", exc)
     return "done" if set_up(device_id).get("ok") else "failed"

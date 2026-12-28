@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from app.audio import dac_watch, equipment, interfaces
+from app.audio import dac_watch, equipment, interface_watch, interfaces
 from app.audio.dba_pipeline import rear_full_level_percent
 from app.audio.hotplug import active_output
 from app.config import HydraConfig
@@ -63,7 +63,19 @@ def _monitor(cfg: HydraConfig) -> list[str]:
     restored = f"{view['restores']} (last {view['last_restore']})" if view["restores"] else "none"
     auto = "on" if mon.auto_restore else "off"
     detail = f"  every {mon.interval_s} s at {mon.sample_rate} Hz, auto restore {auto}; restored since start: {restored}"
-    return [f"16i16 monitor: {state}", detail]
+    return [f"16i16 monitor: {state}", detail, f"  saved levels: {equipment.levels_line(mon.levels) or 'none'}"]
+
+
+def _interface(cfg: HydraConfig) -> list[str]:
+    """The interface this box plays through (Multichannel)."""
+    unit = interface_watch.watched(cfg)
+    if unit is None:
+        return []
+    view = interface_watch.WATCH.view(cfg)
+    state = "not checked yet" if view["ok"] is None else "ready" if view["ok"] else " ".join(view["problems"])
+    restored = f"{view['restores']} (last {view['last_restore']})" if view["restores"] else "none"
+    auto = "on" if view["auto_restore"] else "off"
+    return [f"{unit[0].name} settings: {state}", f"  every {cfg.interface_watch.interval_s} s, put wrong settings back {auto}; put back since start: {restored}; saved levels: {view['levels'] or 'none'}"]
 
 
 def _dac(cfg: HydraConfig) -> list[str]:
@@ -93,6 +105,7 @@ def setup_lines(
         ("USB DAC", lambda: _dac(cfg)),
         ("line input", lambda: _line_input(cfg, renderers)),
         ("rear limiter", lambda: _rear_limiter(cfg)),
+        ("interface settings", lambda: _interface(cfg)),
         ("16i16 monitor", lambda: _monitor(cfg)),
         ("AES67 timing", lambda: _timing(renderers, follower_timings or [])),
     ):

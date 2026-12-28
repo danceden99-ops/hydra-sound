@@ -996,6 +996,17 @@ class EquipmentMonitorConfig(BaseModel):
     interval_s: int = Field(default=60, ge=10, le=3600)
     # The Master's output rate: what ADAT carries depends on it, so the unit is kept at the same one.
     sample_rate: Literal[44100, 48000, 88200, 96000] = 96000
+    # Input gains and output levels the user pressed "Remember" for: ALSA control -> value.
+    levels: dict[str, str] = Field(default_factory=dict, max_length=32)
+
+
+class InterfaceWatchConfig(BaseModel):
+    """Keep the settings of the interface this box plays through right (app.audio.interface_watch).
+    Only with Multichannel on: then a wrong connection can send bass to a tweeter."""
+
+    auto_restore: bool = True
+    interval_s: int = Field(default=60, ge=10, le=3600)
+    levels: dict[str, str] = Field(default_factory=dict, max_length=32)  # as above
 
 
 class DspProfile(BaseModel):
@@ -1073,6 +1084,7 @@ class HydraConfig(BaseModel):
     outputs: list[OutputBusConfig] = Field(default_factory=lambda: [OutputBusConfig()])
     multichannel: MultichannelConfig = Field(default_factory=MultichannelConfig)
     equipment_monitor: EquipmentMonitorConfig = Field(default_factory=EquipmentMonitorConfig)
+    interface_watch: InterfaceWatchConfig = Field(default_factory=InterfaceWatchConfig)
     # Shared Room EQ / FIR preset library; a bus references one by id.
     eq_presets: list[EQPreset] = Field(default_factory=list)
     ir: IRConfig = Field(default_factory=IRConfig)

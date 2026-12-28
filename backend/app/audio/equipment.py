@@ -33,6 +33,8 @@ TO_MASTER = {1: "Analogue 1", 2: "Analogue 2", 3: "Analogue 3"}
 # Line outputs that play what the Master sends back: output -> ADAT channel. Outputs 1-2 are left
 # off: the front Output knob changes them.
 FROM_MASTER = {3: "ADAT 1", 4: "ADAT 2"}
+# Levels the unit has to remember by itself: the user presses "Remember" once they are right.
+LEVELS = ("Line In 1 Gain Capture Volume", "Line In 2 Gain Capture Volume", *(f"Analogue {n} Playback Volume" for n in FROM_MASTER))
 _OUTPUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output\s+|Analogue\s+|S/PDIF\s+|(?:Main|Alt) Group Output\s+)0*(\d+)\s+(?:Source\s+)?Playback Enum$")
 # Exists while an ADAT confidence test has this unit's routing (app.system.confidence).
 FOLLOWER_RESTORE = "adat_echo_restore.json"
@@ -72,9 +74,8 @@ def wanted(now: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
 
 
 def silent(name: str) -> str:
-    """What makes an output silent. The monitor groups have no "Off"; they get PCM 1, and nothing
-    plays into this unit over USB (``check`` refuses to run when Hydra here plays through it)."""
-    return "PCM 1" if " Group Output " in name else "Off"
+    """Nothing plays into this unit over USB (``check`` refuses to run when Hydra here plays through it)."""
+    return fr.silent_source(name)
 
 
 def missing(now: dict[str, str]) -> list[str]:
@@ -88,6 +89,37 @@ def missing(now: dict[str, str]) -> list[str]:
 def differences(now: dict[str, str]) -> list[str]:
     settings, outputs = wanted(now)
     return [n for n, v in {**settings, **outputs}.items() if now[n] != v]
+
+
+def off_level(now: dict[str, str], levels: dict[str, str]) -> dict[str, str]:
+    """Remembered levels that the unit does not have now."""
+    return {n: v for n, v in levels.items() if n in now and now[n] != v}
+
+
+def louder(now: str, want: str) -> bool:
+    try:
+        return int(now) > int(want)
+    except ValueError:
+        return True
+
+
+def level_text(now: dict[str, str], levels: dict[str, str]) -> list[str]:
+    return [f"{level_name(n)} is {now[n]}, saved {v}" for n, v in off_level(now, levels).items()]
+
+
+def levels_line(levels: dict[str, str]) -> str:
+    return ", ".join(f"{level_name(n)} {v}" for n, v in levels.items())
+
+
+def level_name(control: str) -> str:
+    """'Line In 1 Gain Capture Volume' -> 'Input 1 gain'."""
+    if m := re.match(r"^Line In (\d+) Gain", control):
+        return f"Input {m.group(1)} gain"
+    if m := re.match(r"^(?:Analogue|Line) 0*(\d+) .*Playback Volume$", control):
+        return f"Output {m.group(1)} level"
+    if m := re.match(r"^(Main|Alt) Group Output (\d+) Trim", control):
+        return f"Output {m.group(2)} trim"
+    return "Output knob" if control == "Master Playback Volume" else control
 
 
 def _write(card: int, now: dict[str, str], want: dict[str, str]) -> list[str]:
@@ -110,17 +142,20 @@ def set_rate(card: int, rate: int) -> str:
     return "" if res.returncode == 0 else (res.stderr.strip().splitlines() or ["arecord failed"])[-1]
 
 
-def restore(card: int, now: dict[str, str], rate: int | None = None) -> list[str]:
-    """Outputs off, settings, sample rate, check, then outputs. Returns what failed (the outputs then stay off)."""
+def restore(card: int, now: dict[str, str], rate: int | None = None, levels: dict[str, str] | None = None) -> list[str]:
+    """Outputs off, settings, levels, sample rate, check, then outputs. Returns what failed (the outputs then stay off)."""
     _settings, outputs = wanted(now)
     errors = _write(card, now, {n: silent(n) for n in outputs})
     after = read_controls(card)
     errors += _write(card, after, wanted(after)[0])
+    mid = read_controls(card)
+    _write(card, mid, off_level(mid, levels or {}))  # after Line/Inst, which can move the gain
     if rate and (why := set_rate(card, rate)):
         errors.append(f"it could not be put at {rate} Hz: {why[:60]}")
     after = read_controls(card)
     settings, outputs = wanted(after)
     errors += [f"{n} did not take" for n, v in settings.items() if after[n] != v]
+    errors += [f"{level_name(n)} did not take" for n, v in off_level(after, levels or {}).items() if louder(after[n], v)]
     if errors or missing(after):
         return errors or ["controls are missing"]
     errors = _write(card, after, outputs)
@@ -131,34 +166,59 @@ def restore(card: int, now: dict[str, str], rate: int | None = None) -> list[str
     return errors
 
 
-def check(cfg: HydraConfig, fix: bool, cards: Path | None = None, rate_due: bool = False) -> dict:
-    """One look at the unit (and a repair when ``fix``): {ok, problems, restored}.
+def changes(before: dict[str, str], after: dict[str, str], names: list[str]) -> list[str]:
+    """For the log: "name: old -> new"."""
+    return [f"{n}: {before[n]} -> {after.get(n, '?')}" for n in names]
 
-    ``rate_due``: the unit is new to this run (or was away), so its rate is set as well."""
+
+def check(cfg: HydraConfig, fix: bool, cards: Path | None = None, rate_due: bool = False) -> dict:
+    """One look at the unit (and a repair when ``fix``): {ok, problems, restored, notes}.
+
+    ``rate_due``: the unit is new to this run (or was away), so its rate is set as well. Remembered
+    levels are put back then too, and whenever it forgot something else. A level that is off while
+    all the rest is right was changed by hand: that is only a note. ``soon``: its controls are not
+    there (yet), look again at once."""
     card = find_card(cards)
     if card is None:
         return {"ok": False, "problems": ["No Scarlett 16i16 is connected (check its power and USB cable)."], "restored": []}
     now = read_controls(card)
     if not now:
-        return {"ok": False, "problems": ["The 16i16's settings cannot be read. Is Focusrite 4th Gen FCP installed?"], "restored": []}
+        return {"ok": False, "problems": ["The 16i16's settings cannot be read. Is Focusrite 4th Gen FCP installed?"], "restored": [], "soon": True}
     if gone := missing(now):
-        return {"ok": False, "problems": [f"The 16i16 does not show '{gone[0]}'."], "restored": []}
+        return {"ok": False, "problems": [f"The 16i16 does not show '{gone[0]}'."], "restored": [], "soon": True}
     out_device = cfg.multichannel.device_id if cfg.multichannel.enabled else cfg.audio.device_id
     if interfaces.card_number(out_device) == card:
         return {"ok": False, "problems": ["Hydra on this box plays through the 16i16. Choose another output device here."], "restored": []}
-    restored, problems = differences(now), []
-    if fix and (restored or rate_due):
-        errors = restore(card, now, cfg.equipment_monitor.sample_rate if rate_due else None)
+    levels = cfg.equipment_monitor.levels
+    wrong, problems, restored, notes = differences(now), [], [], []
+    if fix and (wrong or rate_due):
+        names = [*wrong, *off_level(now, levels)]
+        errors = restore(card, now, cfg.equipment_monitor.sample_rate if rate_due else None, levels)
+        before, now = now, read_controls(card)
         if errors:
             problems.append(f"The settings could not be put back; outputs are off ({errors[0]}).")
-            restored = []
-        now = read_controls(card)
-    elif restored:
-        problems.append(f"{len(restored)} setting(s) are not as they should be, for example '{restored[0]}'.")
-        restored = []
+        else:
+            restored = changes(before, now, names)
+    elif wrong:
+        problems.append(f"{len(wrong)} setting(s) are not as they should be, for example '{wrong[0]}'.")
+    notes = level_text(now, levels)
     if now.get("Sync Status", "Locked") != "Locked":
         problems.append(_NO_CLOCK)
-    return {"ok": not problems, "problems": problems, "restored": restored}
+    return {"ok": not problems, "problems": problems, "restored": restored, "notes": notes}
+
+
+def log_look(tag: str, unit: str, res: dict, before: dict | None, arrived: bool) -> None:
+    """What the log should say about a look at the unit. ``arrived``: it was away, or Hydra just started."""
+    before = before or {}
+    if res["restored"]:
+        when = "after it was away or restarted" if arrived else "while it was running"
+        logger.warning("[%s] the %s had %d wrong setting(s) %s; put back: %s", tag, unit, len(res["restored"]), when, "; ".join(res["restored"]))
+    if res["problems"] and res["problems"] != before.get("problems"):
+        logger.warning("[%s] the %s: %s", tag, unit, " ".join(res["problems"]))
+    if res["ok"] and (arrived or not before.get("ok")):
+        logger.info("[%s] the %s is ready%s", tag, unit, "" if res["restored"] else ", it had kept all its settings")
+    if res.get("notes") and res["notes"] != before.get("notes"):
+        logger.warning("[%s] a level of the %s was changed at the unit: %s", tag, unit, "; ".join(res["notes"]))
 
 
 class Monitor:
@@ -177,7 +237,8 @@ class Monitor:
         fix = cfg.equipment_monitor.auto_restore if fix is None else fix
         rate = cfg.equipment_monitor.sample_rate
         async with self.lock:
-            res = await asyncio.to_thread(check, cfg, fix, None, self.rate_set != rate)
+            arrived = self.rate_set != rate
+            res = await asyncio.to_thread(check, cfg, fix, None, arrived)
         if res["ok"] or res["problems"] == [_NO_CLOCK]:
             self.rate_set = rate if fix else self.rate_set
         else:  # away or not repaired: a unit that was switched off starts at its own rate
@@ -185,15 +246,30 @@ class Monitor:
         if res["restored"]:
             self.restores += 1
             self.last_restore = datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
-            logger.warning("[monitor] the 16i16 had %d wrong setting(s), put back: %s", len(res["restored"]), ", ".join(res["restored"][:6]))
-        before = (self.result or {}).get("problems")
-        if res["problems"] != before:
-            if res["problems"]:
-                logger.warning("[monitor] %s", " ".join(res["problems"]))
-            else:
-                logger.info("[monitor] the 16i16 is ready")
+        log_look("monitor", "equipment-room 16i16", res, self.result, arrived and fix)
         self.result = res
         return res
+
+    async def remember(self, cfg: HydraConfig) -> dict[str, str]:
+        """The levels as they are now become the ones to put back."""
+        async with self.lock:
+            card = find_card()
+            now = await asyncio.to_thread(read_controls, card) if card is not None else {}
+        cfg.equipment_monitor.levels = {n: now[n] for n in LEVELS if n in now}
+        if cfg.equipment_monitor.levels:
+            logger.info("[monitor] levels of the equipment-room 16i16 saved by the user: %s", levels_line(cfg.equipment_monitor.levels))
+        return cfg.equipment_monitor.levels
+
+    async def put_levels_back(self, cfg: HydraConfig) -> list[str]:
+        async with self.lock:
+            card = find_card()
+            if card is None:
+                return ["The 16i16 is not connected."]
+            now = await asyncio.to_thread(read_controls, card)
+            text = level_text(now, cfg.equipment_monitor.levels)
+            errors = await asyncio.to_thread(_write, card, now, off_level(now, cfg.equipment_monitor.levels))
+        logger.info("[monitor] levels of the equipment-room 16i16 put back by the user: %s", "; ".join(errors or text) or "nothing had changed")
+        return errors
 
     def view(self) -> dict:
         return {**(self.result or {"ok": None, "problems": [], "restored": []}), "restores": self.restores, "last_restore": self.last_restore}
@@ -220,17 +296,19 @@ def test_running(state) -> bool:
 
 
 async def run(state) -> None:
-    """Check at the chosen interval for as long as Hydra runs."""
-    waited = 0.0
+    """Check at the chosen interval for as long as Hydra runs, and at once when the unit comes or goes."""
+    waited, there = 0.0, None
     while True:
         await asyncio.sleep(5)
         waited += 5
         try:
             cfg = state.config_store.get()
             if not active(cfg):
-                MONITOR.result = None
+                MONITOR.result, there = None, None
                 continue
-            if MONITOR.result is None or waited >= cfg.equipment_monitor.interval_s:
+            was, there = there, find_card() is not None
+            due = MONITOR.result is None or MONITOR.result.get("soon") or was != there
+            if due or waited >= cfg.equipment_monitor.interval_s:
                 waited = 0.0
                 await MONITOR.run_once(cfg, busy=test_running(state))
         except Exception:
