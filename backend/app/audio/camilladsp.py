@@ -24,7 +24,7 @@ from app.audio.alsa import (
 )
 from app.audio.eq import cdsp_biquad, compute_max_boost_db
 from app.audio.latency import chunk_frames, divisor
-from app.audio.native import build_tee_plugin
+from app.audio.native import build_cdsp_plugin, build_tee_plugin
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig, is_sub_receiver
 from app.system.os_tuning import CAMILLA_LOG_PATH, RUNTIME_DIR, ensure_runtime_dirs
 
@@ -1024,6 +1024,7 @@ class CamillaDSPManager:
         self.fast_tee = False  # asound.conf uses Hydra's tee plugin
         self._fast_tee_off = ""  # why it is not used although it was built
         self._fast_tee_said = ""
+        self._own_cdsp_said = ""
         # True during a mode change: whatever volume is asked for, the output stays silent.
         self.hold_mute = False
 
@@ -1159,6 +1160,17 @@ class CamillaDSPManager:
             f'-s "{self.statefile_path}" -o "{CAMILLA_LOG_PATH}" ]\n'
             "}\n"
         )
+        if has_alsa_cdsp():
+            own, why = build_cdsp_plugin(self.config_path.parent / "native")
+            if own is not None:
+                asound_body = f'pcm_type.cdsp {{ lib "{own}" }}\n' + asound_body
+            elif why != self._own_cdsp_said:
+                self._own_cdsp_said = why
+                logger.warning(
+                    "Hydra's own CamillaDSP plugin is not available (%s). Using the installed one: Qobuz is silent "
+                    "for 10 seconds between tracks with different sample rates.",
+                    why,
+                )
         global tee_pcm_written
         tee_pcm_written = dba_tee_config() is not None
         if tee_pcm_written:
