@@ -49,11 +49,40 @@ def test_setup_lines(tmp_path) -> None:
     cfg = _cfg(tmp_path)
     cfg.network.extra_networks = "10.8.0.0/24"
     cfg.dba.enabled, cfg.dba.rear_limiter_enabled = True, True
-    text = "\n".join(setup_lines(cfg, renderers={}, follower_timings=[("closet", TEXT)]))
+    cfg.home_assistant.enabled, cfg.home_assistant.token = True, "super-secret-token"
+    cfg.home_assistant.url = "http://ha.local:8123"
+    text = "\n".join(
+        setup_lines(
+            cfg,
+            renderers={},
+            follower_timings=[("closet", TEXT)],
+            follower_logs=[
+                ("closet (192.168.121.188:8000)", ["INFO monitor ready"]),
+                ("rear (192.168.121.112:8000)", "did not respond (timeout)"),
+            ],
+            folder=tmp_path,
+            recent_actions=["2026-12-28 04:40:00  PUT /api/v2/multichannel -> 200 (18 ms)"],
+        )
+    )
     assert "also allowed: 10.8.0.0/24" in text
     assert "line input: off" in text
+    assert "DSP profiles: off" in text
+    assert "MIMO-EQ: off" in text
+    assert "multichannel: off" in text
     assert "DBA rear limiter: on at -2.5 dB" in text
     assert "16i16 monitor: off" in text
+    assert "REW Sweeps: off" in text
+    assert "floor plan: none" in text
+    assert "Subwoofer Tuning: no saved session" in text
+    assert "AVR helper:" in text
+    assert "IR remote: disabled" in text
+    assert "Home Assistant: on" in text
+    assert "super-secret-token" not in text
+    assert "follower/slave log closet (192.168.121.188:8000) (last 1 lines):" in text
+    assert "INFO monitor ready" in text
+    assert "follower/slave log rear (192.168.121.112:8000): did not respond (timeout)" in text
+    assert "recent GUI actions (last 1, newest first):" in text
+    assert "PUT /api/v2/multichannel -> 200" in text
     assert f"follower closet: {TEXT}" in text
     assert "unavailable" not in text
     assert all(line.startswith("#") for line in text.splitlines())

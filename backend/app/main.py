@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -226,6 +228,7 @@ async def lifespan(app: FastAPI):
 
     app.state.config_store = config_store
     app.state.log_handler = log_handler
+    app.state.recent_actions = deque(maxlen=25)
     app.state.camilla = camilla
     app.state.pipeline = pipeline
     app.state.orchestrator = orchestrator
@@ -727,11 +730,29 @@ def _is_frontend_path(path: str) -> bool:
     return False
 
 
+_ACTION_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_IGNORED_ACTION_PREFIXES = ("/api/cluster/heartbeat", "/api/rew/link/hook")
+
+
 @app.middleware("http")
 async def _no_cache_frontend(request, call_next):
+    path = request.url.path
+    record = request.method in _ACTION_METHODS and path.startswith("/api/") and not path.startswith(_IGNORED_ACTION_PREFIXES)
+    started = time.monotonic() if record else 0.0
     response = await call_next(request)
-    if _is_frontend_path(request.url.path):
+    if _is_frontend_path(path):
         response.headers["Cache-Control"] = "no-store, must-revalidate"
+    if record:
+        try:
+            buf = getattr(app.state, "recent_actions", None)
+            if buf is None:
+                buf = app.state.recent_actions = deque(maxlen=25)
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            # Path only: never record query strings, request bodies, or headers (may hold tokens).
+            buf.append(f"{stamp}  {request.method} {path} -> {response.status_code} ({elapsed_ms} ms)")
+        except Exception:
+            pass
     return response
 
 

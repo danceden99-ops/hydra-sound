@@ -1316,6 +1316,50 @@ class ConfigStore:
                 "DBA config saved to disk (caller=%s, role=%s): %s", caller, new_role, "; ".join(changes)
             )
         self._saved_dba = new_dba
+        try:
+            import time as _time
+            from collections import deque as _deque
+
+            prev_dump = getattr(self, "_last_saved_dump", None)
+            new_dump = config.model_dump()
+            if prev_dump is not None:
+                _secrets = ("token", "password", "secret", "key", "auth", "cookie", "credential")
+                diffs: list[str] = []
+
+                def _walk(a, b, prefix: str = "") -> None:
+                    if len(diffs) >= 12 or a == b:
+                        return
+                    if isinstance(a, dict) and isinstance(b, dict):
+                        for k in sorted(set(a) | set(b)):
+                            path = f"{prefix}.{k}" if prefix else str(k)
+                            if any(s in k.lower() for s in _secrets):
+                                if a.get(k) != b.get(k):
+                                    diffs.append(f"{path}: <redacted>")
+                            else:
+                                _walk(a.get(k), b.get(k), path)
+                    elif isinstance(a, list) and isinstance(b, list):
+                        if len(a) != len(b):
+                            diffs.append(f"{prefix}: len {len(a)}->{len(b)}")
+                        else:
+                            for i, (x, y) in enumerate(zip(a, b)):
+                                _walk(x, y, f"{prefix}[{i}]")
+                    else:
+                        sa, sb = repr(a), repr(b)
+                        if len(sa) > 40:
+                            sa = sa[:37] + "..."
+                        if len(sb) > 40:
+                            sb = sb[:37] + "..."
+                        diffs.append(f"{prefix}: {sa}->{sb}")
+
+                _walk(prev_dump, new_dump)
+                if diffs:
+                    buf = getattr(self, "recent_diffs", None)
+                    if buf is None:
+                        buf = self.recent_diffs = _deque(maxlen=15)
+                    buf.append(f"{_time.strftime('%Y-%m-%d %H:%M:%S')}  " + "; ".join(diffs))
+            self._last_saved_dump = new_dump
+        except Exception:
+            pass
         from app.audio.profiles import hold_fixed_volume
 
         hold_fixed_volume(config)  # no settings write can move a fixed movie level
