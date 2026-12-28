@@ -1331,6 +1331,8 @@ class ConfigStore:
                         return
                     if isinstance(a, dict) and isinstance(b, dict):
                         for k in sorted(set(a) | set(b)):
+                            if k == "last_seen":
+                                continue
                             path = f"{prefix}.{k}" if prefix else str(k)
                             if any(s in k.lower() for s in _secrets):
                                 if a.get(k) != b.get(k):

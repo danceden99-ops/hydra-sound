@@ -28,7 +28,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _access(cfg: HydraConfig) -> list[str]:
-    own = ", ".join(str(n) for n in lan_guard.local_networks()) or "unknown"
+    own = ", ".join(dict.fromkeys(str(n) for n in lan_guard.local_networks())) or "unknown"
     return [f"web access: own networks {own}; also allowed: {cfg.network.extra_networks or 'none'}"]
 
 
@@ -206,7 +206,8 @@ def _rew_and_room(folder: Path | None, rew_link_state: dict | None) -> list[str]
         state = rew_link_state.get("state") or "-"
         url = rew_link_state.get("url") or "-"
         n = len(rew_link_state.get("sweeps") or [])
-        out.append(f"REW Sweeps: {on}; state={state}; url={url}; sweeps={n}")
+        err = f"; error={rew_link_state['error']}" if rew_link_state.get("error") else ""
+        out.append(f"REW Sweeps: {on}; state={state}; url={url}; sweeps={n}{err}")
     elif folder is not None:
         raw = _read_json(folder / "rew_link.json")
         if raw:
@@ -405,8 +406,8 @@ def _rate_agreement(cfg: HydraConfig) -> list[str]:
         rates["multichannel"] = int(cfg.multichannel.input_a_rate)
     if cfg.renderers.usb_input.enabled and cfg.renderers.usb_input.sample_rate:
         rates["line_input"] = int(cfg.renderers.usb_input.sample_rate)
-    if cfg.dba.enabled and cfg.dba.sample_rate:
-        rates["dba_aes67"] = int(cfg.dba.sample_rate)
+    if cfg.dba.enabled and cfg.dba.aes67_sample_rate:
+        rates["dba_aes67"] = int(cfg.dba.aes67_sample_rate)
     if cfg.equipment_monitor.enabled and cfg.equipment_monitor.sample_rate:
         rates["eq_monitor"] = int(cfg.equipment_monitor.sample_rate)
     if not rates:
@@ -440,7 +441,7 @@ def _camilla_live() -> list[str]:
     return []
 
 
-def _system_health_checks() -> list[str]:
+def _system_health_checks(cfg: HydraConfig | None = None) -> list[str]:
     """Best-effort Linux service states, throttling, USB resets, and link/multicast sanity."""
     import shutil
     import subprocess
@@ -459,6 +460,17 @@ def _system_health_checks() -> list[str]:
                 pass
         if states:
             out.append("services: " + ", ".join(states))
+        if cfg is not None and cfg.ptp.enabled:
+            ntp_on = []
+            for s in ("systemd-timesyncd", "chronyd", "ntpd"):
+                try:
+                    r = subprocess.run(["systemctl", "is-active", s], capture_output=True, text=True, timeout=1, check=False)
+                    if (r.stdout or "").strip() == "active":
+                        ntp_on.append(s)
+                except Exception:
+                    pass
+            if ntp_on:
+                out.append(f"WARNING: NTP also steering clock alongside PTP: {', '.join(ntp_on)}")
     try:
         from app.system.info import get_throttled
 
@@ -474,7 +486,7 @@ def _system_health_checks() -> list[str]:
                 hits = [
                     ln.strip()
                     for ln in r.stdout.splitlines()
-                    if any(k in ln.lower() for k in ("usb disconnect", "xhci", "under-voltage", "out of memory", "oom-kill"))
+                    if any(k in ln.lower() for k in ("usb disconnect", "reset high-speed", "reset super-speed", "under-voltage", "out of memory", "oom-kill"))
                 ][-5:]
                 if hits:
                     out.append(f"kernel alerts (last {len(hits)}):")
@@ -584,7 +596,7 @@ def setup_lines(
         ("REW & floor plan", lambda: _rew_and_room(folder, rew_link_state)),
         ("Subwoofer Tuning", lambda: _sub_tuning(folder, measure_info)),
         ("integrations", lambda: _integrations(cfg)),
-        ("system health", lambda: _system_health_checks()),
+        ("system health", lambda: _system_health_checks(cfg)),
         ("AES67 timing", lambda: _timing(renderers, follower_timings or [])),
         ("follower/slave health", lambda: _follower_health(follower_health)),
         ("follower/slave logs", lambda: _follower_logs(follower_logs)),

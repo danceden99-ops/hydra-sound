@@ -731,7 +731,12 @@ def _is_frontend_path(path: str) -> bool:
 
 
 _ACTION_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_IGNORED_ACTION_PREFIXES = ("/api/cluster/heartbeat", "/api/rew/link/hook")
+_IGNORED_ACTION_PREFIXES = (
+    "/api/cluster/heartbeat",
+    "/api/rew/link/hook",
+    "/api/internal/event",
+    "/api/kiosk/activity",
+)
 
 
 @app.middleware("http")

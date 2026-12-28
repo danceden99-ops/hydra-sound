@@ -118,8 +118,14 @@ def build_log_header(
         lines.append("# audio_devices:")
         for d in pb_devs:
             if d.device_type == "usb":
+                mixers = list(d.mixers or [])
+                if len(mixers) > 12:
+                    sample = ", ".join(mixers[:8])
+                    mix_txt = f"{len(mixers)} controls (e.g. {sample}, ...)"
+                else:
+                    mix_txt = repr(mixers)
                 lines.append(
-                    f"#   playback: {d.id} | {d.name} | type={d.device_type} | mixers={d.mixers}"
+                    f"#   playback: {d.id} | {d.name} | type={d.device_type} | mixers={mix_txt}"
                 )
         for c in cap_devs:
             lines.append(

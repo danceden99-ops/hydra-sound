@@ -1245,7 +1245,7 @@ async def _fetch_peer_logs(cfg: HydraConfig, tail: int = 10) -> tuple[list[tuple
             async with httpx.AsyncClient(timeout=2.0) as client:
                 res_log, res_st = await asyncio.gather(
                     client.get(f"http://{ip}:{port}/api/system/logs", params={"limit": tail}),
-                    client.get(f"http://{ip}:{port}/api/system/info"),
+                    client.get(f"http://{ip}:{port}/api/status"),
                     return_exceptions=True,
                 )
                 if isinstance(res_log, httpx.Response):
@@ -1258,16 +1258,24 @@ async def _fetch_peer_logs(cfg: HydraConfig, tail: int = 10) -> tuple[list[tuple
                 elif isinstance(res_log, httpx.TimeoutException):
                     log_entry = "did not respond (timeout)"
                 if isinstance(res_st, httpx.Response) and res_st.status_code == 200:
-                    info = res_st.json()
-                    if isinstance(info, dict):
+                    st = res_st.json()
+                    h = st.get("health") if isinstance(st, dict) else None
+                    if isinstance(h, dict):
                         bits = []
-                        if info.get("uptime"):
-                            bits.append(f"uptime={info['uptime']}")
-                        if info.get("memory_percent") is not None:
-                            bits.append(f"ram={info['memory_percent']}%")
-                        if info.get("throttled"):
-                            bits.append(f"throttled={info['throttled']}")
+                        if h.get("overall"):
+                            ov = h["overall"]
+                            bits.append(f"health={ov.get('status') if isinstance(ov, dict) else ov}")
+                        if h.get("cpu_percent") is not None:
+                            bits.append(f"cpu={h['cpu_percent']}%")
+                        if h.get("temperature_c") is not None:
+                            bits.append(f"temp={h['temperature_c']}C")
+                        if h.get("throttled"):
+                            bits.append(f"throttled={h['throttled']}")
                         health_entry = ", ".join(bits) or "online"
+                    else:
+                        health_entry = "online"
+                elif isinstance(res_st, httpx.Response):
+                    health_entry = f"did not respond (HTTP {res_st.status_code})"
                 elif isinstance(res_st, httpx.TimeoutException):
                     health_entry = "did not respond (timeout)"
         except Exception:
