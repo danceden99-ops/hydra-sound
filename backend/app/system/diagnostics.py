@@ -66,6 +66,10 @@ XRUN_DETAIL_CONTEXT = 4  # CamillaDSP lines shown before the XRUN line
 XRUN_DETAIL_MAX = 3  # XRUN lines explained per poll, so a storm cannot flood the log
 _LOG_TIME_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
 _last_drain_at: datetime | None = None
+# An underrun this soon after the player started draining, in a CamillaDSP that had been playing
+# for a while, is the old track running out before a sample-rate change: not a dropout.
+TRACK_END_WINDOW_S = 1.0
+TRACK_END_MIN_RUNNING_S = 5.0
 
 
 def note_player_drain() -> None:
@@ -73,6 +77,14 @@ def note_player_drain() -> None:
     global _last_drain_at
     # Local wall-clock time without a zone, like CamillaDSP's log lines.
     _last_drain_at = datetime.now(UTC).astimezone().replace(tzinfo=None)
+
+
+def _is_track_end(started: datetime | None, at: datetime | None) -> bool:
+    if not started or not at or not _last_drain_at:
+        return False
+    since_drain = (at - _last_drain_at).total_seconds()
+    running = (at - started).total_seconds()
+    return 0 <= since_drain <= TRACK_END_WINDOW_S and running >= TRACK_END_MIN_RUNNING_S
 
 
 def _log_time(line: str) -> datetime | None:
@@ -119,18 +131,30 @@ class CamillaLogWatcher:
             text = chunk.decode("utf-8", errors="replace")
             lines = text.splitlines()
             found = [i for i, ln in enumerate(lines) if is_xrun_line(ln)]
-            XRUNS.record("camilladsp", len(found))
-            if found:
-                self._explain(lines, found)
+            if not found:
+                return
+            started = self._started_at()
+            counted = []
+            for i in found:
+                if _is_track_end(started, _log_time(lines[i])):
+                    logger.info("End-of-track underrun in CamillaDSP (not counted): %s", lines[i][:300])
+                else:
+                    counted.append(i)
+            XRUNS.record("camilladsp", len(counted))
+            if counted:
+                self._explain(lines, counted, started)
 
-    def _explain(self, lines: list[str], found: list[int]) -> None:
-        """Log what CamillaDSP wrote, and when, so a counted XRUN can be judged later."""
+    def _started_at(self) -> datetime | None:
+        """When this CamillaDSP started: the time on the first line of its log."""
         try:
             with self.path.open("rb") as fh:
                 head = fh.readline(500).decode("utf-8", errors="replace")
         except OSError:
-            head = ""
-        started = _log_time(head)
+            return None
+        return _log_time(head)
+
+    def _explain(self, lines: list[str], found: list[int], started: datetime | None) -> None:
+        """Log what CamillaDSP wrote, and when, so a counted XRUN can be judged later."""
         for i in found[:XRUN_DETAIL_MAX]:
             at = _log_time(lines[i])
             age = f"{(at - started).total_seconds():.2f} s" if at and started else "unknown"
