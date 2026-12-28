@@ -455,6 +455,8 @@ def _system_health_checks(cfg: HydraConfig | None = None) -> list[str]:
     import shutil
     import subprocess
 
+    from app.network.ptp import wanted_role
+
     out: list[str] = []
     if shutil.which("systemctl"):
         svcs = ("hydrasound", "fcp-server", "ptp4l", "phc2sys", "bluealsa")
@@ -469,7 +471,8 @@ def _system_health_checks(cfg: HydraConfig | None = None) -> list[str]:
                 pass
         if states:
             out.append("services: " + ", ".join(states))
-        if cfg is not None and cfg.ptp.enabled:
+        # On the PTP master NTP is meant to run: PTP takes its time from the system clock there.
+        if cfg is not None and cfg.ptp.enabled and wanted_role(cfg) != "master":
             ntp_on = []
             for s in ("systemd-timesyncd", "chronyd", "ntpd"):
                 try:

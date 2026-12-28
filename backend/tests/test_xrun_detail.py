@@ -2,6 +2,7 @@ import logging
 from datetime import datetime
 
 import pytest
+from app.renderers.base import child_log_level
 from app.system import diagnostics
 
 
@@ -49,3 +50,18 @@ def test_the_old_track_running_out_is_not_counted(tmp_path, monkeypatch, started
     watcher.poll()
     assert diagnostics.XRUNS.snapshot()["total"] == counted
     diagnostics.XRUNS.reset()
+
+
+@pytest.mark.parametrize(
+    ("line", "level"),
+    [
+        ("2026-12-28 09:41:08.217 INFO  pibuz::qconnect [QConnect] connecting", logging.INFO),
+        ('time="2026-12-28T09:41:08Z" level=info msg="ready"', logging.INFO),
+        ("2026-12-28 09:41:08.217 WARN  qbz_player::player [Audio] thin margin", logging.WARNING),
+        ("2026-12-28 09:41:08.217 ERROR qbz_player::player INFO lost", logging.WARNING),
+        ("CDSP Plugin ERROR: XRUN OCCURRED!", logging.WARNING),
+        ("Something went wrong", logging.WARNING),
+    ],
+)
+def test_a_players_information_lines_are_not_warnings(line, level):
+    assert child_log_level(line) == level

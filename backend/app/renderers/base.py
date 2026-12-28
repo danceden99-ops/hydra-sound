@@ -30,6 +30,17 @@ def truncate_log_line(line: str, limit: int = MAX_LOG_LINE) -> str:
     return f"{line[:limit]} ... [+{len(line) - limit} chars truncated]"
 
 
+# A child's own "this is only information" mark: "2026-12-28 09:41:08.217 INFO  ..." or "level=info".
+_CHILD_INFO_RE = re.compile(
+    r"^\d{4}-\d\d-\d\d[ T][\d:.]+(?:Z|[+-]\d\d:?\d\d)?\s+(?:TRACE|DEBUG|INFO)\s|\blevel=(?:trace|debug|info)\b"
+)
+
+
+def child_log_level(line: str) -> int:
+    """The level a renderer's output line is logged at: WARNING unless the line says it is less."""
+    return logging.INFO if _CHILD_INFO_RE.search(line) else logging.WARNING
+
+
 @dataclass
 class RendererMetadata:
     id: str
@@ -49,6 +60,7 @@ class RendererAdapter(ABC):
     def __init__(self) -> None:
         self._proc: subprocess.Popen | None = None
         self._repeat_key = ""
+        self._repeat_level = logging.WARNING
         self._repeat_start = 0.0
         self._repeat_count = 0
         self._failure_times: list[float] = []
@@ -141,7 +153,7 @@ class RendererAdapter(ABC):
                     if self._is_output_failure(clean):
                         self._note_output_failure(proc)
                     if self._should_log_line(clean) and self._allow_repeat(clean):
-                        logger.warning("[%s] %s", self.meta.id, truncate_log_line(clean))
+                        logger.log(child_log_level(clean), "[%s] %s", self.meta.id, truncate_log_line(clean))
         except Exception:
             pass
         if not self._stopping and self._proc is proc and self._last_cfg is not None:
@@ -178,6 +190,7 @@ class RendererAdapter(ABC):
         if key != self._repeat_key or now - self._repeat_start > self.REPEAT_WINDOW_S:
             self._flush_repeats()
             self._repeat_key = key
+            self._repeat_level = child_log_level(line)
             self._repeat_start = now
             self._repeat_count = 0
         self._repeat_count += 1
@@ -186,8 +199,8 @@ class RendererAdapter(ABC):
     def _flush_repeats(self) -> None:
         extra = self._repeat_count - self.REPEAT_FREE
         if extra > 0:
-            logger.warning(
-                "[%s] last message repeated %d more times (suppressed).", self.meta.id, extra
+            logger.log(
+                self._repeat_level, "[%s] last message repeated %d more times (suppressed).", self.meta.id, extra
             )
         self._repeat_count = 0
 

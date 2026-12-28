@@ -82,7 +82,7 @@ def _processes() -> list[str]:
 
 
 def _ptp_section(cfg: HydraConfig) -> list[str]:
-    from app.network.ptp import _find_bin, resolve_ptp_interface
+    from app.network.ptp import _find_bin, resolve_ptp_interface, wanted_role
 
     iface = resolve_ptp_interface(cfg.ptp.interface)
     lines = [f"ptp: enabled={cfg.ptp.enabled} configured_iface={cfg.ptp.interface} resolved_iface={iface} domain={cfg.ptp.domain}"]
@@ -92,7 +92,10 @@ def _ptp_section(cfg: HydraConfig) -> list[str]:
                 lines.append(f"{d / conf}:")
                 lines += [f"  {ln}" for ln in _read(d / conf)]
                 break
-    lines.append(f"NTP services also steering the clock: {_time_services()}")
+    if wanted_role(cfg) == "master":
+        lines.append(f"NTP services setting the system clock (expected on the PTP master): {_time_services()}")
+    else:
+        lines.append(f"NTP services also steering the clock: {_time_services()}")
     pmc = _find_bin("pmc")
     if pmc:
         for table in ("TIME_PROPERTIES_DATA_SET", "TIME_STATUS_NP", "PARENT_DATA_SET", "CURRENT_DATA_SET"):
