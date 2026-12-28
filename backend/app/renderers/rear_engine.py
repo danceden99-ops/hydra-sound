@@ -26,6 +26,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import json
+import math
 import os
 import re
 import select
@@ -61,6 +62,7 @@ FEED_CHUNKS = 1.5  # CamillaDSP pauses the DAC after two chunk times without aud
 QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
 LATE_WINDOW_S = 10.0  # audio arrives too late in this many half seconds of these ten: do something about it
 LATE_TIMES = 4
+GAP_LINES = 5  # gaps in the received audio described one by one, per report
 DRY_MEMORY_S = 60.0  # after this long without a dropout smaller blocks may be tried again
 SETTLE_S = 0.4  # the start of a stream (DAC buffers still filling) does not count as late
 
@@ -267,6 +269,12 @@ def _rtp(data: bytes) -> tuple[int, int, int] | None:
     return int.from_bytes(data[4:8], "big"), data[1] & 0x7F, off
 
 
+def _peak_db(pcm: np.ndarray) -> float:
+    """The loudest sample, in dB below full scale (-200 for digital silence)."""
+    peak = int(np.abs(pcm.astype(np.int64)).max()) if len(pcm) else 0
+    return round(20 * math.log10(peak / 2**31), 1) if peak else -200.0
+
+
 def unwrap(value: int, near: int) -> int:
     d = (value - near) & 0xFFFFFFFF
     return near + (d - (1 << 32) if d >= 1 << 31 else d)
@@ -321,6 +329,8 @@ class Engine:
         self.ts_ref = ((self.origin_ns * cfg.rate) // 1_000_000_000) & 0xFFFFFFFF
         self.last_rx = 0.0
         self.reports = 0
+        self.last_seq: int | None = None  # RTP packet number of the newest packet
+        self.last_pcm = np.zeros((0, 2), dtype=np.int32)  # the audio that came last
         self.wrong_clock: float | None = None  # seconds the sender's clock is away from ours
         self.checked_reports = False
         self.least_slack = 1.0
@@ -335,7 +345,7 @@ class Engine:
         return (self._clock_ns() - self.origin_ns) / 1e9
 
     def _new_stats(self) -> None:
-        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": [], "wait": 0.0, "pauses": 0}
+        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": [], "wait": 0.0, "pauses": 0, "gaps": 0}
         self.clock_mark = self._clock_pair()
 
     def _clock_pair(self) -> tuple[int, int]:
@@ -367,14 +377,14 @@ class Engine:
 
     def _receive(self, rtp: socket.socket, rtcp: socket.socket) -> None:
         run: list[bytes] = []
-        run_ts = run_end = 0
+        run_ts = run_end = run_missing = 0
         frame = self.cfg.channels * self.cfg.bits // 8
         now = self.now()
 
         def store() -> None:
             nonlocal run
             if run:
-                self._store(run_ts, b"".join(run), now)
+                self._store(run_ts, b"".join(run), now, run_missing)
                 run = []
 
         while True:
@@ -392,10 +402,17 @@ class Engine:
                 continue
             ts = unwrap(head[0] - self.ts_ref, run_end if run else self.ring.end if self.streaming else self._ts_now(now))
             self.st["packets"] += 1
+            # the packet numbers tell audio lost on the way from audio the sender never sent
+            seq = int.from_bytes(data[2:4], "big")
+            missing = 0 if self.last_seq is None else (seq - self.last_seq - 1) & 0xFFFF
+            if missing < 0x8000:  # else: a packet that was overtaken
+                self.last_seq = seq
+            else:
+                missing = 0
             if run and ts != run_end:
                 store()
             if not run:
-                run_ts = ts
+                run_ts, run_missing = ts, missing
             run.append(payload)
             run_end = ts + len(payload) // frame
         store()
@@ -422,7 +439,7 @@ class Engine:
         """The timestamp a PTP-stamped stream carries at ``now``."""
         return int(now * self.cfg.rate)
 
-    def _store(self, ts: int, payload: bytes, now: float) -> None:
+    def _store(self, ts: int, payload: bytes, now: float, missing: int = 0) -> None:
         pcm = decode(payload, self.cfg.bits, self.cfg.channels, self.cfg.channel_offset)
         jump = ts - self.ring.end
         if not self.streaming or abs(jump) > self.cfg.rate // 5:
@@ -445,6 +462,17 @@ class Engine:
             self.on_time_since = now
         elif jump > 0:
             self.st["lost"] += jump
+            self.st["gaps"] += 1
+            if self.st["gaps"] <= GAP_LINES:
+                edge = self.cfg.rate // 50  # 20 ms on each side of the gap
+                self.emit(
+                    ev="gap",
+                    ms=round(jump * 1000 / self.cfg.rate, 1),
+                    packets_lost=missing,
+                    before_db=_peak_db(self.last_pcm[-edge:]),
+                    after_db=_peak_db(pcm[:edge]),
+                )
+        self.last_pcm = pcm
         if self.pos is not None and now - self.stream_t0 > SETTLE_S:
             slack = (ts - self.pos) / self.cfg.rate
             if self.st["slack"] is None or slack < self.st["slack"]:

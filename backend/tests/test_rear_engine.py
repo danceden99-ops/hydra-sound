@@ -625,3 +625,39 @@ def test_a_busy_moment_costs_only_that_moment(tmp_path, chunk, stalls) -> None:
     if min(stalled) > MACHINE_STALL_S:
         pytest.skip(f"this machine stood still for up to {max(stalled) * 1000:.0f} ms during every try")
     raise error
+
+
+@pytest.mark.parametrize(("seq_step", "lost"), [(1, 0), (41, 40)])
+def test_a_gap_says_whether_packets_were_lost_or_never_sent(seq_step, lost) -> None:
+    events: list = []
+    eng = _engine(events)
+
+    def packet(seq: int, ts: int, value: int) -> bytes:
+        sample = value.to_bytes(3, "big", signed=True)
+        return struct.pack("!BBHII", 0x80, 96, seq & 0xFFFF, ts & 0xFFFFFFFF, 1) + sample * 2 * 960
+
+    class Sock:
+        def __init__(self, packets=()) -> None:
+            self.packets = list(packets)
+
+        def recvfrom(self, _n):
+            if not self.packets:
+                raise BlockingIOError
+            return self.packets.pop(0), ("192.0.2.1", 5004)
+
+    ts, gap = eng._ts_now(eng.now()), RATE // 10
+    first = packet(65535, ts, 0)
+    second = packet(65535 + seq_step, ts + 960 + gap, 1 << 22)  # 100 ms later, half of full scale
+    eng._receive(Sock([first, second]), Sock())
+    gaps = [e for e in events if e["ev"] == "gap"]
+    assert gaps == [{"ev": "gap", "ms": 100.0, "packets_lost": lost, "before_db": -200.0, "after_db": -6.0}]
+
+
+def test_gap_line_in_the_log(caplog) -> None:
+    receiver = rear_receiver.RearReceiver.__new__(rear_receiver.RearReceiver)
+    receiver.name = "rear"
+    with caplog.at_level("INFO"):
+        receiver._handle({"ev": "gap", "ms": 186.0, "packets_lost": 0, "before_db": -200.0, "after_db": -12.3})
+    assert "rear audio gap: 186.0 ms missing; no packet was lost" in caplog.text
+    assert "just before silence, just after -12.3 dBFS" in caplog.text
+    assert caplog.records[-1].levelname == "INFO"

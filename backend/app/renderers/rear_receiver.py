@@ -54,6 +54,10 @@ def start_chunk(rate: int) -> int:
     return 512 if rate <= 48000 else 1024 if rate <= 96000 else 2048
 
 
+def _level(db: float) -> str:
+    return "silence" if db <= -100 else f"{db:.1f} dBFS"
+
+
 def _jump_note(ev: dict) -> str:
     """Where a jump may come from: each side's timing noise, and how hard PTP is pushing this box's clock."""
     if "front_noise_ms" not in ev:
@@ -222,6 +226,17 @@ class RearReceiver:
             self.streaming = False
             self.timing = {}
             self.on_event("end")
+        elif kind == "gap":
+            lost = ev["packets_lost"]
+            logger.log(
+                logging.WARNING if lost else logging.INFO,
+                "[aes67] %s audio gap: %.1f ms missing; %s; peak level just before %s, just after %s",
+                self.name,
+                ev["ms"],
+                f"{lost} packet(s) lost on the way" if lost else "no packet was lost: the sender sent nothing for that time",
+                _level(ev["before_db"]),
+                _level(ev["after_db"]),
+            )
         elif kind == "dac":
             self._dsp_failures = 0
             logger.info(
