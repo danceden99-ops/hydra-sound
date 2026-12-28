@@ -8,7 +8,9 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -503,3 +505,78 @@ def test_the_queue_is_whole_chunks() -> None:
         for buffer in (0, chunk, 2 * chunk, 4 * chunk, 4608, 5000, 32768):
             eng.dac_buffer = buffer
             assert eng.queue >= chunk and eng.queue % chunk == 0
+
+
+# ------------------------------------------------------------------ CamillaDSP pauses the DAC when no audio comes
+
+
+def _ramp(ts: int, n: int) -> bytes:
+    """Every sample says which one it is."""
+    return np.repeat((np.arange(ts, ts + n) % (1 << 22)).astype(">u4"), 2).view(np.uint8).reshape(-1, 4)[:, 1:].tobytes()
+
+
+def _played_wrong(log: str, origin: float, lead: float) -> list[tuple[float, float]]:
+    """(when, error in ms) of every block the DAC played."""
+    out, runs, blocks = [], [], []
+    for line in Path(log).read_text().splitlines():
+        kind, *rest = line.split()
+        if kind == "start":
+            runs.append([int(rest[0]), float(rest[1]), None])
+        elif kind == "stop":
+            runs[-1][2] = int(rest[0])
+        else:
+            blocks.append((int(rest[0]), int(rest[1]) >> 8, len(runs), float(rest[2])))
+    for at, value, run, handed in blocks:
+        for start, t, end in runs[max(0, run - 2) : run + 2]:
+            if value > 0 and at >= start and (end is None or at < end) and t <= handed + 0.2:
+                when = t + (at - start) / RATE - origin
+                off = ((when - lead - 0.003) * RATE - value + (1 << 21)) % (1 << 22) - (1 << 21)
+                out.append((when, off / RATE * 1000))
+                break
+    return out
+
+
+@pytest.mark.parametrize(("chunk", "stalls"), [(1024, {4.0: 0.015, 5.5: 0.03, 7.0: 0.045}), (1024, {4.0: 0.12}), (2048, {4.0: 0.03, 5.5: 0.06})])
+def test_a_busy_moment_costs_only_that_moment(tmp_path, monkeypatch, chunk, stalls) -> None:
+    """The ODROID stands still for a few hundredths of a second now and then. CamillaDSP then pauses the DAC. This was
+    taken for a dropout with counters that start again, and cost two seconds and often a chain of more dropouts."""
+
+    import fake_camilla
+
+    state, config = str(tmp_path / "dac"), tmp_path / "c.yml"
+    config.write_text(f"devices:\n  samplerate: {RATE}\n  chunksize: {chunk}\n  target_level: {chunk}\n")
+    monkeypatch.setattr(rear_engine, "read_dac_status", lambda _dev: fake_camilla.status(state))
+    events, lead, rate = [], 0.080, RATE
+    command = [sys.executable, fake_camilla.__file__, state, str(config)]
+    e = Engine(EngineConfig(group="", port=1, rate=rate, bits=24, channels=2, device="hw:9", camilla=command, chunk=chunk), emit=lambda **ev: events.append(ev), clock_ns=time.monotonic_ns)
+    e.parent = os.getppid()
+    e.next_adapt = e.next_report = e.next_level = e.stream_t0 = 0.0
+    origin, began, todo = time.monotonic() - e.now(), e.now() + 0.8, dict(stalls)
+    sent = reported = int(began * rate)
+
+    def receive(*_a) -> None:
+        nonlocal sent, reported
+        now = e.now()
+        while sent + 960 <= now * rate:
+            e._store(sent, _ramp(sent, 960), now)
+            sent += 960
+        if e.streaming and sent - reported > rate // 5:
+            reported = sent
+            e.reports += 1
+            e.front.add(sent, sent / rate + lead)
+        for at in [at for at in todo if now >= at]:
+            time.sleep(todo.pop(at))
+
+    real = rear_engine.select.select
+    monkeypatch.setattr(rear_engine.select, "select", lambda r, w, x, t: (time.sleep(min(t, 0.004)), ([1], [], []))[1] if r else real(r, w, x, t))
+    e._receive = receive
+    threading.Timer(9.0, lambda: setattr(e, "stop", True)).start()
+    why = e._run_dsp([None])
+    e._kill_dsp()
+    assert why == "" and not todo
+    assert not [x for x in events if x["ev"] in ("xrun", "blocks", "dsp_stopped", "note")], events
+    assert e.pauses <= len(stalls)
+    wrong = _played_wrong(state + ".log", origin, lead)
+    after = [t for t in stalls if t]
+    bad = [(round(t, 3), round(off, 2)) for t, off in wrong if t > 3 and abs(off) > 0.5 and not any(-0.05 < t - s < stalls[s] + 0.25 for s in after)]
+    assert len(wrong) > 7 * rate / chunk and not bad, bad[:10]

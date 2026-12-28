@@ -7,6 +7,8 @@ brim, which made the rear play about half a second late. Here nothing fills up b
 
 * CamillaDSP and the DAC run all the time, fed with silence between streams, so nothing has to be
   opened when music starts;
+* CamillaDSP is never left without audio for long: after two chunk times it pauses the DAC. If that
+  happens all the same, playing goes on from where the DAC stood;
 * only three CamillaDSP chunks are ever handed over ahead of the DAC, paced by the DAC's own
   position (``/proc/asound/.../status``);
 * which sample to hand over is decided by time, not by arrival. The Master sends RTCP sender
@@ -22,6 +24,7 @@ helper. Start it with one JSON argument (see ``EngineConfig``); it prints one JS
 from __future__ import annotations
 
 import ctypes
+import gc
 import json
 import os
 import re
@@ -54,6 +57,7 @@ REPORT_S = 10.0
 MAX_EXTRA_S = 0.3
 MIN_CHUNK, MAX_CHUNK = 256, 2048  # MIN_CHUNK halves at 48 kHz and below: the same time
 NO_REPORT_S = 5.0  # a subwoofer receiver needs the sender's play-time reports within this time
+FEED_CHUNKS = 1.5  # CamillaDSP pauses the DAC after two chunk times without audio; never wait longer than this
 QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
 LATE_WINDOW_S = 10.0  # audio arrives too late in this many half seconds of these ten: do something about it
 LATE_TIMES = 4
@@ -268,6 +272,17 @@ def unwrap(value: int, near: int) -> int:
     return near + (d - (1 << 32) if d >= 1 << 31 else d)
 
 
+def _stay_ready() -> None:
+    """Nothing may hold this program up for long: keep it in memory, and no clean-up rounds of Python's."""
+    try:
+        ctypes.CDLL(None).mlockall(1)  # MCL_CURRENT
+    except (OSError, AttributeError):
+        pass
+    gc.collect()
+    gc.freeze()
+    gc.disable()
+
+
 def _child_setup() -> None:
     """In the CamillaDSP child: die with the engine, run ahead of ordinary programs."""
     ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
@@ -293,6 +308,8 @@ class Engine:
         self.chunk_floor = self.least_chunk  # raised for a while when the DAC ran dry with a smaller one
         self.xruns: deque[float] = deque()  # dropouts while playing
         self.idle_xruns: deque[float] = deque()  # and while waiting for audio, e.g. while the box starts
+        self.held = False  # the DAC was paused just now
+        self.pauses = 0  # CamillaDSP paused the DAC, because this program did not hand over audio in time
         self.start_chunk = cfg.chunk
         self.dac_buffer = 0  # frames, known once the DAC runs
         self.switch_to = 0  # chunk size to restart CamillaDSP with
@@ -305,6 +322,7 @@ class Engine:
         self.reports = 0
         self.wrong_clock: float | None = None  # seconds the sender's clock is away from ours
         self.checked_reports = False
+        self.least_slack = 1.0
         self.late_now, self.slack_now = 0, 0.0  # frames too late, and the worst spare time, since the last look
         self.late_marks: deque[float] = deque()  # when audio arrived too late
         self.on_time_since = 0.0
@@ -316,7 +334,7 @@ class Engine:
         return (self._clock_ns() - self.origin_ns) / 1e9
 
     def _new_stats(self) -> None:
-        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": []}
+        self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": [], "wait": 0.0, "pauses": 0}
         self.clock_mark = self._clock_pair()
 
     def _clock_pair(self) -> tuple[int, int]:
@@ -452,7 +470,10 @@ class Engine:
             return bytes(n * 8)
         want = self._wanted(t_out)
         err = 0.0 if self.pos is None else (want - self.pos) / self.cfg.rate
-        if self.pos is None or abs(err) > (SNAP_S if t_out - self.stream_t0 > START_S else START_SNAP_S):
+        limit = START_SNAP_S if t_out - self.stream_t0 <= START_S else SNAP_S
+        if self.held:  # there is a break in the sound already: go to the right place at once, not gliding
+            limit, self.held = 0.0, False
+        if self.pos is None or abs(err) > limit:
             if self.pos is not None:
                 self.st["snaps"] += 1
                 self.st["jumped"].append(round(err * 1000, 2))
@@ -501,6 +522,12 @@ class Engine:
             return
         self.extra = min(MAX_EXTRA_S, self.extra + 0.004 - slack)
         self.emit(ev="late", extra_ms=round(self.extra * 1000, 1))
+
+    def _time_for_larger(self) -> bool:
+        """Blocks twice as large play from a queue twice as long. Without that much time to spare the audio would
+        come too late for it, and that is a hole in the sound as well."""
+        slack = [s for s in (self.st["slack"], self.least_slack if self.streaming else None) if s is not None]
+        return min(slack, default=1.0) > QUEUE_CHUNKS * self.cfg.chunk / self.cfg.rate + 0.002
 
     @property
     def queue(self) -> int:
@@ -565,6 +592,8 @@ class Engine:
             front_refused=front_refused,
             dac_refused=dac_refused,
             clock_ppm=self._clock_ppm(),
+            pauses=self.st["pauses"],
+            wait_ms=round(self.st["wait"] * 1000, 1),
         )
         self._new_stats()
 
@@ -619,6 +648,8 @@ class Engine:
         trigger = ""
         wrote_at = 0.0  # when the last block was handed over
         slip: list[int] = []
+        stood = 0  # its value when the DAC stood still after a dropout
+        last_appl = 0  # the DAC's counter of handed over frames, as last seen
         opened = time.monotonic()
         self.dac.reset()
         self.dac_buffer = 0
@@ -637,8 +668,10 @@ class Engine:
                 zero = written
                 written += self.queue
                 self.dac.reset()
+                last_appl = 0
                 state = "wait"
                 opened = time.monotonic()
+                wrote_at = self.now()
             if now >= next_status or state != "run":
                 next_status = now + 0.013
                 t1 = self.now()
@@ -650,11 +683,23 @@ class Engine:
                         trigger = dac.trigger_time
                         state = "run"
                         self.dac_buffer = max(dac.buffer_size, 2 * cfg.chunk)
+                        if dac.appl_ptr >= stood > MAX_CHUNK * 8:
+                            zero -= stood  # it was only held, not prepared again: its counter went on
                         self.emit(ev="dac", rate=dac.rate, period=dac.period_size, buffer=dac.buffer_size)
                         if dac.rate and dac.rate != cfg.rate:
                             return f"the DAC runs at {dac.rate} Hz instead of {cfg.rate} Hz"
                     elif time.monotonic() - opened > 8.0:
                         return "the DAC did not start"
+                elif dac is not None and dac.appl_ptr >= last_appl > 0 and (dac.state == "PAUSED" or (dac.running and dac.trigger_time != trigger)):
+                    # CamillaDSP got no audio for two chunk times and paused the DAC. Nothing is lost and its
+                    # counters go on, so only its clock has moved. The next audio starts it again.
+                    if dac.running:
+                        trigger = dac.trigger_time
+                        self.dac.reset()
+                        slip.clear()
+                        self.held = True
+                        self.pauses += 1
+                        self.st["pauses"] += 1
                 elif dac is None or not dac.running or dac.trigger_time != trigger:
                     # The DAC ran dry. Let everything in flight drain, then start again from a known point.
                     self.emit(ev="xrun")
@@ -664,7 +709,7 @@ class Engine:
                     runs.append(now)
                     while now - runs[0] > 60.0:
                         runs.popleft()
-                    if len(runs) >= limit and cfg.chunk < MAX_CHUNK:
+                    if len(runs) >= limit and cfg.chunk < MAX_CHUNK and self._time_for_larger():
                         self.idle_xruns.clear()
                         self.xruns = deque([now])
                         self.chunk_floor = self.switch_to = cfg.chunk * 2
@@ -674,10 +719,13 @@ class Engine:
                         return "CamillaDSP does not take audio"
                     written += (cfg.chunk - part) % cfg.chunk
                     self._drain(cfg)
-                    trigger = getattr(read_dac_status(cfg.device), "trigger_time", trigger)
+                    dac = read_dac_status(cfg.device)
+                    trigger, stood = (dac.trigger_time, dac.appl_ptr) if dac is not None else (trigger, 0)
                     state = "prime"
                     continue
-                if state == "run" and dac is not None and t2 - t1 < 0.002:
+                if dac is not None and state == "run":
+                    last_appl = dac.appl_ptr
+                if state == "run" and dac is not None and dac.running and (t2 - t1 < 0.002 or not self.dac.ready):
                     self.dac.add(dac.played, (t1 + t2) / 2)
                     # Cross-check the bookkeeping: between blocks CamillaDSP holds nothing, everything
                     # must have reached the DAC (its buffer is never full, because ``queue`` is a chunk
@@ -692,13 +740,29 @@ class Engine:
                                 self.emit(ev="note", text=f"lined up again: the DAC got {-by:+d} frames more than were sent to CamillaDSP")
                             slip.clear()
             wait = 0.005
-            if state == "run":
+            gap = self.now() - wrote_at
+            if state == "wait" and gap >= FEED_CHUNKS * cfg.chunk / cfg.rate and written - zero < self.queue + 2 * cfg.chunk:
+                # The DAC takes a moment to start. Without audio meanwhile, CamillaDSP would pause it at once.
+                if not self._write(bytes(cfg.chunk * 8)):
+                    return "CamillaDSP does not take audio"
+                written += cfg.chunk
+                wrote_at = self.now()
+            if state == "run" and not self.dac.ready:
+                wait = 0.002  # it was paused just now: wait for its new position
+                if gap >= cfg.chunk / cfg.rate:
+                    if not self._write(self._next_block(self.now() + (written - zero - last_appl + cfg.chunk) / cfg.rate, cfg.chunk)):
+                        return "CamillaDSP does not take audio"
+                    written += cfg.chunk
+                    wrote_at = self.now()
+            elif state == "run":
                 played = self.dac.frames_at(self.now())
                 # Whole chunks only: when the next bytes take over about 16 ms, CamillaDSP fills a part
                 # of a chunk up with silence, and everything after it would play that much later.
                 block = cfg.chunk
                 ahead = written - zero - played
-                if ahead <= self.queue - block:
+                # More in the queue than wanted: it shrinks by itself while blocks are handed over a little
+                # slower than they are played. Waiting until it fits would starve CamillaDSP.
+                if ahead <= self.queue - block or gap >= FEED_CHUNKS * block / cfg.rate:
                     if ahead < -cfg.rate:
                         return "lost track of the DAC position"
                     n = block * max(1, int((self.queue - ahead) // block))
@@ -707,9 +771,11 @@ class Engine:
                         return "CamillaDSP does not take audio"
                     written += n
                     wrote_at = self.now()
+                    if self.streaming:
+                        self.st["wait"] = max(self.st["wait"], gap)
                     wait = 0.0
                 else:
-                    wait = (ahead - (self.queue - block)) / cfg.rate
+                    wait = min((ahead - (self.queue - block)) / cfg.rate, FEED_CHUNKS * block / cfg.rate - gap)
             ready = select.select(socks, [], [], min(0.02, max(0.0, wait)))[0]
             if ready:
                 self._receive(*socks)
@@ -789,6 +855,7 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    _stay_ready()
     return engine.run()
 
 

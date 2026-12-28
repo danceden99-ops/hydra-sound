@@ -58,7 +58,8 @@ def _jump_note(ev: dict) -> str:
         return ""
     sizes = ", ".join(f"{v:+.2f}" for v in ev["jump_ms"])
     ppm = ev["clock_ppm"]
-    return (
+    held = f"; the DAC was paused {ev['pauses']} time(s), because this box was busy for up to {ev['wait_ms']:.0f} ms" if ev.get("pauses") else ""
+    return held + (
         (f"; jump sizes {sizes} ms" if sizes else "")
         + f"; timing noise: Master reports {ev['front_noise_ms']:.2f} ms ({ev['front_refused']} refused), "
         + f"this DAC {ev['dac_noise_ms']:.2f} ms ({ev['dac_refused']} refused)"
@@ -260,7 +261,7 @@ class RearReceiver:
     def _timing(self, ev: dict) -> None:
         self.timing = ev
         now = time.monotonic()
-        trouble = ev["late_ms"] or ev["lost_ms"] or ev["jumps"]
+        trouble = ev["late_ms"] or ev["lost_ms"] or ev["jumps"] or ev.get("pauses")
         if now - self._last_timing_log < TIMING_LOG_S and self._last_timing_log and not trouble:
             return
         self._last_timing_log = now
