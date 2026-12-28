@@ -15,7 +15,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **5.x** | `v5.0.0` | 2026-12-19 | `v5.0.2` (2026-12-19) | Analog Line/S/PDIF input, AES67 forwarding, priority override, and `aes67-bridge` profile |
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
-| **8.x** | `v8.0.0` | 2026-12-25 | `v8.5.0` (2026-12-27) | Subwoofer Tuning, REW Sweeps, Floor Plan, HDMI Status Screen, and MIMO-EQ |
+| **8.x** | `v8.0.0` | 2026-12-25 | `v8.7.0` (2026-12-27) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, and kept 16i16 settings |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -126,10 +126,10 @@ Each section lists the date of the first tagged release in that major series, th
 
 ---
 
-## 8.x — Subwoofer Tuning, Status Screen & MIMO-EQ
+## 8.x — Subwoofer Tuning, MIMO-EQ, REW Sweeps & Status Screen
 
 - **First release:** `v8.0.0` — **2026-12-25**
-- **Range:** `v8.0.0` – `v8.5.0` (2026-12-27)
+- **Range:** `v8.0.0` – `v8.7.0` (2026-12-27)
 
 ### Major Features
 - **Subwoofer Tuning (`v8.0.0`–`v8.0.1`, `v8.2.0`):** Guided workflow to measure every subwoofer with a mic on the 16i16 and configure them together up to 80 Hz, separate movie settings and two-seat tuning, manual main speaker sweep integration, LFE channel tuning, and v8.0.0 audit fixes.
@@ -138,3 +138,9 @@ Each section lists the date of the first tagged release in that major series, th
 - **Floor Plan (`v8.1.0`, `v8.2.2`):** Interactive room map to record mic positions and measured speakers (annotation only; highlights all active subs for speaker + subs sweeps).
 - **HDMI Status Screen (`v8.2.0`–`v8.2.1`, `v8.4.0`–`v8.5.0`):** Any box can display the main box's live status on an attached HDMI display, with automatic main-box discovery, background timers, sleep/wake/dim controls, and bright/dim/sleep/wake event logging.
 - **MIMO-EQ (`v8.3.0`–`v8.5.0`):** Multi-input/multi-output bass EQ for music using one shared set of bass sweeps across tuning methods, direct sound-scoring optimization, advice for manual hardware adjustments, and Yamaha YPAO vs. Hydra movie EQ comparison.
+- **MIMO-EQ finished for music (`v8.6.0`):** Check sweep through the real filters before they are switched on, its own Room EQ per output while MIMO-EQ plays, REW sweeps of the main speakers taken over by name or floor plan click for all places at once, and a search that shows progress and can be cancelled (30 s for 3 places on a Raspberry Pi 5).
+- **Status screen read from across the room (`v8.6.0`):** Larger cover art and volume number, which flashes while the volume changes; a flashing red MUTE when muted.
+- **Rear subwoofer dropouts fixed (`v8.6.1`):** A short busy moment on the rear box no longer restarts its audio engine and costs seconds of silence.
+- **16i16 settings kept (`v8.7.0`):** Both 16i16s are checked every minute and when they come back; wrong settings are put back and logged.
+- **More from REW (`v8.7.0`):** Guided list of sweeps that mutes the right outputs and puts them back, automatic repeat check, rear timing stored with each sweep, warnings for another mic file or a clock jump, and delays taken over from REW's Alignment Tool with Apply and Undo.
+- **No 10 s gap between Qobuz tracks (`v8.7.0`):** Hydra builds its own `alsa_cdsp` plugin, so a change of sample rate no longer costs 10 seconds of silence, and playback goes on after an underrun.
