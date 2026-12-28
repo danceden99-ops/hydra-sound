@@ -309,6 +309,7 @@ class Engine:
         self.xruns: deque[float] = deque()  # dropouts while playing
         self.idle_xruns: deque[float] = deque()  # and while waiting for audio, e.g. while the box starts
         self.held = False  # the DAC was paused just now
+        self.off, self.breaks = 0.0, 0  # furthest from the right time, and breaks, since the last level event
         self.pauses = 0  # CamillaDSP paused the DAC, because this program did not hand over audio in time
         self.start_chunk = cfg.chunk
         self.dac_buffer = 0  # frames, known once the DAC runs
@@ -476,10 +477,12 @@ class Engine:
         if self.pos is None or abs(err) > limit:
             if self.pos is not None:
                 self.st["snaps"] += 1
+                self.breaks += 1
                 self.st["jumped"].append(round(err * 1000, 2))
             self.pos = want  # when this goes back, played (cleared) frames read as silence: a short pause
             err = 0.0
         self.st["err"].append(err)
+        self.off = max(self.off, err, key=abs)
         # Base step from both fitted clocks, plus a gentle pull towards the line.
         nominal = (1.0 + self.dac.slope * self.cfg.rate) / (1.0 + self.front.slope * self.cfg.rate)
         step = nominal + max(-MAX_PPM, min(MAX_PPM, err / GLIDE_S * 1e6)) * 1e-6
@@ -564,8 +567,8 @@ class Engine:
     def _report(self, now: float) -> None:
         if now >= self.next_level:
             self.next_level = now + 1.0
-            self.emit(ev="level", peak=self.level)
-            self.level = 0
+            self.emit(ev="level", peak=self.level, off_ms=round(1000 * self.off, 3), breaks=self.breaks)
+            self.level, self.off, self.breaks = 0, 0.0, 0
         if not self.streaming or now < self.next_report:
             return
         self.next_report = now + REPORT_S
@@ -700,6 +703,7 @@ class Engine:
                         self.held = True
                         self.pauses += 1
                         self.st["pauses"] += 1
+                        self.breaks += 1
                 elif dac is None or not dac.running or dac.trigger_time != trigger:
                     # The DAC ran dry. Let everything in flight drain, then start again from a known point.
                     self.emit(ev="xrun")

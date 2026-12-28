@@ -99,6 +99,39 @@ def test_reported_to_the_leader_and_stands_aside_for_a_test(monkeypatch, tmp_pat
     assert out["status"] == "ready" and "restored 1x" in out["name"]
 
 
+def test_input_gains_come_back_after_a_power_cut_but_a_turned_knob_is_only_told(monkeypatch, tmp_path, caplog):
+    unit = Unit(monkeypatch, tmp_path)
+    unit.c |= {"Line In 1 Gain Capture Volume": "0", "Line In 2 Gain Capture Volume": "0", "Analogue 3 Playback Volume": "0"}
+    monitor, cfg = equipment.Monitor(), _cfg()
+    caplog.set_level("INFO")
+    asyncio.run(monitor.run_once(cfg))
+    assert "Analogue 3 Playback Enum: PCM 3 -> ADAT 1" in caplog.text
+    unit.c |= {"Line In 1 Gain Capture Volume": "12", "Line In 2 Gain Capture Volume": "12"}
+    asyncio.run(monitor.remember(cfg))
+    assert cfg.equipment_monitor.levels == {"Line In 1 Gain Capture Volume": "12", "Line In 2 Gain Capture Volume": "12", "Analogue 3 Playback Volume": "0"}
+    unit.c["Line In 1 Gain Capture Volume"] = "15"
+    res = asyncio.run(monitor.run_once(cfg))
+    assert res["ok"] and res["notes"] == ["Input 1 gain is 15, saved 12"] and unit.c["Line In 1 Gain Capture Volume"] == "15"
+    assert asyncio.run(monitor.put_levels_back(cfg)) == [] and unit.c["Line In 1 Gain Capture Volume"] == "12"
+    # A power cut: the routing is kept, a gain is not.
+    cards = equipment.CARDS
+    monkeypatch.setattr(equipment, "CARDS", tmp_path / "none")
+    asyncio.run(monitor.run_once(cfg))
+    monkeypatch.setattr(equipment, "CARDS", cards)
+    unit.c["Line In 1 Gain Capture Volume"] = "0"
+    caplog.clear()
+    res = asyncio.run(monitor.run_once(cfg))
+    assert res["ok"] and unit.c["Line In 1 Gain Capture Volume"] == "12"
+    assert "after it was away or restarted; put back: Line In 1 Gain Capture Volume: 0 -> 12" in caplog.text
+
+
+def test_outputs_stay_off_while_a_gain_is_too_high(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path, refuse=["Line In 1 Gain Capture Volume"])
+    unit.c["Line In 1 Gain Capture Volume"] = "40"
+    res = equipment.check(_cfg(levels={"Line In 1 Gain Capture Volume": "12"}), fix=True)
+    assert not res["ok"] and "Input 1 gain" in res["problems"][0] and unit.c["Analogue 3 Playback Enum"] == "Off"
+
+
 @pytest.mark.parametrize("profile,code", [("full", 200), ("standard", 404), ("lite", 404)])
 def test_api(monkeypatch, tmp_path, profile, code):
     path = tmp_path / "config.json"

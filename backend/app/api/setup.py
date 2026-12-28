@@ -7,10 +7,9 @@ import logging
 from typing import Literal
 
 from app.api import routes as classic
-from app.audio import equipment, interfaces
+from app.audio import equipment, interface_watch, interfaces
 from app.audio.alsa import list_capture_devices
 from app.audio.camilladsp import multichannel_config
-from app.audio.focusrite import load_focusrite_snapshot
 from app.audio.multichannel import fixed_rate
 from app.config import HydraConfig
 from app.features import feature_available
@@ -174,7 +173,9 @@ async def get_interfaces(request: Request) -> dict:
     if equipment.active(cfg):  # the monitored unit is wired on purpose: no "Set up for Hydra" for it
         rows = [r for r in rows if r["id"] != "16i16-4g"]
     saved = (_snapshots(request) / f"{SNAPSHOT}.json").is_file()
-    return {"interfaces": [{**r, "can_undo": saved and r["id"] != "solo-3g"} for r in rows]}
+    watch = await asyncio.to_thread(_watch_view, cfg)
+    mine = cfg.multichannel.device_id
+    return {"interfaces": [{**r, "can_undo": saved and r["id"] != "solo-3g", "watch": watch if watch and interfaces.same_card(r["device_id"], mine) else None} for r in rows]}
 
 
 @router.post("/interfaces/set-up")
@@ -185,8 +186,9 @@ async def set_up_interface(body: InterfaceRequest, request: Request) -> dict:
 
     card = interfaces.card_number(body.device_id)
     if card is not None:
-        await asyncio.to_thread(save_focusrite_snapshot, card, SNAPSHOT, _snapshots(request))
-    res = await asyncio.to_thread(interfaces.set_up, body.device_id)
+        await asyncio.to_thread(save_focusrite_snapshot, card, SNAPSHOT, _snapshots(request), why="before Hydra set it up")
+    async with interface_watch.WATCH.lock:
+        res = await asyncio.to_thread(interfaces.set_up, body.device_id)
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=str(res.get("error") or "The interface could not be set up."))
     return res
@@ -199,10 +201,67 @@ async def undo_interface(body: InterfaceRequest, request: Request) -> dict:
     card = interfaces.card_number(body.device_id)
     if card is None:
         raise HTTPException(status_code=409, detail="The interface is not connected.")
-    res = await asyncio.to_thread(load_focusrite_snapshot, card, SNAPSHOT, _snapshots(request))
+    cfg: HydraConfig = request.app.state.config_store.get()
+    if cfg.interface_watch.auto_restore and interface_watch.watched(cfg) and interfaces.same_card(body.device_id, cfg.multichannel.device_id):
+        cfg.interface_watch.auto_restore = False  # it would undo the undo
+        request.app.state.config_store.save(cfg)
+        logger.info("[interface] putting wrong settings back is switched off, because Hydra's setup was undone")
+    res = await interface_watch.load_snapshot(request.app.state, card, SNAPSHOT, _snapshots(request))
     if not res.get("ok"):
         raise HTTPException(status_code=409, detail=str(res.get("error") or "The old settings could not be loaded."))
     return res
+
+
+class WatchRequest(BaseModel):
+    auto_restore: bool
+
+
+class LevelsRequest(BaseModel):
+    action: Literal["remember", "put_back", "forget"]
+
+
+def _watch_view(cfg: HydraConfig) -> dict | None:
+    return interface_watch.WATCH.view(cfg) if interface_watch.watched(cfg) else None
+
+
+async def _levels(request: Request, action: str, keeper, section) -> None:
+    """``keeper``: the Watch or the Monitor; ``section``: its settings."""
+    cfg: HydraConfig = request.app.state.config_store.get()
+    if interface_watch.borrowed(request.app.state):
+        raise HTTPException(status_code=409, detail="A test or measurement is using the interface. Finish it first.")
+    if action == "remember" and not await keeper.remember(cfg):
+        raise HTTPException(status_code=409, detail="The levels of the interface cannot be read.")
+    if action == "forget":
+        section.levels = {}
+        logger.info("[interface] the saved levels were deleted by the user")
+    if action == "put_back" and (errors := await keeper.put_levels_back(cfg)):
+        raise HTTPException(status_code=409, detail=f"Not every level could be put back: {errors[0]}")
+    request.app.state.config_store.save(cfg)
+
+
+@router.put("/interfaces/watch")
+async def put_interface_watch(body: WatchRequest, request: Request) -> dict:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    if not _interfaces_offered(request):
+        raise HTTPException(status_code=404, detail="Interface setup is not available in this install profile.")
+    cfg.interface_watch.auto_restore = body.auto_restore
+    request.app.state.config_store.save(cfg)
+    logger.info("[interface] putting wrong settings back: %s", "on" if body.auto_restore else "off")
+    return await check_interface(request)
+
+
+@router.post("/interfaces/check")
+async def check_interface(request: Request) -> dict:
+    interface_watch.WATCH.tries = 0
+    await interface_watch.WATCH.run_once(request.app.state)
+    return {"watch": _watch_view(request.app.state.config_store.get())}
+
+
+@router.post("/interfaces/levels")
+async def interface_levels(body: LevelsRequest, request: Request) -> dict:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    await _levels(request, body.action, interface_watch.WATCH, cfg.interface_watch)
+    return await check_interface(request)
 
 
 # --------------------------------------------------------------------------- equipment-room monitor
@@ -216,7 +275,8 @@ class MonitorRequest(BaseModel):
 
 
 def _monitor_view(cfg: HydraConfig) -> dict:
-    return {"config": cfg.equipment_monitor.model_dump(), "status": equipment.MONITOR.view() if cfg.equipment_monitor.enabled else None}
+    mon = cfg.equipment_monitor
+    return {"config": mon.model_dump(), "status": {**equipment.MONITOR.view(), "levels": equipment.levels_line(mon.levels)} if mon.enabled else None}
 
 
 def _monitor_cfg(request: Request) -> HydraConfig:
@@ -242,6 +302,13 @@ async def put_equipment(body: MonitorRequest, request: Request) -> dict:
     if body.enabled:
         await equipment.MONITOR.run_once(cfg, busy=equipment.test_running(request.app.state))
     return _monitor_view(cfg)
+
+
+@router.post("/equipment/levels")
+async def equipment_levels(body: LevelsRequest, request: Request) -> dict:
+    cfg = _monitor_cfg(request)
+    await _levels(request, body.action, equipment.MONITOR, cfg.equipment_monitor)
+    return await check_equipment(request)
 
 
 @router.post("/equipment/check")

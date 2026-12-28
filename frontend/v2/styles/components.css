@@ -310,6 +310,7 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .rl-new { border-color: var(--accent); } .rl-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; } .rl-title .pill { border: 1px solid var(--accent); border-radius: 999px; padding: 1px 9px; font-size: 0.78rem; }
 .rl-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px; } .rl-check input { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--accent); }
 .rl-title .rl-kept { border-color: var(--good); } .rl-title .rl-open { border-color: var(--border); color: var(--muted); }
+.rl-set, .rl-sum { border-top: 1px solid var(--border); padding: 10px 0; } .rl-set p, .rl-sum p { margin: 6px 0; } .rl-steps { margin: 6px 0; padding-left: 22px; } .rl-steps .now { font-weight: 700; } .rl-sum fieldset { border: 0; padding: 0; margin: 8px 0; } #rl-align .linklike { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
 .rl-take p { margin: 6px 0 0; } .field > .linklike { align-self: flex-start; margin-top: 4px; font-size: 0.88rem; }
 .rl-card .linklike, .field > .linklike, .rl-take .linklike, #rl-restore { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; } #rl-help pre { overflow-x: auto; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 /* Subwoofer Tuning: STOP stays in view, whatever is scrolled. */

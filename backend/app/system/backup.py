@@ -1,4 +1,5 @@
-"""Backup and restore for Hydra Sound configuration, Audio Path layouts and Room EQ impulse files."""
+"""Backup and restore for Hydra Sound configuration, Audio Path layouts, Room EQ impulse files and the
+snapshots of a Focusrite interface."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from app.layouts import LayoutError, LayoutStore
 
 logger = logging.getLogger(__name__)
 
+SNAPSHOTS = "focusrite_snapshots"  # the folder next to config.json, and in the archive
 _SAFE_BACKUP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.zip$")
 
 
@@ -58,16 +60,47 @@ def _collect_impulse_files(cfg: HydraConfig, impulses_dir: Path) -> list[Path]:
     return files
 
 
+def _snapshot_files(config_store: ConfigStore) -> list[Path]:
+    folder = config_store.path.parent / SNAPSHOTS
+    return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+
+def _restore_snapshots(zf: zipfile.ZipFile, config_store: ConfigStore) -> int:
+    """Only the files: nothing is written to the interface. Snapshots that are not in the backup stay."""
+    from app.audio.focusrite import _safe_snapshot_name
+
+    count = 0
+    folder = config_store.path.parent / SNAPSHOTS
+    for member in zf.namelist():
+        if not (member.startswith(f"{SNAPSHOTS}/") and member.endswith(".json")):
+            continue
+        try:
+            data = json.loads(zf.read(member).decode("utf-8"))
+            if not isinstance(data.get("controls"), list):
+                raise TypeError("no controls")
+            stem = _safe_snapshot_name(Path(member).stem)
+            if not stem.strip("."):
+                raise ValueError("no name")
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{stem}.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+            count += 1
+        except (ValueError, TypeError, AttributeError, OSError) as exc:
+            logger.warning("Backup restore: interface snapshot '%s' was not restored (%s)", Path(member).name, exc)
+    return count
+
+
 def create_backup_bytes(
     config_store: ConfigStore,
     app_version: str,
     git_tag: str = "",
 ) -> tuple[str, bytes]:
-    """Create a zip archive containing manifest, config.json, layouts.json, room_plan.json and Room EQ impulse files."""
+    """Create a zip archive containing manifest, config.json, layouts.json, room_plan.json, Room EQ impulse files
+    and interface snapshots."""
     cfg = config_store.get()
     impulses_dir = default_impulses_dir()
     impulse_files = _collect_impulse_files(cfg, impulses_dir)
 
+    snapshots = _snapshot_files(config_store)
     layouts = LayoutStore(config_store.path.parent).backup_text()
 
     filename = build_backup_filename(app_version)
@@ -77,6 +110,7 @@ def create_backup_bytes(
         "created_at": datetime.now(UTC).isoformat(),
         "hostname": cfg.network.hostname,
         "impulse_files": [p.name for p in impulse_files],
+        "interface_snapshots": [p.stem for p in snapshots],
     }
 
     buf = io.BytesIO()
@@ -89,6 +123,15 @@ def create_backup_bytes(
             zf.write(plan, arcname=room_plan.FILE)
         for imp in impulse_files:
             zf.write(imp, arcname=f"impulses/{imp.name}")
+        for snap in snapshots:
+            zf.write(snap, arcname=f"{SNAPSHOTS}/{snap.name}")
+    logger.info(
+        "Backup %s made: settings, %d impulse file(s), %d interface snapshot(s)%s",
+        filename,
+        len(impulse_files),
+        len(snapshots),
+        f": {', '.join(p.stem for p in snapshots)}" if snapshots else "",
+    )
     return filename, buf.getvalue()
 
 
@@ -248,10 +291,13 @@ def restore_backup_bytes(
             except (ValueError, OSError) as exc:
                 logger.warning("Backup restore: the floor plan was not restored (%s)", exc)
 
+        restored_snapshots = _restore_snapshots(zf, config_store)
+
     logger.info(
-        "Backup restored: from %s, %d impulse file(s), layouts %s",
+        "Backup restored: from %s, %d impulse file(s), %d interface snapshot(s), layouts %s",
         backup_version,
         restored_impulses,
+        restored_snapshots,
         "restored" if restored_layouts else "not restored" if layouts_error else "not in this backup",
     )
     return {
@@ -260,6 +306,7 @@ def restore_backup_bytes(
         "current_version": current_version,
         "version_mismatch": version_mismatch,
         "restored_impulses": restored_impulses,
+        "restored_snapshots": restored_snapshots,
         "restored_layouts": restored_layouts,
         "layouts_error": layouts_error,
         "config": restored_cfg,

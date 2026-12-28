@@ -95,7 +95,7 @@ export function mount(el) {
       }
     });
     return card("backup-now", "This box", "",
-      h("p", { class: "muted small" }, "A backup holds all settings, Audio Path layouts and Room EQ impulse files, not audio or software."),
+      h("p", { class: "muted small" }, "A backup holds all settings, Audio Path layouts, Room EQ impulse files and the saved snapshots of a Focusrite interface, not audio or software. Restoring brings the snapshots back as files; load one yourself if the interface needs it."),
       h("div", { class: "buttons" },
         actionButton("Save a backup on this box", async () => {
           const res = await post("/api/system/backups/create");

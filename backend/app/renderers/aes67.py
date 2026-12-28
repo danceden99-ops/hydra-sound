@@ -437,6 +437,9 @@ class AES67Renderer(NetworkAudioRenderer):
             return super().timing_text()
         return self._engine.timing_text() if self._engine.streaming else ""
 
+    def timing_history(self, seconds: float) -> dict | None:
+        return self._engine.timing_history(seconds) if self._engine is not None else None
+
     def signal_status(self) -> dict | None:
         if self._engine is None:
             return super().signal_status()

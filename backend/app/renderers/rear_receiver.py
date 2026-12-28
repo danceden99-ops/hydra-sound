@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 BACKEND = Path(__file__).resolve().parents[2]
 PTP_OFFSET_WARN_US = 500.0  # about 14 degrees at 80 Hz
+HISTORY_S = 900  # seconds of timing kept, for REW sweeps
 TIMING_LOG_S = 60.0  # the first timing line of a stream is logged at once, then one per minute
 
 
@@ -78,6 +80,7 @@ class RearReceiver:
         self.sub = is_sub_receiver(cfg)
         self.name = "sub" if self.sub else "rear"
         self.timing: dict = {}
+        self._history: deque[tuple[float, float | None, int]] = deque(maxlen=HISTORY_S)  # one entry per second
         self.streaming = False
         self.signal = SignalMonitor(
             "[aes67] received audio",
@@ -108,6 +111,13 @@ class RearReceiver:
                 proc.kill()
         if self._thread is not threading.current_thread() and self._thread.is_alive():
             self._thread.join(timeout=2.0)
+
+    def timing_history(self, seconds: float) -> dict:
+        """How well this box kept time lately, second by second: ``[seconds ago, ms off, breaks]``. ``None`` for the
+        time off marks where a stream began."""
+        now = time.monotonic()
+        rows = [[round(now - t, 1), off, breaks] for t, off, breaks in list(self._history) if now - t <= seconds]
+        return {"streaming": self.streaming, "locked": bool(self.timing.get("locked")), "seconds": rows}
 
     def timing_text(self) -> str:
         """The last timing report of the playing stream in one phrase ("" when nothing plays)."""
@@ -198,11 +208,14 @@ class RearReceiver:
         kind = ev.get("ev")
         if kind == "level":
             self.signal.feed(struct.pack("<i", min(int(ev["peak"]), 2**31 - 1)), 4)
+            if self.streaming and ev.get("off_ms") is not None:
+                self._history.append((time.monotonic(), float(ev["off_ms"]), int(ev.get("breaks") or 0)))
         elif kind == "timing":
             self._timing(ev)
         elif kind == "start":
             self.streaming = True
             self._last_timing_log = 0.0
+            self._history.append((time.monotonic(), None, 0))
             self.signal.reset()
             self.on_event("start")
         elif kind == "end":

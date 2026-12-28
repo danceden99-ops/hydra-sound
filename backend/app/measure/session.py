@@ -2256,7 +2256,9 @@ class Session:
         found: dict[str, dict[str, dict]] = {}
         for m in await source(self.state, url).list_measurements():
             label = m.get("label") or {}
-            hit = self._label_read(label) if label.get("position") else None
+            # A label cannot say higher or lower, and in a list of sweeps it stays at the last place: the name wins.
+            named = None if label.get("fir") else self._rew_read(str(m.get("title") or ""))
+            hit = named if named and named[0] in ("up", "down") else self._label_read(label) if label.get("position") else None
             if hit is None and (not label.get("position") or label["position"] == "other") and not label.get("fir"):
                 hit = self._rew_read(str(m.get("title") or ""))
             if hit:

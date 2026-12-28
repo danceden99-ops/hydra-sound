@@ -2,6 +2,7 @@
 
 import { get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { watchRows } from "./interface-box.js";
 
 const WIRING = "AV receiver front left and right to inputs 1 and 2, its subwoofer output to input 3, subwoofer amplifier to line outputs 3 and 4, and an optical cable each way to the Master.";
 
@@ -42,6 +43,15 @@ export function mountMonitor(host) {
         toast(err.message, "error");
       }
     });
+    const levels = async (btn, action) => {
+      btn.disabled = true;
+      try {
+        draw(await post("/api/v2/equipment/levels", { action }), true);
+      } catch (err) {
+        toast(err.message, "error");
+        await refresh(true);
+      }
+    };
     const summary = !cfg.enabled ? "Off" : st?.ok ? "Ready" : st?.ok === false ? "Needs attention" : "Checking";
     clear(
       host,
@@ -57,8 +67,7 @@ export function mountMonitor(host) {
           h("div", {}, h("label", { class: "small" }, enabled, " Monitor the 16i16 on this box")),
           cfg.enabled ? h("div", {}, h("label", { class: "small" }, fix, " Put wrong settings back (outputs are off while it does)")) : null,
           cfg.enabled ? h("div", {}, h("label", { class: "small" }, "Master's sample rate ", rate)) : null,
-          cfg.enabled && st?.problems?.length ? h("ul", { class: "note warn", id: "monitor-problems" }, st.problems.map((p) => h("li", {}, p))) : null,
-          cfg.enabled && st?.restores ? h("p", { class: "muted small" }, `Settings put back ${st.restores} time(s) since Hydra started, last ${st.last_restore}.`) : null,
+          ...(cfg.enabled && st ? watchRows(st, levels) : []),
           cfg.enabled ? h("div", { class: "btnrow" }, again) : null
         )
       )

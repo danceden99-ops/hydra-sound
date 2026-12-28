@@ -293,6 +293,8 @@ def test_sweeps_are_known_by_the_clicks_on_the_floor_plan(tmp_path, monkeypatch)
         {"uuid": "3", "title": "up - main left", "label": {"speaker": "left_main", "position": "other", "mic": {"x": 20.0, "y": 20.0, "spot": ""}, "fir": False}},
         {"uuid": "4", "title": "left - main left", "label": None},
         {"uuid": "5", "title": "left - main right", "label": {"speaker": "right_main", "position": "left", "mic": None, "fir": True}},
+        # a list of sweeps keeps the main seat as its place: only the name says that this one was higher up
+        {"uuid": "6", "title": "up - main right", "label": {"speaker": "right_main", "position": "seat", "mic": None, "fir": False}},
     ]
 
     async def listed(_self):
@@ -302,4 +304,4 @@ def test_sweeps_are_known_by_the_clicks_on_the_floor_plan(tmp_path, monkeypatch)
     s._save = lambda: None
     s.meta = {"targets": [{"id": t, "label": n} for t, n in (("bus2_left", "SVS left"), ("bus2_right", "SVS right"), ("rear", "Rear DBA sub"))]}
     found = {p["position"]: p["use"] for p in asyncio.run(s.rew_find("x"))["places"]}
-    assert found == {"seat": {"left": "1"}, "left": {"left": "4"}, "front": {}, "up": {"left": "3"}}
+    assert found == {"seat": {"left": "1"}, "left": {"left": "4"}, "front": {}, "up": {"left": "3", "right": "6"}}

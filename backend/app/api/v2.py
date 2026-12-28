@@ -184,16 +184,9 @@ async def save_focusrite_snapshot_endpoint(
 async def load_focusrite_snapshot_endpoint(
     payload: FocusriteSnapshotRequest, request: Request
 ) -> dict:
-    import asyncio
+    from app.audio.interface_watch import load_snapshot
 
-    from app.audio.focusrite import load_focusrite_snapshot
-
-    res = await asyncio.to_thread(
-        load_focusrite_snapshot,
-        payload.card,
-        payload.name,
-        _focusrite_snapshots_dir(request),
-    )
+    res = await load_snapshot(request.app.state, payload.card, payload.name, _focusrite_snapshots_dir(request))
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=str(res.get("error") or "Snapshot load failed"))
     return res
@@ -218,6 +211,7 @@ async def download_focusrite_snapshot_endpoint(name: str, request: Request):
     target = _focusrite_snapshots_dir(request) / f"{safe}.json"
     if not safe or not target.is_file():
         raise HTTPException(status_code=404, detail=f"Snapshot '{name}' not found.")
+    logger.info("[interface] snapshot '%s' downloaded by the user", safe)
     return FileResponse(
         path=str(target),
         media_type="application/json",
@@ -248,7 +242,7 @@ async def upload_focusrite_snapshot_endpoint(payload: dict, request: Request) ->
         "controls": controls,
     }
     (snaps_dir / f"{safe}.json").write_text(json.dumps(snap, indent=2), encoding="utf-8")
-    logger.info("[focusrite] Uploaded hardware snapshot '%s' (%d controls)", safe, len(controls))
+    logger.info("[interface] snapshot '%s' uploaded by the user (%d settings)", safe, len(controls))
     return {"ok": True, "name": safe, "control_count": len(controls)}
 
 

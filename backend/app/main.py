@@ -31,7 +31,7 @@ from app.api.routes import (
 )
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
-from app.audio import dac_watch, equipment, rew_link
+from app.audio import dac_watch, equipment, interface_watch, rew_guide, rew_link
 from app.audio.camilladsp import (
     CamillaDSPManager,
     check_dba_tee_runtime,
@@ -130,6 +130,7 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
     restore_after_crash(config_store)
+    rew_guide.recover(config_store)
     cfg = config_store.get()
     if drop_front_fir_compensation(cfg.dba):  # a rear delay saved by v6.8.25 or older
         config_store.save(cfg)
@@ -271,6 +272,7 @@ async def lifespan(app: FastAPI):
     confidence_recovery = asyncio.create_task(recover_confidence(app.state))
     measure_recovery = asyncio.create_task(recover_measure(app.state))
     equipment_task = asyncio.create_task(equipment.run(app.state))
+    interface_task = asyncio.create_task(interface_watch.run(app.state))
     dac_task = asyncio.create_task(dac_watch.run(config_store.get))
     app.state.kiosk_idle, app.state.kiosk_main, app.state.kiosk_cover = kiosk_status.Idle(), MainBox(), kiosk_status.Cover()
     app.state.kiosk_display = DisplaySupervisor()
@@ -365,6 +367,7 @@ async def lifespan(app: FastAPI):
                 volume_controller.hardware_error,
             )
             cfg.volume.mode = "software"
+    await interface_watch.before_sound(app.state)
     orchestrator.start_enabled_renderers(cfg)
     await volume_controller.apply_power_on(cfg.audio, cfg.volume)
     config_store.save(cfg)
@@ -489,6 +492,7 @@ async def lifespan(app: FastAPI):
         )
 
     async def _handle_usb_disconnect(cur_cfg) -> None:
+        interface_watch.gone()
         orchestrator.stop_all()
 
     async def _handle_usb_reconnect(cur_cfg, new_device_id: str) -> None:
@@ -516,6 +520,9 @@ async def lifespan(app: FastAPI):
                     )
                     cur_cfg.volume.mode = "software"
                     config_store.save(cur_cfg)
+        await interface_watch.before_sound(app.state)  # it holds the volume itself, so not in the lock
+        async with volume_controller._lock:
+            cur_cfg = config_store.get()
             orchestrator.start_enabled_renderers(cur_cfg)
             if cur_cfg.volume.mode != "hardware":
                 await volume_controller._apply_locked(cur_cfg.audio, cur_cfg.volume)
@@ -672,6 +679,7 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "measure_session", None) is not None:
         await app.state.measure_session.shutdown()
     equipment_task.cancel()
+    interface_task.cancel()
     dac_task.cancel()
     if rew_task is not None:
         rew_task.cancel()

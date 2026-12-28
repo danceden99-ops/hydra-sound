@@ -364,10 +364,11 @@ def set_focusrite_control(card: int, control_name: str, value: str, *, quiet: bo
         return {"ok": False, "error": f"Invalid control name: {control_name!r}"}
     if not val or not _VALUE_RE.match(val):
         return {"ok": False, "error": f"Invalid control value: {value!r}"}
+    arg = ["--", val] if val.startswith("-") else [val]  # amixer takes "-20" for an option
 
     try:
         res = subprocess.run(
-            ["amixer", "-c", str(int(card)), "cset", f"name='{name}'", val],
+            ["amixer", "-c", str(int(card)), "cset", f"name='{name}'", *arg],
             capture_output=True,
             text=True,
             timeout=3,
@@ -376,7 +377,7 @@ def set_focusrite_control(card: int, control_name: str, value: str, *, quiet: bo
         if res.returncode != 0:
             # Fallback to simple mixer control
             res = subprocess.run(
-                ["amixer", "-c", str(int(card)), "sset", name, val],
+                ["amixer", "-c", str(int(card)), "sset", name, *arg],
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -580,19 +581,8 @@ def list_focusrite_snapshots(snapshots_dir: Path) -> list[dict[str, Any]]:
     return items
 
 
-def save_focusrite_snapshot(
-    card: int,
-    name: str,
-    snapshots_dir: Path,
-    model: str = "",
-    generation: str = "",
-) -> dict[str, Any]:
-    import json
-    from datetime import UTC, datetime
-
-    safe = _safe_snapshot_name(name)
-    if not safe:
-        return {"ok": False, "error": "Snapshot name is required (letters, numbers, spaces, - or _)."}
+def _contents(card: int) -> tuple[str, str]:
+    """(``amixer contents``, why it could not be read)."""
     try:
         res = subprocess.run(
             ["amixer", "-c", str(int(card)), "contents"],
@@ -601,15 +591,37 @@ def save_focusrite_snapshot(
             timeout=5,
             check=False,
         )
-        if res.returncode != 0:
-            return {"ok": False, "error": (res.stderr or res.stdout).strip() or "amixer failed"}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return "", str(exc)
+    if res.returncode != 0:
+        return "", (res.stderr or res.stdout).strip() or "amixer failed"
+    return res.stdout or "", ""
 
-    controls = parse_writable_controls_for_snapshot(res.stdout or "")
+
+def save_focusrite_snapshot(
+    card: int,
+    name: str,
+    snapshots_dir: Path,
+    model: str = "",
+    generation: str = "",
+    why: str = "saved by the user",
+) -> dict[str, Any]:
+    import json
+    from datetime import UTC, datetime
+
+    safe = _safe_snapshot_name(name)
+    if not safe:
+        return {"ok": False, "error": "Snapshot name is required (letters, numbers, spaces, - or _)."}
+    text, error = _contents(card)
+    if error:
+        logger.warning("[interface] snapshot '%s' could not be saved: %s", safe, error)
+        return {"ok": False, "error": error}
+
+    controls = parse_writable_controls_for_snapshot(text)
     if not controls:
         return {"ok": False, "error": "No writable ALSA controls found to snapshot."}
 
+    model = model or _get_usb_vid_pid(int(card))[2]
     snapshots_dir.mkdir(parents=True, exist_ok=True)
     snap = {
         "name": safe,
@@ -620,11 +632,25 @@ def save_focusrite_snapshot(
     }
     target = snapshots_dir / f"{safe}.json"
     target.write_text(json.dumps(snap, indent=2), encoding="utf-8")
-    logger.info("[focusrite] Saved hardware snapshot '%s' (%d controls) from card %d", safe, len(controls), card)
+    logger.info("[interface] %s: all %d settings saved as snapshot '%s' (%s)", model or f"card {card}", len(controls), safe, why)
     return {"ok": True, "name": safe, "control_count": len(controls), "path": str(target)}
 
 
+# Every control that decides what an output plays.
+OUTPUT_SOURCE_RE = re.compile(
+    r"^(?:(?:Analogue|Line)\s+Output\s+|Analogue\s+|S/PDIF\s+(?:Output\s+)?|ADAT\s+(?:Output\s+)?|(?:Main|Alt) Group Output\s+)0*(\d+)\s+(?:Source\s+)?Playback Enum$"
+)
+
+
+def silent_source(name: str) -> str:
+    """What makes an output silent. The 4th Gen monitor groups have no "Off"; they get PCM 1, which is
+    silent while Hydra holds its own sound (or when nothing plays into the unit over USB)."""
+    return "PCM 1" if " Group Output " in name else "Off"
+
+
 def load_focusrite_snapshot(card: int, name: str, snapshots_dir: Path) -> dict[str, Any]:
+    """Outputs off, all other settings, a check, then the outputs. An output whose own setting is
+    refused stays off. The caller holds Hydra's own sound meanwhile."""
     import json
 
     safe = _safe_snapshot_name(name)
@@ -633,33 +659,62 @@ def load_focusrite_snapshot(card: int, name: str, snapshots_dir: Path) -> dict[s
         return {"ok": False, "error": f"Snapshot '{name}' not found."}
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
+        want = {str(c["name"]): str(c["value"]) for c in data["controls"] if str(c.get("value", "")) != ""}
     except Exception as exc:
         return {"ok": False, "error": f"Could not read snapshot: {exc}"}
+    model, saved_model = _get_usb_vid_pid(int(card))[2], str(data.get("model") or "")
+    if model and saved_model and model != saved_model:
+        return {"ok": False, "error": f"This snapshot is from a {saved_model}, but a {model} is connected."}
 
-    applied = 0
-    errors: list[str] = []
-    for ctrl in data.get("controls") or []:
-        cname = str(ctrl.get("name") or "")
-        cval = str(ctrl.get("value") or "")
-        if not cname or cval == "":
-            continue
-        res = set_focusrite_control(card, cname, cval, quiet=True)
-        if res.get("ok"):
-            applied += 1
-        else:
-            errors.append(f"{cname}: {res.get('error')}")
-    logger.info(
-        "[focusrite] Loaded hardware snapshot '%s' onto card %d (applied=%d, errors=%d)",
+    def read() -> dict[str, str]:
+        text, error = _contents(card)
+        if error:
+            raise RuntimeError(error)
+        return {c["name"]: c["value"] for c in parse_writable_controls_for_snapshot(text)}
+
+    try:
+        now = read()
+        outputs = {n: v for n, v in want.items() if OUTPUT_SOURCE_RE.match(n)}
+        settings = {n: v for n, v in want.items() if n not in outputs}
+        changed = [n for n, v in want.items() if n in now and now[n] != v]
+        gone = [f"{n}: this unit does not have it" for n in want if n not in now]
+        errors: dict[str, str] = {}
+
+        def write(values: dict[str, str], have: dict[str, str]) -> None:
+            for n, v in values.items():
+                if n in have and have[n] != v:
+                    res = set_focusrite_control(card, n, v, quiet=True)
+                    if not res.get("ok"):
+                        errors[n] = str(res.get("error"))
+
+        # Without a change there is nothing to protect anybody from: no gap in the sound.
+        if changed:
+            write({n: silent_source(n) for n in outputs}, now)
+            write(settings, read())
+            write(settings, read())  # one setting can change another, such as linked inputs
+            write(outputs, read())
+            after = read()
+            errors = {n: errors.get(n, "did not take") for n, v in want.items() if n in now and after.get(n) != v}
+    except (RuntimeError, OSError) as exc:
+        logger.error("[interface] snapshot '%s' was not loaded completely: %s", safe, exc)
+        return {"ok": False, "error": f"The interface cannot be read: {exc}. Its outputs may be off."}
+    listed = [f"{n}: {e}" for n, e in errors.items()]
+    logger.log(
+        logging.WARNING if listed else logging.INFO,
+        "[interface] %s: snapshot '%s' loaded by the user, %d setting(s) changed, %d not accepted%s",
+        model or f"card {card}",
         safe,
-        card,
-        applied,
-        len(errors),
+        max(0, len(changed) - len(errors)),
+        len(listed),
+        f": {'; '.join(listed[:8])}" if listed else "",
     )
     return {
-        "ok": applied > 0 or not errors,
+        "ok": not listed or len(errors) < len(changed),
         "name": safe,
-        "applied_count": applied,
-        "errors": errors[:15],
+        "applied_count": len(want) - len(gone) - len(errors),
+        "changed_count": max(0, len(changed) - len(errors)),
+        "errors": [*listed, *gone][:15],
+        "error": listed[0] if listed else "",
     }
 
 
@@ -669,7 +724,7 @@ def delete_focusrite_snapshot(name: str, snapshots_dir: Path) -> dict[str, Any]:
     if not safe or not target.is_file():
         return {"ok": False, "error": f"Snapshot '{name}' not found."}
     target.unlink()
-    logger.info("[focusrite] Deleted hardware snapshot '%s'", safe)
+    logger.info("[interface] snapshot '%s' deleted by the user", safe)
     return {"ok": True, "name": safe}
 
 

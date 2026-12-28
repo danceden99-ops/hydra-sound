@@ -212,7 +212,7 @@ thing the newer one counts.
 
 - **Click:** with **Follow REW** on, every sweep appears on **Calibrate → REW Sweeps**. Choose its speaker and the microphone's
   place there, in the list or on the floor plan. Click the microphone's place in step 5 of Subwoofer Tuning as well, on the same spot
-  (within 6 inches). Higher and lower look the same on a floor plan, so give those a name.
+  (within 6 inches). Higher and lower look the same on a floor plan, so give those a name in REW. For them the name counts, not the click.
 - **Name:** give the sweep in REW one of these names; step 7 shows the list for your subs. Capital letters do not matter, and a
   take number at the end is fine.
 

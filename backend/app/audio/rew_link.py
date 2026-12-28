@@ -13,6 +13,7 @@ when REW is closed. Whether the DBA and Room EQ / FIR were on is filled in from 
 from __future__ import annotations
 
 import asyncio
+import calendar
 import gzip
 import hashlib
 import json
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from app.audio import multichannel, room_plan
+from app.audio import multichannel, room_plan, sweep_compare
 from app.audio.dba_optimizer import LOW_SNR_DB, _no_timing, decode_impulse
 from app.audio.rew_client import REWClient, normalize_rew_base_url
 from app.config import HydraConfig, OutputBusConfig
@@ -43,7 +44,12 @@ MAX_BYTES = 40_000_000  # one sweep, unpacked: far more than a 20 kHz sweep need
 REUSE_HZ = 300  # a bass sweep this far up serves every kind of tuning
 ROOM_EQ_HZ = 3000  # well above what Room EQ corrects, and kind to ribbon tweeters
 TRIES = 3  # to copy a sweep from REW
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 OWN_TITLE = "Hydra "  # what Subwoofer Tuning sends to REW
+
+CLOCK_JUMP_PPM = 3.0  # REW's clock correction moves by about 1 ppm in an afternoon
+REAR_OFF_MS = 0.3  # the rear sub during a sweep; a repeat of a front speaker is within 0.01 ms
+SAME_SPOT = 3.0  # inches; clicks this close mean the same place of the microphone
 
 POSITIONS = {"seat": "Main seat (MLP)", "left": "A little left of the main seat", "right": "A little right of the main seat", "other": "Somewhere else"}
 
@@ -212,8 +218,55 @@ def check_hydra(cfg: HydraConfig, speaker: str, dba: bool | None = None, fir: bo
     return out
 
 
-def check_sweep(row: dict, speaker: str, hint: dict[str, Any], names: dict[str, str]) -> list[dict]:
-    """What is wrong with a finished sweep, from what REW says about it."""
+def when(row: dict) -> float:
+    """Seconds, from REW's date ("2026-Dec-27 13:48:22"); 0 when it cannot be read."""
+    m = re.match(r"(\d{4})-([A-Za-z]{3})[a-z]*-(\d{1,2}) (\d{1,2}):(\d\d):(\d\d)", str(row.get("date") or ""))
+    if not m or m.group(2).title() not in MONTHS:
+        return 0.0
+    return calendar.timegm((int(m.group(1)), MONTHS.index(m.group(2).title()) + 1, int(m.group(3)), int(m.group(4)), int(m.group(5)), int(m.group(6)), 0, 0, 0))
+
+
+def _against_earlier(row: dict, before: list[dict]) -> list[dict]:
+    """A microphone file or a clock that is not the one of the sweeps before it (the newest last)."""
+    out = []
+    cal = next((b["cal_file"] for b in reversed(before) if b.get("cal_file")), "")
+    if row.get("cal_file") and cal and row["cal_file"].lower() != cal.lower():
+        out.append(_note("warn", f"Made with the microphone file {row['cal_file']}. The sweep before it used {cal}."))
+    ppm = sorted(b["ppm"] for b in before[-3:] if isinstance(b.get("ppm"), (int, float)))
+    if isinstance(row.get("ppm"), (int, float)) and len(ppm) >= 2 and abs(row["ppm"] - ppm[len(ppm) // 2]) > CLOCK_JUMP_PPM:
+        out.append(_note("warn", f"REW corrected the clock by {row['ppm']:g} ppm, against {ppm[len(ppm) // 2]:g} ppm in the sweeps before. If you did not change how the sweep is played, a USB or sound fault is likely: take it again."))
+    return out
+
+
+def _rear_notes(row: dict) -> list[dict]:
+    """How well the rear box kept time, for a sweep in which the rear sub played."""
+    t = row.get("rear_timing")
+    if not isinstance(t, dict) or not (row.get("speaker") == "rear" or row.get("dba")):
+        return []
+    start = f" Its sound had started only {t['started_s']:.0f} s before that." if isinstance(t.get("started_s"), (int, float)) and t["worst_ms"] > REAR_OFF_MS else ""
+    if t["breaks"]:
+        return [_note("warn", f"The rear sub had {t['breaks']} short break(s) during this sweep. Take it again.")]
+    if t["worst_ms"] > REAR_OFF_MS:
+        return [_note("warn", f"The rear sub was up to {t['worst_ms']:.1f} ms off during this sweep, {t['last_ms']:.1f} ms at the end.{start} A sweep begins with the bass, so take it again, or check it with a repeat.")]
+    return [_note("info", f"The rear sub kept time during this sweep: at most {t['worst_ms']:.2f} ms off.")]
+
+
+def repeat_note(r: dict) -> dict[str, str]:
+    """The repeat check in words."""
+    who = f"\u201c{r['title']}\u201d"
+    if not r["same"]:
+        return _note("warn", f"Nothing like {who}, which has the same speaker and microphone place. One of the two failed, or something else was playing. Take it once more: two that agree are the good ones.")
+    if r["inverted"]:
+        return _note("warn", f"Inverted against {who}: same speaker, same place. Was a wire or a polarity changed?")
+    size = f"{abs(r['ms']):.2f} ms and {abs(r['db']):.1f} dB apart, the curve by {r['shape_db']:.1f} dB"
+    if r["good"]:
+        return _note("good", f"Repeats {who}: {size}.")
+    what = [w for bad, w in ((abs(r["ms"]) > sweep_compare.REPEAT_MS, f"{abs(r['ms']):.2f} ms {'later' if r['ms'] > 0 else 'earlier'}"), (abs(r["db"]) > sweep_compare.REPEAT_DB, f"{abs(r['db']):.1f} dB {'louder' if r['db'] > 0 else 'quieter'}"), (r["shape_db"] > sweep_compare.REPEAT_SHAPE_DB, f"another curve (by {r['shape_db']:.1f} dB)")) if bad]
+    return _note("warn", f"Does not repeat {who} well: {', '.join(what)}. Something moved or changed in between.")
+
+
+def check_sweep(row: dict, speaker: str, hint: dict[str, Any], names: dict[str, str], before: list[dict] | None = None) -> list[dict]:
+    """What is wrong with a finished sweep, from what REW says about it. ``before``: the sweeps made earlier."""
     out: list[dict] = []
     label = row.get("timing")
     if label is None:
@@ -228,6 +281,10 @@ def check_sweep(row: dict, speaker: str, hint: dict[str, Any], names: dict[str, 
         out.append(_note("warn", "Made without a microphone calibration file."))
     if row.get("changed"):
         out.append(_note("info", "Inverted or shifted in REW after the sweep."))
+    out += _against_earlier(row, before or [])
+    out += _rear_notes(row)
+    if isinstance(row.get("repeat"), dict):
+        out.append(repeat_note(row["repeat"]))
     out += _range_notes(speaker, row.get("start_hz"), row.get("end_hz"), past=True, dba=row.get("dba"))
     if speaker and hint["speaker"] and hint["speaker"] != speaker:
         out.append(_note("warn", f"Its name in REW sounds like \u201c{names.get(hint['speaker'], hint['speaker'])}\u201d. Check the speaker."))
@@ -238,6 +295,43 @@ def check_sweep(row: dict, speaker: str, hint: dict[str, Any], names: dict[str, 
 
 
 # ------------------------------------------------------------------ what REW says about a measurement
+
+
+def alignment(notes: str) -> dict[str, Any] | None:
+    """What REW wrote in the notes of an "Aligned sum" of its Alignment Tool. A delay of zero has no line."""
+    if not re.match(r"\s*align\w*( tool)? sum\b", notes, re.IGNORECASE):
+        return None
+    a, b = (re.search(rf"^\s*{x} = (.+?)\s*$", notes, re.MULTILINE) for x in "AB")
+    if not a or not b:
+        return None
+    delay = re.search(r"^\s*B was delayed by (-?[\d.,]+) ms", notes, re.MULTILINE)
+    flips = [bool(re.search(rf"^\s*{x}\b.*\binverted", notes, re.MULTILINE | re.IGNORECASE)) for x in "AB"]
+    return {"a": a.group(1)[:200], "b": b.group(1)[:200], "delay_ms": float(delay.group(1).replace(",", "")) if delay else 0.0, "inverted": flips[0] != flips[1]}
+
+
+def outputs_now(cfg: HydraConfig) -> dict[str, list]:
+    """Delay (ms), polarity and left and right delay of each output."""
+    if not cfg.multichannel.enabled:
+        return {}
+    return {b.id: [b.delay_ms, b.polarity_inverted, b.speaker_eq.left_delay_ms, b.speaker_eq.right_delay_ms] for b in cfg.outputs}
+
+
+def sweep_seconds(settings: dict[str, Any]) -> float:
+    """How long REW's sweep lasts, at most ("512k", "1M" samples)."""
+    sweep = settings.get("sweep") if isinstance(settings.get("sweep"), dict) else {}
+    m = re.match(r"(\d+)([kKmM])", str(sweep.get("length") or ""))
+    samples = int(m.group(1)) * (1024 if m.group(2) in "kK" else 1024 * 1024) if m else 1024 * 1024
+    return min(samples / 44100, 120.0)
+
+
+def rear_summary(rows: list, seconds: float) -> dict[str, Any] | None:
+    """The rear box's timing during a sweep. ``rows``: [seconds ago, ms off or None where a stream began, breaks]."""
+    rows = sorted((r for r in rows if isinstance(r, list) and len(r) == 3 and r[0] <= seconds), key=lambda r: -r[0])
+    starts = [r[0] for r in rows if r[1] is None]
+    off = [(r[0], abs(float(r[1])), int(r[2])) for r in rows if r[1] is not None and (not starts or r[0] <= starts[-1])]
+    if len(off) < 5:
+        return None  # the rear sub got no sound
+    return {"worst_ms": round(max(o[1] for o in off), 2), "last_ms": round(max(o[1] for o in off[-5:]), 2), "breaks": sum(o[2] for o in off), "started_s": round(starts[-1] - off[0][0], 1) if starts else None, "seconds": len(off)}
 
 
 def _number(value: Any) -> float | None:
@@ -255,6 +349,9 @@ def digest(row: dict) -> dict:
         "end_hz": _number(row.get("endFreq")),
         "snr_db": _number(row.get("signalToNoisedB")),
         "timing": str(row["timingReference"] or "")[:60] if "timingReference" in row else "" if _number(row.get("signalToNoisedB")) is not None else None,
+        "ppm": _number(row.get("clockAdjustmentPPM")),
+        "cal_file": re.split(r"[\\/]", str(cal).strip())[-1][:80] if cal and not str(cal).lower().startswith("no ") else "",
+        "align": alignment(str(row.get("notes") or "")),
         "mic_cal": None if cal is None else bool(str(cal).strip()) and not str(cal).lower().startswith("no "),
         "edit": json.dumps([bool(row.get("inverted")), _number(row.get("cumulativeIRShiftSeconds")) or 0.0, _number(row.get("alignSPLOffsetdB")) or 0.0, _number(row.get("timingOffset")) or 0.0]),
         "changed": bool(row.get("inverted") or _number(row.get("cumulativeIRShiftSeconds")) or _number(row.get("alignSPLOffsetdB"))),
@@ -315,6 +412,9 @@ class RewLink:
         self._config = get_config
         self.folder = folder / FOLDER
         self._tries: dict[str, int] = {}
+        self._arrived: list[str] = []  # new sweeps since the last look
+        self._pairs: dict[str, str] = {}  # compared, or found impossible to compare: sweep -> earlier one
+        self.guide = None  # app.audio.rew_guide.Guide
         self._wake = asyncio.Event()
         self._viewed = float("-inf")
         self._seen: set[str] | None = None  # uuids REW had before; None until the first good answer
@@ -493,6 +593,8 @@ class RewLink:
     async def run(self) -> None:
         while True:
             pause: float | None = None
+            if self.guide is not None:
+                await self._mind_guide()
             if self.enabled:
                 await self.poll()
                 pause = (FAST_S if self.watched() else SLOW_S) if self._ok else (FAST_S if self.watched() else LOST_S)
@@ -501,6 +603,14 @@ class RewLink:
             except TimeoutError:
                 pass
             self._wake.clear()
+
+    async def _mind_guide(self) -> None:
+        try:
+            if not self.enabled:
+                await self.guide.stop("Follow REW was switched off.")
+            await self.guide.tick()
+        except Exception:
+            logger.exception("REW guide: the outputs could not be given back")
 
     async def poll(self) -> None:
         url = self.url
@@ -519,7 +629,90 @@ class RewLink:
             return
         if self.enabled and url == self.url:  # not switched off or moved meanwhile
             self._take(rows, settings)
+            arrived, self._arrived = self._arrived, []
+            if arrived:
+                await self._ask_rear(arrived)
+                if self.guide is not None:
+                    await self.guide.arrived(arrived)
             await self._copy_one(client)
+            await self._compare_one()
+
+    async def _ask_rear(self, uuids: list[str]) -> None:
+        """How well did the rear box keep time while these sweeps were made? An older one does not say."""
+        cfg = self._config()
+        if not _has_rear(cfg) or not cfg.dba.paired_slave_ip or len(uuids) != 1:
+            return
+        from app.network.dba_discovery import push_slave_command
+
+        window = sweep_seconds(self._settings) + 15.0  # REW's own time to work it out, and ours to notice
+        try:
+            res = await push_slave_command(cfg.dba.paired_slave_ip, 8000, "GET", f"/api/dba/rear-timing?seconds={window:.0f}")
+        except Exception as exc:
+            logger.info("REW link: the rear box did not say how it kept time (%s)", exc)
+            return
+        entry = self.sweeps.get(uuids[0])
+        found = rear_summary(res.get("seconds") or [], window) if isinstance(res, dict) and res.get("ok") else None
+        if entry is not None and found:
+            entry["rear_timing"] = found
+            logger.info("REW link: rear sub during %r: at most %.2f ms off, %.2f ms at the end, %d break(s)", entry["title"], found["worst_ms"], found["last_ms"], found["breaks"])
+            self._save()
+
+    # -------------------------------------------------------------- the same sweep twice
+
+    def _earlier_twin(self, uuid: str) -> str:
+        """The newest earlier sweep of the same speaker at the same place with the same settings, or ""."""
+        e = self.sweeps[uuid]
+        if not e.get("stored") or not e.get("speaker") or not e.get("position") or not when(e):
+            return ""
+
+        def same(o: dict) -> bool:
+            if not o.get("stored") or not 0 < when(o) < when(e) or any(o.get(k) != e.get(k) for k in ("speaker", "position", "place", "dba", "fir")):
+                return False
+            a, b = o.get("mic"), e.get("mic")
+            if a and b and max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"])) > SAME_SPOT:
+                return False
+            return all(not o.get(k) or not e.get(k) or o[k] == e[k] for k in ("hydra", "outs"))
+
+        found = [u for u, o in self.sweeps.items() if u != uuid and same(o)]
+        return max(found, key=lambda u: when(self.sweeps[u]), default="")
+
+    async def _compare_one(self) -> None:
+        for uuid, e in self.sweeps.items():
+            twin = self._earlier_twin(uuid)
+            if not twin:
+                self._pairs.pop(uuid, None)
+                if e.pop("repeat", None):
+                    self._save()
+                    return
+                continue
+            key = f"{twin} {e.get('edit')} {self.sweeps[twin].get('edit')}"
+            if self._pairs.get(uuid) == key or (e.get("repeat") or {}).get("key") == key:
+                continue
+            self._pairs[uuid] = key
+            try:
+                found = await self.compare(twin, uuid)
+            except (ValueError, KeyError) as exc:
+                logger.info("REW link: %r was not compared: %s", e.get("title"), exc)
+                continue
+            if self.sweeps.get(uuid) is e:
+                e["repeat"] = {**found, "key": key}
+                logger.info("REW link: %r: %s", e.get("title"), repeat_note(found)["text"])
+                self._save()
+            return  # one per look: it takes a moment on a small box
+
+    async def compare(self, earlier: str, later: str) -> dict[str, Any]:
+        """Two of Hydra's copies against each other."""
+        a, b = self.sweeps[earlier], self.sweeps[later]
+        lo = max(20.0, 1.2 * max(a.get("start_hz") or 0.0, b.get("start_hz") or 0.0))
+        hi = min(0.85 * min(a.get("end_hz") or 1e6, b.get("end_hz") or 1e6), 500.0 if lo < 70 else 2500.0)
+
+        def work() -> dict[str, Any]:
+            both = [self.stored(u) for u in (earlier, later)]
+            if None in both:
+                raise ValueError("Hydra has no copy of one of the sweeps.")
+            return sweep_compare.repeat(*(decode_impulse(x["ir"]) for x in both), lo, hi)
+
+        return {**await asyncio.to_thread(work), "title": a.get("title") or "", "with": earlier}
 
     def _lost(self, exc: Exception) -> None:
         self._error = "REW answered, but not as expected." if isinstance(exc, (httpx.HTTPStatusError, ValueError, KeyError)) and not isinstance(exc, httpx.InvalidURL) else "REW does not answer. Is it open with its API started, and does the PC\u2019s firewall let this box in?"
@@ -555,7 +748,8 @@ class RewLink:
                 entry.update(now[uuid])
                 changed = True
         # Loaded files, imports, Hydra's own and calculated curves are not sweeps the user just made.
-        made = [u for u in fresh if now[u]["timing"] is not None and not now[u]["file"] and not now[u]["title"].startswith(OWN_TITLE) and u not in self.sweeps]
+        made = [u for u in fresh if now[u]["timing"] is not None and not now[u]["file"] and not now[u]["title"].startswith(OWN_TITLE) and not now[u]["align"] and u not in self.sweeps]
+        self._arrived = made
         cfg = self._config()
         dba, fir = self.next["dba"], self.next["fir"]
         if dba is None and _has_rear(cfg):
@@ -574,6 +768,7 @@ class RewLink:
                 "fir": fir,
                 "new": True,
                 "hydra": snapshot(cfg),
+                "outs": outputs_now(cfg),
                 "rear": {"delay_ms": cfg.dba.rear_delay_ms, "trim_db": cfg.dba.absorption_trim_db, "inverted": cfg.dba.polarity_inverted} if _has_rear(cfg) else None,
             }
             logger.info("REW link: new sweep %r, speaker %s, microphone %s", now[uuid]["title"], self.sweeps[uuid]["speaker"] or "not chosen", self.sweeps[uuid]["position"] or "not chosen")
@@ -597,6 +792,7 @@ class RewLink:
         names = speakers(cfg)
         room = room_plan.load(self.home)
         rows = []
+        made = sorted((e for e in ({**self.sweeps.get(u, {}), **self._rows.get(u, {})} for u in {*self.sweeps, *self._rows}) if e.get("timing") and when(e)), key=when)
         order = [*(u for u in self.sweeps if u not in self._rows), *self._open]  # REW's order, newest last
         for uuid in order:
             if uuid in self.removed:
@@ -632,7 +828,8 @@ class RewLink:
                 "fir": entry.get("fir"),
                 "suggest": hint,
                 "hydra": entry.get("hydra") or "",
-                "notes": check_sweep(entry, speaker, hint, names),
+                "notes": check_sweep(entry, speaker, hint, names, [m for m in made if when(m) < when(entry)][-3:]),
+                "align": entry.get("align"),
             })
         rows.reverse()
         return {
@@ -653,13 +850,17 @@ class RewLink:
             "hydra_setup": check_hydra(cfg, self.next["speaker"], self.next["dba"], self.next["fir"]) if self.enabled else [],
             "sweeps": rows,
             "removed": len(self.removed),
+            "guide": self.guide.view() if self.guide is not None and self.enabled else None,
         }
 
 
 def get(state) -> RewLink:
     link = getattr(state, "rew_link", None)
     if link is None:
+        from app.audio.rew_guide import Guide
+
         link = state.rew_link = RewLink(state.config_store.path.parent, state.config_store.get)
+        link.guide = Guide(state, link)
     return link
 
 
