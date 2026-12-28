@@ -3241,6 +3241,15 @@ async def dba_confidence_probe(
     }
 
 
+@router.get("/dba/rear-timing")
+async def get_rear_timing(request: Request, seconds: float = Query(default=60.0, ge=1.0, le=900.0)) -> dict:
+    """On the rear box: how far its sound was from the right time, for the last seconds. The Master asks after
+    each REW sweep."""
+    adapter = request.app.state.orchestrator.renderers.get("aes67")
+    history = getattr(adapter, "timing_history", lambda _s: None)(seconds)
+    return {"ok": history is not None, **(history or {})}
+
+
 @router.post("/dba/confidence-test")
 async def run_dba_confidence_test(payload: DBAConfidenceTestRequest, request: Request) -> dict:
     """Run a Master <-> Slave network & PTP readiness confidence test."""

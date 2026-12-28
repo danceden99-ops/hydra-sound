@@ -31,7 +31,7 @@ from app.api.routes import (
 )
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
-from app.audio import dac_watch, equipment, interface_watch, rew_link
+from app.audio import dac_watch, equipment, interface_watch, rew_guide, rew_link
 from app.audio.camilladsp import (
     CamillaDSPManager,
     check_dba_tee_runtime,
@@ -130,6 +130,7 @@ async def sync_multichannel_runtime(state, cfg) -> dict:
 async def lifespan(app: FastAPI):
     config_store = ConfigStore()
     restore_after_crash(config_store)
+    rew_guide.recover(config_store)
     cfg = config_store.get()
     if drop_front_fir_compensation(cfg.dba):  # a rear delay saved by v6.8.25 or older
         config_store.save(cfg)

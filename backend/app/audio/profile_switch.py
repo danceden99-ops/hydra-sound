@@ -20,6 +20,7 @@ import logging
 from collections.abc import Iterator
 
 from app.audio import profiles as prof
+from app.audio import rew_guide
 from app.config import HydraConfig
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,7 @@ class ProfileSwitcher:
         cur: HydraConfig = store.get()
         if not self._changes_something(cur, target_id, live):
             return None
+        rew_guide.let_go(self.state)  # what a list of REW sweeps muted must not be stored with the old profile
         old_id = cur.profiles.active_id
         if old_id != target_id:
             new, changes = prof.switch(cur, target_id)
