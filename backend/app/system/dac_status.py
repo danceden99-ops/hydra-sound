@@ -19,6 +19,7 @@ class DacStatus:
     rate: int = 0
     period_size: int = 0
     buffer_size: int = 0
+    state: str = ""  # RUNNING, PAUSED, XRUN, ...
 
     @property
     def played(self) -> int:
@@ -66,6 +67,7 @@ def read_dac_status(device_id: str) -> DacStatus | None:
             rate=int(hw.get("rate", "0").split()[0]),
             period_size=int(hw.get("period_size", "0")),
             buffer_size=int(hw.get("buffer_size", "0")),
+            state=st.get("state", ""),
         )
     except (OSError, ValueError, KeyError, IndexError):
         return None
