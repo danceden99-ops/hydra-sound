@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from app.config import HydraConfig
-from app.system.diagnostics import XRUNS, is_xrun_line
+from app.system.diagnostics import XRUNS, is_xrun_line, note_player_drain
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +119,7 @@ class RendererAdapter(ABC):
                     low = clean.lower()
                     if "end of stream reached" in low or "draining pcm" in low:
                         self._draining_until = time.monotonic() + 2.0
+                        note_player_drain()
                     elif (
                         "opening device:" in low
                         or "streaming playback started" in low

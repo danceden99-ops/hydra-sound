@@ -9,6 +9,7 @@ import re
 import subprocess
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,29 @@ class XrunCounter:
 XRUNS = XrunCounter()
 
 
+XRUN_DETAIL_CONTEXT = 4  # CamillaDSP lines shown before the XRUN line
+XRUN_DETAIL_MAX = 3  # XRUN lines explained per poll, so a storm cannot flood the log
+_LOG_TIME_RE = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)")
+_last_drain_at: datetime | None = None
+
+
+def note_player_drain() -> None:
+    """Remember when a player last started draining (end of track)."""
+    global _last_drain_at
+    # Local wall-clock time without a zone, like CamillaDSP's log lines.
+    _last_drain_at = datetime.now(UTC).astimezone().replace(tzinfo=None)
+
+
+def _log_time(line: str) -> datetime | None:
+    found = _LOG_TIME_RE.search(line)
+    if not found:
+        return None
+    try:
+        return datetime.fromisoformat(found.group(1))
+    except ValueError:
+        return None
+
+
 class CamillaLogWatcher:
     """Incrementally scans the CamillaDSP log file for playback underruns."""
 
@@ -93,8 +117,33 @@ class CamillaLogWatcher:
             except OSError:
                 return
             text = chunk.decode("utf-8", errors="replace")
-            hits = sum(1 for ln in text.splitlines() if is_xrun_line(ln))
-            XRUNS.record("camilladsp", hits)
+            lines = text.splitlines()
+            found = [i for i, ln in enumerate(lines) if is_xrun_line(ln)]
+            XRUNS.record("camilladsp", len(found))
+            if found:
+                self._explain(lines, found)
+
+    def _explain(self, lines: list[str], found: list[int]) -> None:
+        """Log what CamillaDSP wrote, and when, so a counted XRUN can be judged later."""
+        try:
+            with self.path.open("rb") as fh:
+                head = fh.readline(500).decode("utf-8", errors="replace")
+        except OSError:
+            head = ""
+        started = _log_time(head)
+        for i in found[:XRUN_DETAIL_MAX]:
+            at = _log_time(lines[i])
+            age = f"{(at - started).total_seconds():.2f} s" if at and started else "unknown"
+            drain = "none seen"
+            if at and _last_drain_at:
+                drain = f"{(at - _last_drain_at).total_seconds():+.2f} s"
+            logger.warning(
+                "XRUN detail: CamillaDSP had been running %s; time from the player's last drain: %s",
+                age,
+                drain,
+            )
+            for ln in lines[max(0, i - XRUN_DETAIL_CONTEXT) : i + 1]:
+                logger.warning("XRUN detail:   %s", ln[:300])
 
 
 # --- vcgencmd get_throttled -------------------------------------------------
