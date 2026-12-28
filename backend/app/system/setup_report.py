@@ -104,8 +104,10 @@ def _profiles(cfg: HydraConfig) -> list[str]:
     active_name = f"{active.name} ({active.id})" if active else pr.active_id
     input_map = ", ".join(f"{k}->{v}" for k, v in pr.input_map.items()) or "none"
     out = [
-        f"DSP profiles: on; active={active_name}; default={pr.default_id}; "
-        f"own_volume={pr.own_volume if pr.own_volume is not None else 'none'}; input_map=[{input_map}]"
+        (
+            f"DSP profiles: on; active={active_name}; default={pr.default_id}; "
+            f"own_volume={pr.own_volume if pr.own_volume is not None else 'none'}; input_map=[{input_map}]"
+        )
     ]
     for p in pr.profiles:
         fixed = f"{p.fixed_volume}%" if p.fixed_volume is not None else "off"
@@ -128,8 +130,10 @@ def _mimo(cfg: HydraConfig) -> list[str]:
     state = "playing" if playing else (f"on, not playing ({why})" if m.enabled else "off")
     presets = {p.id: p.name for p in cfg.eq_presets}
     out = [
-        f"MIMO-EQ: {state}; filters={len(m.filters)}; lead={m.lead_ms:.1f} ms; "
-        f"rate={m.sample_rate} Hz; made_at={m.made_at or '-'}"
+        (
+            f"MIMO-EQ: {state}; filters={len(m.filters)}; lead={m.lead_ms:.1f} ms; "
+            f"rate={m.sample_rate} Hz; made_at={m.made_at or '-'}"
+        )
     ]
     if m.room_eq:
         items = ", ".join(
@@ -162,8 +166,10 @@ def _preset_detail(preset) -> str:
 def _volume(cfg: HydraConfig) -> list[str]:
     v = cfg.volume
     return [
-        f"volume: mode={v.mode} | current={v.current_volume}% | max={v.max_volume}% | "
-        f"power_on={v.power_on_volume}% | muted={'yes' if v.muted else 'no'} | curve={v.curve}"
+        (
+            f"volume: mode={v.mode} | current={v.current_volume}% | max={v.max_volume}% | "
+            f"power_on={v.power_on_volume}% | muted={'yes' if v.muted else 'no'} | curve={v.curve}"
+        )
     ]
 
 
@@ -177,8 +183,10 @@ def _multichannel(cfg: HydraConfig) -> list[str]:
         eq = _preset_detail(presets.get(b.eq_preset_id)) if (b.eq_enabled and b.eq_preset_id) else "off"
         return [f"multichannel: off; main={b.name} | mono={'on' if b.mono else 'off'} | room_eq={eq}"]
     out = [
-        f"multichannel: on; device={mc.device_id or '-'} | channels={mc.device_channels} | "
-        f"format={mc.output_format} | clock={mc.clock_source} (input_a={mc.input_a_rate} Hz)"
+        (
+            f"multichannel: on; device={mc.device_id or '-'} | channels={mc.device_channels} | "
+            f"format={mc.output_format} | clock={mc.clock_source} (input_a={mc.input_a_rate} Hz)"
+        )
     ]
     matrix = ", ".join(f"{k}->[{','.join(v)}]" for k, v in mc.matrix.items()) or "none"
     out.append(f"  routing matrix: {matrix}")
@@ -280,8 +288,10 @@ def _sub_tuning(folder: Path | None, measure_info: dict | None) -> list[str]:
             else "none"
         )
         lines = [
-            f"Subwoofer Tuning: stage={measure_info.get('stage', '-')}; "
-            f"positions=[{', '.join(done) or 'none'}]; applied={applied}{stale}; last_check={chk_txt}"
+            (
+                f"Subwoofer Tuning: stage={measure_info.get('stage', '-')}; "
+                f"positions=[{', '.join(done) or 'none'}]; applied={applied}{stale}; last_check={chk_txt}"
+            )
         ]
         if err := measure_info.get("error"):
             lines.append(f"  last error/stop: {err}")
@@ -421,7 +431,6 @@ def _rate_agreement(cfg: HydraConfig) -> list[str]:
 
 def _camilla_live() -> list[str]:
     """Compact live CamillaDSP state snapshot if reachable on localhost."""
-    import json
     import urllib.request
 
     for port in (1234,):
