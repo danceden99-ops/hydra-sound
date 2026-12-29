@@ -5,12 +5,13 @@
 //
 // This project is licensed under the terms of the MIT license.
 //
-// Hydra Sound's copy of https://github.com/scripple/alsa_cdsp, commit 1a1b0a3, with three changes, marked
+// Hydra Sound's copy of https://github.com/scripple/alsa_cdsp, commit 1a1b0a3, with four changes, marked
 // "Hydra Sound":
 // - The end of a track is seen at once by a player that only looks at the PCM state. pibuz (Qobuz)
 //   waited 10 seconds for it at every change of the sample rate.
 // - Playback goes on after an underrun. The IO thread kept its old position, so the rest was silent.
 // - Data that comes just before an underrun is declared is played.
+// - The pipe to CamillaDSP does not run empty while there is sound to send.
 // License: scripts/native/pcm_cdsp.LICENSE. Built on the box by backend/app/audio/native.py.
 
 #define _GNU_SOURCE
@@ -457,11 +458,22 @@ static void *io_thread(snd_pcm_ioplug_t *io) {
     double writetime = (double)twrite.tv_sec + (double)twrite.tv_nsec/1e9;
     double excess = sampletime - writetime;
     if(excess > 0) {
+      // Hydra Sound: only while there is something left in the pipe. When CamillaDSP finds the pipe empty
+      // for two of its chunks, it fills the chunk up with zeros and runs them through all filters and
+      // delays, so delayed outputs play the wrong moment for a while. That happened at the start of
+      // a stream, while CamillaDSP fills its own buffers and reads faster than real time.
       excess *= 0.5;
-      tstop.tv_sec = (time_t)excess;
-      excess -= tstop.tv_sec;
-      tstop.tv_nsec = (long)(excess*1e9);
-      nanosleep(&tstop, NULL);
+      const double step = 0.002;
+      while (excess > 0) {
+        unsigned int left = 0;
+        if (ioctl(pcm->cdsp_pcm_fd, FIONREAD, &left) == -1 || left == 0)
+          break;
+        const double nap = excess < step ? excess : step;
+        tstop.tv_sec = 0;
+        tstop.tv_nsec = (long)(nap*1e9);
+        nanosleep(&tstop, NULL);
+        excess -= nap;
+      }
     }
     excessive("Frames = %lu = %lf secs, Write Time = %lf\n", frames, sampletime, writetime);
 

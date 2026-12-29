@@ -119,6 +119,9 @@ conf = yaml.safe_load(open(next(a for a in args if a.endswith("camilladsp.yml"))
 n = len([f for f in os.listdir("{folder}") if f.startswith("heard")])
 conf["devices"]["playback"].update(type="File", filename="{folder}/heard%d.raw" % n)
 conf["devices"]["playback"].pop("device")
+if {delay}:  # behind a delay, sound that CamillaDSP puts in or leaves out moves everything
+    conf["filters"]["late"] = dict(type="Delay", parameters=dict(delay={delay}, unit="samples"))
+    conf["pipeline"].append(dict(type="Filter", channels=[0, 1], names=["late"]))
 yaml.safe_dump(conf, open("{folder}/play%d.yml" % n, "w"))
 os.execv("{camilla}", ["camilladsp", "-s", args[args.index("-s") + 1], "{folder}/play%d.yml" % n])
 """
@@ -128,10 +131,12 @@ os.execv("{camilla}", ["camilladsp", "-s", args[args.index("-s") + 1], "{folder}
     not (sim.CAMILLA and shutil.which("gcc") and shutil.which("aplay") and Path("/usr/include/alsa/pcm_external.h").exists()),
     reason="needs camilladsp, gcc, the ALSA headers and aplay",
 )
-def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(("latency", "delay"), [("standard", 0), ("standard", 1000), ("lowest", 1000)])
+def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch, latency, delay) -> None:
     """A player, ALSA, Hydra's plugin, the start script and CamillaDSP at full volume: nothing may change or be
-    missing, also when the next track has another sample rate."""
-    audio, volume = AudioOutputConfig(device_id="hw:1,0", dither_24bit_spdif=False), VolumeConfig(mode="software", max_volume=100, current_volume=100)
+    missing, also when the next track has another sample rate. With a delay, this also shows that the plugin never lets
+    CamillaDSP wait: it would fill up its chunk with zeros and send them through its filters."""
+    audio, volume = AudioOutputConfig(device_id="hw:1,0", dither_24bit_spdif=False, latency_mode=latency), VolumeConfig(mode="software", max_volume=100, current_volume=100)
     monkeypatch.setattr(cdsp, "has_alsa_cdsp", lambda: True)
     monkeypatch.setattr(cdsp, "_config_provider", None)
     box = tmp_path / "box"
@@ -139,7 +144,7 @@ def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch) -> None:
     conf = box / "asound.conf"
     cdsp.CamillaDSPManager(config_path=box / "camilladsp.yml").configure_alsa_cdsp(audio, volume, asound_conf_path=conf)
     recorder = tmp_path / "camilladsp"
-    recorder.write_text(RECORDER.format(python=sys.executable, folder=tmp_path, camilla=sim.CAMILLA))
+    recorder.write_text(RECORDER.format(python=sys.executable, folder=tmp_path, camilla=sim.CAMILLA, delay=delay))
     recorder.chmod(0o755)
     text = conf.read_text()
     assert "pcm_type.cdsp" in text and "/usr/local/bin/camilladsp" in text
@@ -152,5 +157,7 @@ def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch) -> None:
         assert res.returncode == 0, res.stderr.decode()
         assert f"samplerate: {rate}" in (tmp_path / f"play{n}.yml").read_text()
         heard = np.fromfile(tmp_path / f"heard{n}.raw", "<i4").reshape(-1, 2)
+        sent = np.concatenate([np.zeros((delay, 2), "<i4"), track])  # the delay may hold back the last samples
         assert len(heard) >= len(track), f"{len(track) - len(heard)} samples of the end are missing"
-        assert (heard[: len(track)] == track).all() and not heard[len(track) :].any()
+        both = min(len(heard), len(sent))
+        assert (heard[:both] == sent[:both]).all() and not heard[both:].any()
