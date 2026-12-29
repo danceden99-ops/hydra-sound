@@ -709,5 +709,5 @@ def test_stall_line_in_the_log(caplog) -> None:
     parts = {"asleep": 10.6, "woke": 12.1, "status": 0.4, "audio": 0.9, "write": 0.1, "network": 0.0, "other": 0.0}
     with caplog.at_level("INFO"):
         receiver._handle({"ev": "stall", "why": "the system woke the receiver too late", "gap_ms": 24.0, "limit_ms": 21.3, "cpu_ms": 1.4, "queued_ms": 0.1, "core": 0, "parts": parts})
-    assert "rear stall: 24.0 ms between two blocks of audio (limit 21.3 ms); the system woke" in caplog.text
+    assert "rear stall: 24.0 ms between two blocks of audio (two blocks are 21.3 ms); the system woke" in caplog.text
     assert "[ms: planned wait 10.6, woken late by 12.1, audio 0.9; computing 1.4, waiting for a core 0.1; on core 0]" in caplog.text

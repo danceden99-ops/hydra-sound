@@ -264,7 +264,7 @@ OWN_WORK = {
     "audio": "working out the audio",
     "network": "taking in packets",
     "write": "handing over audio",
-    "other": "its reports",
+    "other": "doing its reports",
 }
 
 

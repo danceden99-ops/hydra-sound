@@ -152,7 +152,7 @@ class RearStats:
         self._kmsg = -1
 
     def _both(self, now: float) -> tuple[_Period, _Period]:
-        if self._run is None or self._period is None:
+        if self._run is None:  # not with the hour: the header is about the whole run
             self._run = _Period(now)
             self._since = time.strftime("%Y-%m-%d %H:%M")
         if self._period is None:

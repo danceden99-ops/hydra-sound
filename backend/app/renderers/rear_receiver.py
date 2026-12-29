@@ -269,7 +269,7 @@ class RearReceiver:
             )
         elif kind == "stall":
             proc = self._proc
-            gap = "" if ev["gap_ms"] is None else f": {ev['gap_ms']:.1f} ms between two blocks of audio (limit {ev['limit_ms']:.1f} ms)"
+            gap = "" if ev["gap_ms"] is None else f": {ev['gap_ms']:.1f} ms between two blocks of audio (two blocks are {ev['limit_ms']:.1f} ms)"
             spent = ", ".join(f"{PART_NAMES[k]} {v:.1f}" for k, v in ev["parts"].items() if v >= 0.5)
             logger.info(
                 "[aes67] %s stall%s; %s%s%s",

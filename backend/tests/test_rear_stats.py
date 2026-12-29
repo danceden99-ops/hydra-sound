@@ -50,6 +50,17 @@ def test_one_line_an_hour(tmp_path, caplog) -> None:
     assert "PTP clock offset typically 17 us, at worst 17 us, path delay 152 us" in lines[0]
 
 
+def test_the_header_covers_the_whole_run(tmp_path, monkeypatch, caplog) -> None:
+    clock = iter(["2026-12-29 10:02", "2026-12-29 11:03", "2026-12-29 12:04"])
+    monkeypatch.setattr(rear_stats.time, "strftime", lambda _f: next(clock))
+    stats = rear_stats.RearStats(tmp_path)
+    with caplog.at_level("INFO"):
+        for i in range(541):  # an hour and a half
+            stats.timing({"pauses": 1, "wait_ms": 40.0 if i == 5 else 24.0, "causes": {"own": 1}} if i % 90 == 5 else {}, now=i * 10.0)
+    assert len(caplog.records) == 1 and "last 60 min: 60 min played; stalls 4 " in caplog.records[0].getMessage()
+    assert stats.summary()[0].startswith("rear stats since 2026-12-29 10:02: 90 min played; stalls 6 (4.0 per hour played), longest 40 ms")
+
+
 @pytest.mark.parametrize(
     ("text", "trouble"),
     [
