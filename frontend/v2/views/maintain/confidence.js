@@ -1,11 +1,17 @@
-// Maintain -> Confidence Tests: loop tests between this Leader and a Follower, and the PTP clock test
-// with a follower or DBA slave (backend app/system/confidence.py and ptp_test.py).
+// Maintain -> Confidence Tests: the Audio Path Check of this unit or another one (backend app/system/dsp_check.py),
+// loop tests between this Leader and a Follower, and the PTP clock test with a follower or DBA slave
+// (backend app/system/confidence.py and ptp_test.py).
 
 import { get, post } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 
 const LABELS = { 30: "30 seconds", 300: "5 minutes", 3600: "1 hour" };
+const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"] };
 const TESTS = {
+  dsp: {
+    title: "Audio Path Check",
+    about: "Checks that what leaves CamillaDSP is what your settings say: crossovers, EQ, FIR, levels, delays, polarity, headroom, noise, and the volume a stream starts with. It plays test signals into memory only. Nothing goes to a speaker, so the amps can be on, and music keeps playing. Run it after importing a FIR, changing a crossover or updating.",
+  },
   ptp: {
     title: "PTP clock",
     about: "Checks that a follower or DBA slave is locked to the same clock as this unit, and how closely. It only reads the clocks, so music keeps playing and nothing is muted.",
@@ -87,6 +93,39 @@ export function mount(el) {
     );
   }
 
+  function dspBlock(data) {
+    const t = TESTS.dsp;
+    const unit = h("select", { "aria-label": "Unit to check", id: "dsp-unit" }, h("option", { value: "" }, "This unit"), data.units.map((u) => h("option", { value: u.ip }, `${u.name} (${u.ip})`)));
+    const start = h(
+      "button",
+      {
+        class: "btn btn-primary",
+        type: "button",
+        id: "start-dsp",
+        disabled: data.running,
+        onclick: () => {
+          start.disabled = true;
+          call("/api/confidence/start", { test: "dsp", address: unit.value });
+        },
+      },
+      "Run check"
+    );
+    return h(
+      "section",
+      { class: "block", id: "block-confidence-dsp" },
+      h("header", {}, h("h3", {}, t.title)),
+      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), h("div", { class: "buttons" }, data.units.length ? unit : null, start))
+    );
+  }
+
+  function checkTable(checks) {
+    return h(
+      "table",
+      { class: "proftable", id: "confidence-checks" },
+      h("tbody", {}, checks.map((c) => h("tr", {}, h("td", {}, h("span", { class: `badge ${(GRADES[c.grade] || GRADES.fail)[0]}` }, (GRADES[c.grade] || GRADES.fail)[1])), h("td", {}, c.name), h("td", {}, c.text))))
+    );
+  }
+
   function redraw() {
     drawn = "";
     if (last) render(last);
@@ -130,7 +169,7 @@ export function mount(el) {
   function render(data) {
     last = data;
     // The choices are only redrawn when something about them changes, so a selection is not lost.
-    const key = JSON.stringify([data.leader, data.followers, data.running, data.adat]);
+    const key = JSON.stringify([data.leader, data.followers, data.running, data.adat, data.units]);
     if (key !== drawn) {
       drawn = key;
       const notes = [];
@@ -138,6 +177,7 @@ export function mount(el) {
       else if (!data.followers.some((f) => f.online)) notes.push(h("p", { class: "note warn" }, "No follower is online."));
       clear(
         top,
+        dspBlock(data),
         ptpBlock(data),
         ...notes,
         testBlock("aes67", data),
@@ -146,17 +186,20 @@ export function mount(el) {
     }
     const r = data.result;
     const done = Math.floor(data.elapsed / 60);
+    const timed = data.seconds > 0;
+    const [tone, word] = (r && GRADES[r.grade]) || (r && r.ok ? ["good", "Passed"] : ["bad", "Failed"]);
+    const about = r ? [TESTS[r.test]?.title, r.follower, LABELS[r.seconds], new Date(r.when).toLocaleString()].filter(Boolean).join(" \u00b7 ") : "";
     clear(
       status,
       data.running
         ? h(
             "section",
             { class: "block", id: "block-confidence-status" },
-            h("header", {}, h("h3", {}, `Running: ${TESTS[data.test]?.title}, ${data.follower}`), h("span", { class: "summary" }, `${done}:${String(data.elapsed % 60).padStart(2, "0")} of ${LABELS[data.seconds]}`)),
+            h("header", {}, h("h3", {}, `Running: ${TESTS[data.test]?.title}, ${data.follower}`), timed ? h("span", { class: "summary" }, `${done}:${String(data.elapsed % 60).padStart(2, "0")} of ${LABELS[data.seconds]}`) : null),
             h(
               "div",
               { class: "block-body" },
-              h("progress", { max: data.seconds, value: data.elapsed, style: "width:100%" }),
+              h("progress", timed ? { max: data.seconds, value: data.elapsed, style: "width:100%" } : { max: 1, value: data.progress || 0, style: "width:100%" }),
               h("p", {}, data.message),
               h("div", { class: "buttons" }, h("button", { class: "btn btn-danger", type: "button", onclick: () => call("/api/confidence/stop", {}) }, "Stop test"))
             )
@@ -166,8 +209,8 @@ export function mount(el) {
         ? h(
             "section",
             { class: "block", id: "block-confidence-result" },
-            h("header", {}, h("h3", {}, "Last result"), h("span", { class: `badge ${r.ok ? "good" : "bad"}` }, r.ok ? "Passed" : "Failed")),
-            h("div", { class: "block-body" }, h("p", {}, r.summary), h("p", { class: "muted small" }, `${TESTS[r.test]?.title} \u00b7 ${r.follower} \u00b7 ${LABELS[r.seconds]} \u00b7 ${new Date(r.when).toLocaleString()}`))
+            h("header", {}, h("h3", {}, "Last result"), h("span", { class: `badge ${tone}` }, word)),
+            h("div", { class: "block-body" }, h("p", {}, r.summary), r.checks ? checkTable(r.checks) : null, h("p", { class: "muted small" }, about))
           )
         : null,
       data.lines.length ? h("pre", { class: "small", style: "white-space:pre-wrap;max-height:16em;overflow:auto" }, data.lines.join("\n")) : null

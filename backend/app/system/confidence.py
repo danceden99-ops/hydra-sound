@@ -7,6 +7,8 @@
 * ``adat``: needs Optical Out -> Optical In in both directions between two Scarlett interfaces. The
   Follower passes ADAT in to ADAT out; the Leader runs ``scripts/adat_loopback_test.py``. Both stop
   playing for the test and put routing, line input and profile back. No setting is changed.
+* ``dsp``: the Audio Path Check. Test signals through this box's own CamillaDSP settings into memory, no sound
+  (app.system.dsp_check). Runs on this unit, or on another one that is asked to.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from types import SimpleNamespace
 
 import httpx
 from app.audio import equipment
-from app.system import ptp_test
+from app.system import dsp_job, ptp_test
 from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
@@ -466,6 +468,7 @@ def result_lines(folder: Path) -> list[str]:
         return [*lines, "#   none run yet"]
     for r in reversed(results):
         lines.append(f"#   {r.get('when')}  {r.get('test')}  with {r.get('follower')}, {r.get('seconds')} s: {r.get('summary')}")
+        lines += [f"#       {c.get('grade', '').upper():4}  {c.get('name')}: {c.get('text')}" for c in r.get("checks") or []]
         if r.get("counts"):
             lines.append(f"#       {r['counts']}")
     return lines
@@ -480,7 +483,7 @@ class ConfidenceRunner:
         self._proc: asyncio.subprocess.Process | None = None
         self._started = 0.0
         self.lines: deque[str] = deque(maxlen=60)
-        self.info: dict = {"test": "", "follower": "", "seconds": 0, "message": "", "result": None}
+        self.info: dict = {"test": "", "follower": "", "seconds": 0, "message": "", "result": None, "progress": 0.0}
 
     @property
     def running(self) -> bool:
@@ -498,10 +501,11 @@ class ConfidenceRunner:
         self.lines.append(f"{datetime.now().astimezone():%H:%M:%S}  {text}")
         logger.log(level, "Confidence test (%s, %s): %s", self.info["test"], self.info["follower"], text)
 
-    def _finish(self, ok: bool, summary: str, counts: str = "") -> None:
+    def _finish(self, ok: bool, summary: str, counts: str = "", **more) -> None:
         result = {
             "ok": ok, "summary": summary, "counts": counts, "test": self.info["test"], "follower": self.info["follower"],
             "seconds": self.info["seconds"], "when": datetime.now().astimezone().isoformat(timespec="seconds"),
+            **more,
         }  # fmt: skip
         self.info["result"] = result
         self._say(summary, logging.INFO if ok else logging.WARNING)
@@ -517,19 +521,19 @@ class ConfidenceRunner:
         if self.running:
             raise RuntimeError("A confidence test is already running.")
         measure = getattr(self.state, "measure_session", None)
-        if test == "adat" and measure is not None and measure.hold is not None:
+        if test in ("adat", "dsp") and measure is not None and measure.hold is not None:
             raise RuntimeError("Subwoofer Tuning is open. Press Resume music there first.")
         self._stop = threading.Event()
         self._started = time.monotonic()
         self.lines.clear()
-        self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None}
-        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp}[test]
+        self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None, "progress": 0.0}
+        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp, "dsp": self._dsp}[test]
         base = f"http://{follower.ip}:{follower.port}"
-        url = base if test == "ptp" else f"{base}/api/confidence/follower"
+        url = {"ptp": base, "dsp": f"{base}/api/confidence/peer/dsp" if follower.ip else ""}.get(test, f"{base}/api/confidence/follower")
         self._task = asyncio.create_task(self._guard(run, url, seconds))
 
     async def _guard(self, run, url: str, seconds: int) -> None:
-        self._say(f"Starting, {seconds} seconds")
+        self._say(f"Starting, {seconds} seconds" if seconds else "Starting")
         try:
             await run(url, seconds)
         except Exception as exc:
@@ -656,6 +660,49 @@ class ConfidenceRunner:
         self._say(samples.line())
         ok, summary = samples.verdict()
         self._finish(ok, ("Stopped early. " if self._stop.is_set() else "") + summary, samples.line())
+
+    # ------------------------------------------------------------ the Audio Path Check
+    async def _dsp(self, url: str, _seconds: int) -> None:
+        result = await (self._dsp_there(url) if url else dsp_job.run(self.state, self._stop, self._step))
+        if result is None:
+            self._finish(False, "Stopped before the end.")
+            return
+        grade, checks = result["grade"], result["checks"]
+        bad = [c for c in checks if c["grade"] == ("fail" if grade == "fail" else "warn")]
+        if bad:
+            summary = "; ".join(f"{c['name']}: {c['text']}" for c in bad[:3]) + (f"; and {len(bad) - 3} more" if len(bad) > 3 else "")
+        else:
+            summary = result.get("summary") or f"The sound leaves CamillaDSP as set. {len(checks)} checks passed."
+        self._finish(grade != "fail", summary, grade=grade, checks=checks)
+
+    def _step(self, done: float, step: str) -> None:
+        self.info["progress"] = done
+        if step and self.info["message"] != step:
+            self._say(step)
+
+    async def _dsp_there(self, url: str) -> dict | None:
+        """Ask another unit to check itself, and wait for its result."""
+        await self._ask("POST", url)
+        misses = 0
+        while not self._stop.is_set():
+            await asyncio.sleep(1.0)
+            try:
+                view = await self._ask("GET", url)
+                misses = 0
+            except (httpx.HTTPError, RuntimeError):
+                misses += 1
+                if misses > 10:
+                    raise
+                continue
+            if view["running"]:
+                self._step(view.get("progress") or 0.0, view["message"])
+                continue
+            result = view["result"] or {}
+            if not result.get("checks"):
+                raise RuntimeError(result.get("summary") or "The unit gave no result.")
+            return {"grade": result["grade"], "checks": result["checks"], "summary": result["summary"]}
+        await self._ask("DELETE", url)
+        return None
 
     async def shutdown(self) -> None:
         if self.running:
