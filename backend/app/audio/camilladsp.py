@@ -22,7 +22,7 @@ from app.audio.alsa import (
     select_best_pcm_format,
     supported_camilla_formats,
 )
-from app.audio.eq import cdsp_biquad, compute_max_boost_db
+from app.audio.eq import cdsp_biquad, compute_max_boost_db, get_active_eq_fir_latency_ms
 from app.audio.latency import chunk_frames, divisor
 from app.audio.native import build_cdsp_plugin, build_tee_plugin
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig, is_sub_receiver
@@ -835,9 +835,12 @@ def build_camilladsp_config(
             and preset.impulse_taps > 0
             and preset.impulse_sample_rate > 0
         ):
-            fir_delay_ms = round(
-                (preset.impulse_taps / (2.0 * preset.impulse_sample_rate)) * 1000.0, 4
-            )
+            # As long as the filter really takes (taps / 2 is right for a linear-phase FIR only).
+            fir_delay_ms, kind = get_active_eq_fir_latency_ms(eq_cfg)
+            if kind in ("none", "unknown"):
+                fir_delay_ms = round(
+                    (preset.impulse_taps / (2.0 * preset.impulse_sample_rate)) * 1000.0, 4
+                )
             if fir_delay_ms > 0.0:
                 opp_ch = [1] if preset.left_impulse_path else [0]
                 filters["eq_fir_skew_comp"] = {

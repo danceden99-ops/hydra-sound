@@ -440,7 +440,9 @@ def build_multichannel_camilladsp_config(
         elif rate_i != capture_rate:
             devices["resampler"] = {"type": "AsyncSinc", "profile": profile["profile"]}
             devices["capture_samplerate"] = int(capture_rate)
-    devices["playback"] = {"type": "Alsa", "channels": total, "device": playback_device, "format": mc.output_format}
+    # CamillaDSP has two kinds of 24 bits in 4 bytes and wants to know which; ALSA's S24_LE is the "right justified" one.
+    out_format = "S24_4_RJ_LE" if mc.output_format == "S24_4_LE" else mc.output_format
+    devices["playback"] = {"type": "Alsa", "channels": total, "device": playback_device, "format": out_format}
 
     # ---------------------------------------------------------------- mixer (routing grid)
     lfe = lfe_channel(cfg, capture_device, capture_first, capture_channel_count) if bridge else None
