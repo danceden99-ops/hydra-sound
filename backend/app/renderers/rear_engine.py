@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from app.system.dac_status import read_dac_status
+from app.system.start_volume import put_start_volume
 
 RING = 1 << 19  # frames kept by timestamp (5.4 s at 96 kHz)
 NTP_EPOCH = 2_208_988_800
@@ -86,6 +87,7 @@ class EngineConfig:
     channel_offset: int = 0
     need_reports: bool = False  # subwoofer receiver: without the sender's play times it cannot line up
     env: dict = field(default_factory=dict)
+    start_volume: dict = field(default_factory=dict)  # arguments of put_start_volume
 
 
 class ClockLine:
@@ -804,6 +806,15 @@ class Engine:
     def _run_dsp(self, socks: list[socket.socket]) -> str:
         """Run CamillaDSP and feed it until something fails; returns the reason."""
         cfg = self.cfg
+        # Before every start, also the ones this program makes by itself: CamillaDSP's own state file
+        # can be empty or behind after it was closed.
+        if cfg.start_volume:
+            try:
+                muted = put_start_volume(**cfg.start_volume)
+            except OSError as exc:
+                return f"the start volume cannot be written ({exc})"
+            if muted:
+                self.emit(ev="note", text=f"CamillaDSP starts muted: {muted}")
         self.proc = subprocess.Popen(
             cfg.camilla,
             stdin=subprocess.PIPE,

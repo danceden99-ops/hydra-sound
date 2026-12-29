@@ -14,6 +14,8 @@ import pytest
 import websockets
 import yaml
 from app.audio import camilladsp
+from app.renderers import rear_engine
+from app.system.start_volume import put_start_volume
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "camilla_cdsp_config.sh"
 BIN = os.environ.get("CAMILLADSP_BIN") or shutil.which("camilladsp")
@@ -130,3 +132,59 @@ def test_a_muted_start_does_not_outlive_a_rate_change(box, monkeypatch) -> None:
             await asyncio.to_thread(new.close)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("wanted", "limit", "start", "muted"),
+    [
+        ((-39.05, False), -10.93, (-39.05, False), False),
+        ((-39.05, True), -10.93, (-39.05, True), False),
+        ((0.0, False), -10.93, (-80.0, True), True),
+        (None, -10.93, (-80.0, True), True),
+        (None, None, (0.0, False), False),  # no software volume: CamillaDSP's file is left alone
+    ],
+)
+def test_the_rear_start_volume(tmp_path, wanted, limit, start, muted) -> None:
+    source, state = tmp_path / "hydra_volume.yml", tmp_path / "camilladsp_state.yml"
+    if wanted:
+        source.write_text(camilladsp._state_text(Path("x"), *wanted))
+    state.write_text(camilladsp._state_text(Path("x"), 0.0, False))
+    assert bool(put_start_volume(str(source), str(state), "c.yml", limit)) is muted
+    data = yaml.safe_load(state.read_text())
+    assert (data["volume"][1], data["mute"][1]) == start
+
+
+def test_every_rear_start_takes_hydras_volume(tmp_path, monkeypatch) -> None:
+    """Also the restarts the receiver makes by itself, after CamillaDSP left its state file empty."""
+    source, state = tmp_path / "hydra_volume.yml", tmp_path / "camilladsp_state.yml"
+    source.write_text(camilladsp._state_text(Path("x"), -39.05, False))
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def popen(*_a, **_k):
+        seen.append(yaml.safe_load(state.read_text()))
+        raise Stop
+
+    monkeypatch.setattr(rear_engine.subprocess, "Popen", popen)
+    start = {"wanted": str(source), "state": str(state), "config": "c.yml", "limit_db": -10.93}
+    cfg = rear_engine.EngineConfig(group="", port=1, rate=96000, bits=24, channels=2, device="hw:9", camilla=["x"], chunk=1024, start_volume=start)
+    engine = rear_engine.Engine(cfg, emit=lambda **_e: None)
+    for _ in range(2):
+        state.write_text("")
+        with pytest.raises(Stop):
+            engine._run_dsp([])
+    assert [(d["volume"][1], d["mute"][1]) for d in seen] == [(-39.05, False)] * 2
+
+
+def test_the_receiver_hands_the_limit_to_the_engine(tmp_path, monkeypatch) -> None:
+    from app.config import HydraConfig
+
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
+    cfg = HydraConfig()
+    cfg.volume.mode = "software"
+    got = camilladsp.rear_start_volume(cfg)
+    assert got["wanted"] == str(tmp_path / "hydra_volume.yml") and got["limit_db"] < 0.01
+    cfg.volume.mode = "hardware"
+    assert camilladsp.rear_start_volume(cfg)["limit_db"] is None

@@ -15,7 +15,11 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
-from app.audio.camilladsp import prepare_rear_engine, reap_orphan_camilladsp
+from app.audio.camilladsp import (
+    prepare_rear_engine,
+    reap_orphan_camilladsp,
+    rear_start_volume,
+)
 from app.audio.signal_monitor import SignalMonitor
 from app.config import HydraConfig, is_sub_receiver
 from app.system.dac_status import card_dir
@@ -173,6 +177,7 @@ class RearReceiver:
                 "need_reports": self.sub,
                 "camilla": prepare_rear_engine(self.cfg, s.sample_rate, chunk),
                 "chunk": chunk,
+                "start_volume": rear_start_volume(self.cfg),
                 "offset_ms": rc.ptp_link_offset_ms,
                 "payload_type": s.payload_type,
                 "source_ip": s.source_ip,

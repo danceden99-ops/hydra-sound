@@ -966,17 +966,6 @@ def _state_text(config_path: Path, db: float, muted: bool) -> str:
     return yaml.safe_dump(state, sort_keys=False)
 
 
-def _start_volume_ok(path: Path, limit_db: float) -> bool:
-    """CamillaDSP starts at the volume in its state file, or at 0 dB without one, and its own limit
-    only takes hold after the ramp (0.1 s). So that file must exist and be within the limit.
-    scripts/camilla_cdsp_config.sh does the same check for the streaming sources."""
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return float(data["volume"][1]) <= limit_db + 0.01
-    except (OSError, yaml.YAMLError, KeyError, IndexError, TypeError, ValueError):
-        return False
-
-
 def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
     """Write CamillaDSP's config for the low-delay receiver; returns its command line.
 
@@ -987,11 +976,6 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
 
     path = _default_camilla_config_path()
     state = path.parent / CAMILLA_STATE_NAME
-    wanted = path.parent / HYDRA_VOLUME_NAME
-    if cfg.volume.mode == "software" and not _start_volume_ok(wanted, percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve)):
-        _atomic_write_text(state, _state_text(path, -80.0, True))  # Hydra sets the volume when audio arrives
-    elif wanted.is_file():
-        _atomic_write_text(state, wanted.read_text(encoding="utf-8"))
     wide = _wide_stereo(cfg, rate) if is_sub_receiver(cfg) else None
     if not is_sub_receiver(cfg):
         data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
@@ -1016,6 +1000,18 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
         "-o", str(CAMILLA_LOG_PATH),
         str(path),
     ]  # fmt: skip
+
+
+def rear_start_volume(cfg) -> dict:
+    """What the receiver needs to put the volume in place before each CamillaDSP start (put_start_volume)."""
+    path = _default_camilla_config_path()
+    software = cfg.volume.mode == "software"
+    return {
+        "wanted": str(path.parent / HYDRA_VOLUME_NAME),
+        "state": str(path.parent / CAMILLA_STATE_NAME),
+        "config": str(path),
+        "limit_db": percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve) if software else None,
+    }
 
 
 class HotSwapError(RuntimeError):

@@ -61,7 +61,7 @@ Three selectable volume modes:
 3. **Software (32-bit+):** Adjusts CamillaDSP master gain in 64-bit float / 32-bit integer output precision.
 
 Features:
-- **Start volume:** each new CamillaDSP (one per stream and sample rate) starts with the volume and mute in `hydra_volume.yml`. Only Hydra writes that file; `scripts/camilla_cdsp_config.sh` copies it to CamillaDSP's state file (`camilladsp_state.yml`) for every start and starts muted if it is missing or above the limit. The state file itself is never read as a source: CamillaDSP rewrites it and can leave it empty or with an old mute.
+- **Start volume:** each new CamillaDSP (one per stream and sample rate) starts with the volume and mute in `hydra_volume.yml`. Only Hydra writes that file; `scripts/camilla_cdsp_config.sh` (on a rear box `system/start_volume.py`, from the receiver) copies it to CamillaDSP's state file (`camilladsp_state.yml`) for every start and starts muted if it is missing or above the limit. The state file itself is never read as a source: CamillaDSP rewrites it and can leave it empty or with an old mute.
 - **Curves:** Selectable **Logarithmic** (perceptually linear dB scale) or **Linear** mapping.
 - **Limits & Steps:** Configurable Power-On Volume, Maximum Volume Limit, and Step Size (%).
 - **Client App Sync:** When volume changes via Web GUI or IR remote, the Orchestrator pushes the updated volume level back to the active renderer so the native app's volume slider stays synchronized. This is implemented for Spotify (`librespot`) and Qobuz (`pibuz`), which also report slider changes back to Hydra; AirPlay and DLNA sliders are not synced.
