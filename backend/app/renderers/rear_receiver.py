@@ -20,6 +20,7 @@ from app.audio.signal_monitor import SignalMonitor
 from app.config import HydraConfig, is_sub_receiver
 from app.system.dac_status import card_dir
 from app.system.diagnostics import XRUNS
+from app.system.rear_stats import REAR_STATS, SAMPLE_S
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,17 @@ def engine_available(cfg: HydraConfig) -> str:
 
 def start_chunk(rate: int) -> int:
     return 512 if rate <= 48000 else 1024 if rate <= 96000 else 2048
+
+
+PART_NAMES = {
+    "asleep": "planned wait",
+    "woke": "woken late by",
+    "status": "DAC position",
+    "audio": "audio",
+    "write": "handing over",
+    "network": "packets",
+    "other": "other",
+}
 
 
 def _level(db: float) -> str:
@@ -100,6 +112,19 @@ class RearReceiver:
 
     def start(self) -> None:
         self._thread.start()
+        threading.Thread(target=self._watch_system, daemon=True, name="rear-stats").start()
+
+    def _watch_system(self) -> None:
+        """Read the system's counters now and then while audio plays, for the statistics."""
+        while not self._stop.wait(SAMPLE_S):
+            if not self.streaming:
+                REAR_STATS.idle()
+                continue
+            try:
+                pcm = card_dir(output_device(self.cfg))
+                REAR_STATS.sample(None if pcm is None else pcm.parents[1])
+            except Exception as exc:  # only statistics
+                logger.debug("[rear stats] reading failed: %s", exc)
 
     def alive(self) -> bool:
         return self._thread.is_alive() and not self._stop.is_set()
@@ -237,6 +262,18 @@ class RearReceiver:
                 _level(ev["before_db"]),
                 _level(ev["after_db"]),
             )
+        elif kind == "stall":
+            proc = self._proc
+            gap = "" if ev["gap_ms"] is None else f": {ev['gap_ms']:.1f} ms between two blocks of audio (limit {ev['limit_ms']:.1f} ms)"
+            spent = ", ".join(f"{PART_NAMES[k]} {v:.1f}" for k, v in ev["parts"].items() if v >= 0.5)
+            logger.info(
+                "[aes67] %s stall%s; %s%s%s",
+                self.name,
+                gap,
+                ev["why"],
+                f" [ms: {spent}; computing {ev['cpu_ms']:.1f}, waiting for a core {ev['queued_ms']:.1f}; on core {ev['core']}]" if spent else "",
+                REAR_STATS.busiest({proc.pid} if proc is not None else set()),
+            )
         elif kind == "dac":
             self._dsp_failures = 0
             logger.info(
@@ -245,6 +282,8 @@ class RearReceiver:
             )
         elif kind == "xrun":
             XRUNS.record("aes67")
+            if self.streaming:
+                REAR_STATS.dropout()
             logger.warning("[aes67] low-delay receiver: the DAC ran dry (dropout); lining up again")
         elif kind == "late":
             logger.warning(
@@ -283,11 +322,13 @@ class RearReceiver:
         if offset is None:
             return "; PTP clock offset could not be read", False
         delay = data.get("mean_path_delay_ns")
+        REAR_STATS.ptp(offset, delay)
         path = "" if delay is None else f", path delay {delay / 1000.0:.0f} us"
         return f"; PTP clock offset {offset / 1000.0:+.1f} us{path}", abs(offset) / 1000.0 > PTP_OFFSET_WARN_US
 
     def _timing(self, ev: dict) -> None:
         self.timing = ev
+        REAR_STATS.timing(ev)
         now = time.monotonic()
         trouble = ev["late_ms"] or ev["lost_ms"] or ev["jumps"] or ev.get("pauses")
         if now - self._last_timing_log < TIMING_LOG_S and self._last_timing_log and not trouble:

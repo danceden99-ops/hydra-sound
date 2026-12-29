@@ -68,8 +68,10 @@ def _script(tmp_path, state: str | None, limit: str = "      limit: -10.93\n") -
     (tmp_path / "camilladsp_in.yml").write_text(f"devices:\n  samplerate: $samplerate$\nfilters:\n  master_volume:\n    parameters:\n      fader: Aux1\n{limit}")
     path = tmp_path / "camilladsp_state.yml"
     path.unlink(missing_ok=True)
+    wanted = tmp_path / "hydra_volume.yml"
+    wanted.unlink(missing_ok=True)
     if state is not None:
-        path.write_text(state)
+        wanted.write_text(state)
     script = Path(__file__).resolve().parents[2] / "scripts" / "camilla_cdsp_config.sh"
     subprocess.run(["bash", str(script), "S32_LE", "96000", "2"], check=True, env={"PATH": "/usr/bin:/bin", "HYDRA_CONFIG_PATH": str(tmp_path / "config.json")})
     if not path.exists():

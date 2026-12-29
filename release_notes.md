@@ -15,7 +15,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **5.x** | `v5.0.0` | 2026-12-19 | `v5.0.2` (2026-12-19) | Analog Line/S/PDIF input, AES67 forwarding, priority override, and `aes67-bridge` profile |
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
-| **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.5` (2026-12-28) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
+| **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -129,7 +129,7 @@ Each section lists the date of the first tagged release in that major series, th
 ## 8.x — Subwoofer Tuning, MIMO-EQ, REW Sweeps & Status Screen
 
 - **First release:** `v8.0.0` — **2026-12-25**
-- **Range:** `v8.0.0` – `v8.8.5` (2026-12-28)
+- **Range:** `v8.0.0` – `v8.8.6` (2026-12-29)
 
 ### Major Features
 - **Subwoofer Tuning (`v8.0.0`–`v8.0.1`, `v8.2.0`):** Guided workflow to measure every subwoofer with a mic on the 16i16 and configure them together up to 80 Hz, separate movie settings and two-seat tuning, manual main speaker sweep integration, LFE channel tuning, and v8.0.0 audit fixes.
@@ -148,3 +148,6 @@ Each section lists the date of the first tagged release in that major series, th
 - **XRUN warnings (`v8.8.3`, `v8.8.4`):** each counted CamillaDSP XRUN is logged with its context (`XRUN detail`). The underrun of the old CamillaDSP running out at the end of a track, before a sample-rate change, is logged but no longer counted, so it no longer turns the health status red.
 - **Quieter diagnostics (`v8.8.4`):** information lines from the players (Qobuz and others) are logged as INFO instead of WARNING, and the PTP master no longer warns that NTP is also steering its clock (PTP takes its time from that clock).
 - **Rear audio gaps (`v8.8.5`):** the rear box logs each gap in the audio it receives: its length, whether packets were lost or the Master sent nothing, and the level just before and after.
+- **Silence after a sample rate change fixed (`v8.8.6`):** CamillaDSP could start muted and stay muted, because its own state file was also Hydra's memory for the volume, and CamillaDSP left that file empty or with an old mute when a stream closed. The volume and mute for each start now come from a file only Hydra writes.
+- **Cooling in the log (`v8.8.6`):** every five minutes CPU temperature, CPU use, clock, fan speed and fan power (average, lowest, highest), and a summary per run in the log header.
+- **Rear box statistics (`v8.8.6`):** each stall is logged with its cause and what else kept the box busy. One line an hour and a summary in the log header give stalls, how close the rear was to its right time, USB interrupts and errors, and the PTP offset, so that two boards can be compared.

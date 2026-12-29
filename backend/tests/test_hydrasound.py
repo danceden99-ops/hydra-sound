@@ -478,7 +478,7 @@ async def test_alsa_cdsp_template_and_statefile_volume_limits(
     ctrl = VolumeController(camilla)
     await ctrl.apply_power_on(audio, vol)
     assert vol.current_volume == 65  # Clamped to HYDRA_HARD_MAX_VOLUME
-    state_data = yaml.safe_load(camilla.statefile_path.read_text(encoding="utf-8"))
+    state_data = yaml.safe_load(camilla.volume_path.read_text(encoding="utf-8"))
     assert state_data["mute"][1] is False
     assert state_data["volume"][1] == round(percent_to_db(65, "logarithmic"), 2)
 

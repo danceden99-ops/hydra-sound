@@ -61,6 +61,7 @@ Three selectable volume modes:
 3. **Software (32-bit+):** Adjusts CamillaDSP master gain in 64-bit float / 32-bit integer output precision.
 
 Features:
+- **Start volume:** each new CamillaDSP (one per stream and sample rate) starts with the volume and mute in `hydra_volume.yml`. Only Hydra writes that file; `scripts/camilla_cdsp_config.sh` copies it to CamillaDSP's state file (`camilladsp_state.yml`) for every start and starts muted if it is missing or above the limit. The state file itself is never read as a source: CamillaDSP rewrites it and can leave it empty or with an old mute.
 - **Curves:** Selectable **Logarithmic** (perceptually linear dB scale) or **Linear** mapping.
 - **Limits & Steps:** Configurable Power-On Volume, Maximum Volume Limit, and Step Size (%).
 - **Client App Sync:** When volume changes via Web GUI or IR remote, the Orchestrator pushes the updated volume level back to the active renderer so the native app's volume slider stays synchronized. This is implemented for Spotify (`librespot`) and Qobuz (`pibuz`), which also report slider changes back to Hydra; AirPlay and DLNA sliders are not synced.
@@ -96,6 +97,7 @@ Features:
 - **Subwoofer Tuning** (`measure/`) plays and records its own bass sweeps through a measurement microphone and finds delay, level, polarity and EQ for all subwoofers ([SUBWOOFER-TUNING.md](SUBWOOFER-TUNING.md)).
 - **MIMO-EQ** (`measure/mimo.py` finds the filters with a search that scores evenness, decay, level and early bass at all places, starting from the settings in use, `audio/mimo_play.py` puts them into the multichannel config): two FIR filters per subwoofer channel, one from left and one from right, for streamed music only. `mimo_play.problem` decides on every config build whether they still fit the settings; if not, the normal tuning plays. `MimoConfig.room_eq` names the Room EQ of each output while the filters play (`mimo_play.with_room_eq`, applied at build time only). The search runs in its own low-priority process (`measure/mimo_job.py`), so it can be cancelled and leaves the music alone. The check sweep (`Session.mimo_check`) uses the config that music gets, with the main speakers' channels taken out of the first mixer.
 - **Audio Path**, confidence tests and health events show what is wired and what is running.
+- **Statistics in the log:** `system/cooling.py` (temperature and fan) and `system/rear_stats.py` (how steadily a rear box plays; `LoopWatch` in `renderers/rear_engine.py` finds the cause of each stall).
 - **Status screen on HDMI** (`kiosk/`): a separate low-priority program draws straight to the display driver (no desktop or browser), and every box shows the main box's status ([STATUS-SCREEN.md](STATUS-SCREEN.md)).
 
 ---

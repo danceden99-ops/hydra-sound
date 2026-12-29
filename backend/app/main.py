@@ -67,6 +67,7 @@ from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
 from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.confidence import recover as recover_confidence
+from app.system.cooling import COOLING
 from app.system.health import HealthMonitor
 from app.system.latency_run import restore_after_crash
 from app.system.logger import (
@@ -632,6 +633,13 @@ async def lifespan(app: FastAPI):
                 cur_cfg = config_store.get()
                 health = await get_audio_health(app.state, cur_cfg)
                 app.state.last_audio_health = health
+                temperature = get_cpu_temperature_c()
+                await asyncio.to_thread(
+                    COOLING.sample,
+                    temperature,
+                    health.get("cpu_percent"),
+                    None if cur_cfg.system.node_role == "slave_dba" else orchestrator.stream.state == "playing",
+                )
                 context = {
                     "stream": asdict(orchestrator.stream),
                     "pipeline": {
@@ -657,7 +665,7 @@ async def lifespan(app: FastAPI):
                     "system": {
                         "cpu_percent": health.get("cpu_percent"),
                         "memory_percent": psutil.virtual_memory().percent,
-                        "temperature_c": get_cpu_temperature_c(),
+                        "temperature_c": temperature,
                     },
                     "renderers": orchestrator.get_renderers_status(cur_cfg),
                 }

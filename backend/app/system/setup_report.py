@@ -17,6 +17,8 @@ from app.audio.dba_pipeline import rear_full_level_percent
 from app.audio.hotplug import active_output
 from app.config import HydraConfig
 from app.network import lan_guard
+from app.system.cooling import COOLING
+from app.system.rear_stats import REAR_STATS
 
 
 def _read_json(path: Path) -> dict:
@@ -484,11 +486,12 @@ def _system_health_checks(cfg: HydraConfig | None = None) -> list[str]:
             if ntp_on:
                 out.append(f"WARNING: NTP also steering clock alongside PTP: {', '.join(ntp_on)}")
     try:
-        from app.system.info import get_throttled
+        from app.system.diagnostics import get_throttled
 
         th = get_throttled()
-        if th:
-            out.append(f"throttled: {th}")
+        if th.get("available"):
+            flags = [k for k, v in th.items() if v is True and k.endswith(("_now", "_occurred"))]
+            out.append(f"throttling and power: {', '.join(flags) or 'none since power-on'} ({th['raw']})")
     except Exception:
         pass
     if shutil.which("dmesg"):
@@ -609,6 +612,8 @@ def setup_lines(
         ("Subwoofer Tuning", lambda: _sub_tuning(folder, measure_info)),
         ("integrations", lambda: _integrations(cfg)),
         ("system health", lambda: _system_health_checks(cfg)),
+        ("cooling", lambda: COOLING.summary()),
+        ("rear stats", lambda: REAR_STATS.summary()),
         ("AES67 timing", lambda: _timing(renderers, follower_timings or [])),
         ("follower/slave health", lambda: _follower_health(follower_health)),
         ("follower/slave logs", lambda: _follower_logs(follower_logs)),

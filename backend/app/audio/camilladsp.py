@@ -948,6 +948,24 @@ def build_camilladsp_bridge_config(
     return cfg
 
 
+# The volume and mute Hydra wants. Only Hydra writes this file. It must not be the file CamillaDSP gets with -s:
+# CamillaDSP rewrites that one by itself, in place, up to a second after a change. When it was closed in between
+# (each new sample rate), the file was left empty or with the new volume but the old mute, and the next
+# CamillaDSP started from that: silence for hours (2026-12-29). So each start gets a fresh copy.
+HYDRA_VOLUME_NAME = "hydra_volume.yml"
+CAMILLA_STATE_NAME = "camilladsp_state.yml"
+
+
+def _state_text(config_path: Path, db: float, muted: bool) -> str:
+    """Volume and mute of Hydra's fader (Aux1) in the form of a CamillaDSP state file."""
+    state = {
+        "config_path": str(config_path),
+        "mute": [False, bool(muted), False, False, False],
+        "volume": [0.0, round(float(db), 2), 0.0, 0.0, 0.0],
+    }
+    return yaml.safe_dump(state, sort_keys=False)
+
+
 def _start_volume_ok(path: Path, limit_db: float) -> bool:
     """CamillaDSP starts at the volume in its state file, or at 0 dB without one, and its own limit
     only takes hold after the ramp (0.1 s). So that file must exist and be within the limit.
@@ -968,9 +986,12 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
     from app.audio.dba_pipeline import build_rear_dba_camilladsp_config
 
     path = _default_camilla_config_path()
-    state = path.parent / "camilladsp_state.yml"
-    if cfg.volume.mode == "software" and not _start_volume_ok(state, percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve)):
-        CamillaDSPManager(path).write_statefile(-80.0, True)  # Hydra sets the volume when audio arrives
+    state = path.parent / CAMILLA_STATE_NAME
+    wanted = path.parent / HYDRA_VOLUME_NAME
+    if cfg.volume.mode == "software" and not _start_volume_ok(wanted, percent_to_db(get_effective_max_volume(cfg.volume), cfg.volume.curve)):
+        _atomic_write_text(state, _state_text(path, -80.0, True))  # Hydra sets the volume when audio arrives
+    elif wanted.is_file():
+        _atomic_write_text(state, wanted.read_text(encoding="utf-8"))
     wide = _wide_stereo(cfg, rate) if is_sub_receiver(cfg) else None
     if not is_sub_receiver(cfg):
         data = build_rear_dba_camilladsp_config(cfg.dba, cfg.audio, cfg.volume, sample_rate=rate, use_alsa_cdsp=True)
@@ -991,7 +1012,7 @@ def prepare_rear_engine(cfg, rate: int, chunk: int) -> list[str]:
         shutil.which("camilladsp") or "/usr/local/bin/camilladsp",
         "-p", str(CAMILLA_WS_PORT),
         "-a", "127.0.0.1",
-        "-s", str(path.parent / "camilladsp_state.yml"),
+        "-s", str(state),
         "-o", str(CAMILLA_LOG_PATH),
         str(path),
     ]  # fmt: skip
@@ -1017,7 +1038,8 @@ class CamillaDSPManager:
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or _default_camilla_config_path()
         self.template_path = self.config_path.parent / "camilladsp_in.yml"
-        self.statefile_path = self.config_path.parent / "camilladsp_state.yml"
+        self.volume_path = self.config_path.parent / HYDRA_VOLUME_NAME
+        self.statefile_path = self.config_path.parent / CAMILLA_STATE_NAME
         self._proc: subprocess.Popen | None = None
         self.running = False
         self._cdsp_mode = False
@@ -1036,18 +1058,11 @@ class CamillaDSPManager:
         except Exception:
             return False
 
-    def write_statefile(self, db: float, muted: bool) -> None:
-        """Persist Aux1 volume & mute into CamillaDSP statefile for alsa_cdsp spawns."""
+    def write_start_volume(self, db: float, muted: bool) -> None:
+        """Keep the volume and mute the next CamillaDSP starts with (scripts/camilla_cdsp_config.sh copies them)."""
         if self.hold_mute:
             db, muted = -80.0, True
-        state_data = {
-            "config_path": str(self.config_path),
-            "mute": [False, bool(muted), False, False, False],
-            "volume": [0.0, round(float(db), 2), 0.0, 0.0, 0.0],
-        }
-        _atomic_write_text(
-            self.statefile_path, yaml.safe_dump(state_data, sort_keys=False)
-        )
+        _atomic_write_text(self.volume_path, _state_text(self.config_path, db, muted))
 
     def render_cdsp_template(
         self,
@@ -1124,11 +1139,11 @@ class CamillaDSPManager:
                 "DBA Master output tee: DSP -> %s + copy to the AES67 sender (%s)", audio_cfg.device_id, DBA_TEE_SOCKET
             )
         if usb_safety_mute_needed(audio_cfg, volume_cfg):
-            self.write_statefile(-80.0, True)
+            self.write_start_volume(-80.0, True)
         else:
             eff_max = get_effective_max_volume(volume_cfg)
             safe_pct = max(0, min(eff_max, int(volume_cfg.current_volume)))
-            self.write_statefile(
+            self.write_start_volume(
                 percent_to_db(safe_pct, volume_cfg.curve), bool(volume_cfg.muted)
             )
 
@@ -1483,11 +1498,11 @@ class CamillaDSPManager:
         self.running = False
 
     async def set_volume_db(self, db: float, muted: bool = False) -> None:
-        """Send live volume/mute update to CamillaDSP via WebSocket and statefile."""
+        """Send volume and mute to the running CamillaDSP, and keep them for the next one."""
         if self.hold_mute:
             db, muted = -80.0, True
         if self._cdsp_mode:
-            self.write_statefile(db, muted)
+            self.write_start_volume(db, muted)
             uri = f"ws://127.0.0.1:{CAMILLA_WS_PORT}"
             refused, last = 0, None
             for _attempt in range(12):

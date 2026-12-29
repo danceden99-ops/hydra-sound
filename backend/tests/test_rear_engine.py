@@ -574,6 +574,10 @@ def _busy_run(folder: Path, patch: pytest.MonkeyPatch, chunk: int, stalls: dict[
     assert why == "" and not todo
     assert not [x for x in events if x["ev"] in ("xrun", "blocks", "dsp_stopped", "note")], events
     assert e.pauses <= len(stalls)
+    said = [x for x in events if x["ev"] == "stall"]
+    assert len(said) == e.pauses and all("while taking in packets" in x["why"] for x in said), said
+    score = [sum(c) for c in zip(*(x["score_s"] for x in events if x["ev"] == "timing"), strict=True)]
+    assert not score or score[0] >= score[3] >= score[2] >= score[1]
     wrong = _played_wrong(state + ".log", origin, lead)
     after = [t for t in stalls if t]
     bad = [(round(t, 3), round(off, 2)) for t, off in wrong if t > 3 and abs(off) > 0.5 and not any(-0.05 < t - s < stalls[s] + 0.25 for s in after)]
@@ -661,3 +665,49 @@ def test_gap_line_in_the_log(caplog) -> None:
     assert "rear audio gap: 186.0 ms missing; no packet was lost" in caplog.text
     assert "just before silence, just after -12.3 dBFS" in caplog.text
     assert caplog.records[-1].levelname == "INFO"
+
+
+@pytest.mark.parametrize(
+    ("change", "key"),
+    [
+        ({"gap": 0.012}, "player"),
+        ({"queued": 0.011}, "cpu"),
+        ({"woke": 0.012}, "woke"),
+        ({"audio": 0.012, "cpu": 0.012}, "own"),
+        ({"write": 0.012}, "full"),
+        ({"status": 0.012}, "driver"),
+        ({"network": 0.012}, "held"),
+    ],
+)
+def test_the_cause_of_a_stall(change, key) -> None:
+    parts = dict.fromkeys(("asleep", "woke", "status", "audio", "write", "network", "other"), 0.0) | {"asleep": 0.0107}
+    parts |= {k: v for k, v in change.items() if k in parts}
+    block = {"gap": 0.023, "cpu": 0.0005, "queued": 0.0, "parts": parts} | {k: v for k, v in change.items() if k not in parts}
+    assert rear_engine.stall_cause(block, 1024 / 96000)[0] == key
+
+
+def test_the_loop_watch_tells_sleep_from_waking_late() -> None:
+    watch = rear_engine.LoopWatch()
+    time.sleep(0.03)
+    watch.lap("asleep", 0.01)
+    watch.block()
+    block = watch.worst()
+    assert block["parts"]["asleep"] == pytest.approx(0.01) and block["parts"]["woke"] >= 0.019
+    assert block["cpu"] < 0.02
+
+
+def test_how_close_the_sound_was() -> None:
+    eng = _engine([])
+    for off, seconds in ((0.0001, 8.0), (0.0008, 1.0), (0.002, 0.5), (0.0, 0.5)):
+        eng._judge(off, seconds)
+    assert eng.st["score"] == [10.0, 8.5, 8.5, 9.5] and eng.st["spells"] == [1.5]
+
+
+def test_stall_line_in_the_log(caplog) -> None:
+    receiver = rear_receiver.RearReceiver.__new__(rear_receiver.RearReceiver)
+    receiver.name, receiver._proc = "rear", None
+    parts = {"asleep": 10.6, "woke": 12.1, "status": 0.4, "audio": 0.9, "write": 0.1, "network": 0.0, "other": 0.0}
+    with caplog.at_level("INFO"):
+        receiver._handle({"ev": "stall", "why": "the system woke the receiver too late", "gap_ms": 24.0, "limit_ms": 21.3, "cpu_ms": 1.4, "queued_ms": 0.1, "core": 0, "parts": parts})
+    assert "rear stall: 24.0 ms between two blocks of audio (limit 21.3 ms); the system woke" in caplog.text
+    assert "[ms: planned wait 10.6, woken late by 12.1, audio 0.9; computing 1.4, waiting for a core 0.1; on core 0]" in caplog.text
