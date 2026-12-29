@@ -2,7 +2,7 @@
 
 The box's own template (or ``camilladsp.yml`` on a rear box) runs on a private copy: the real start script, the real
 volume file, the real CamillaDSP. Only the first and the last device become files. What comes out is compared with
-``dsp_expected``, which works out from the settings what should. Design: docs/AUDIO-PATH-CONFIDENCE-TEST.md.
+``dsp_expected``, which works out from the settings what should.
 
 ``python -m app.system.dsp_check FOLDER`` reads ``job.json`` there and writes ``result.json``. It runs at low priority
 in a process of its own, so that music goes on. Every line it prints is JSON: ``{"done": 0.4, "step": "..."}``.
@@ -135,6 +135,12 @@ class BoxPath:
             (run / LIVE).write_text(self.source, encoding="utf-8")
             put_start_volume(str(run / VOLUME), str(run / STATE), str(run / LIVE), limit_db)
         return yaml.safe_load((run / LIVE).read_text(encoding="utf-8"))
+
+    def output_rate(self, rate: int, volume: str, limit_db: float | None) -> int:
+        """The rate the outputs run at while a stream at ``rate`` plays."""
+        found = int(self.config(rate, volume, limit_db)["devices"]["samplerate"])
+        shutil.rmtree(self.folder / "run", ignore_errors=True)
+        return found
 
     def play(self, x: np.ndarray, rate: int, *, volume: str, limit_db: float | None, fmt: str = "") -> Output:
         """``x``: frames x 2, full scale is 1. ``fmt``: another sample format than the box's own."""
@@ -571,7 +577,7 @@ class DspCheck:
 
     def _conversions(self, rates: tuple[int, ...]) -> None:
         for rate in dict.fromkeys((*rates, 192000)):
-            if self.path.template and self.kind != "rear" and self.path.config(rate, self.loudest, self.limit_db)["devices"]["samplerate"] != rate:
+            if self.path.template and self.kind != "rear" and self.path.output_rate(rate, self.loudest, self.limit_db) != rate:
                 self.conversion(rate)
 
 

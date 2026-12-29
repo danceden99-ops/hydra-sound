@@ -68,7 +68,7 @@ def test_scan_choose_and_run(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(ptp_test, "ask", ask)
     monkeypatch.setattr(ptp_test, "reading", lambda state: _reading("MASTER", 0.0))
-    monkeypatch.setattr("app.api.confidence._ptp_candidates", candidates)
+    monkeypatch.setattr("app.api.confidence._other_units", candidates)
     monkeypatch.setattr(confidence, "DURATIONS", (0.3,))
     monkeypatch.setattr("app.api.confidence.DURATIONS", (1,))
     with _client(tmp_path, monkeypatch) as client:

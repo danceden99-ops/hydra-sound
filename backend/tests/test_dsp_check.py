@@ -36,6 +36,17 @@ def _hsu(tmp_path):
     return cfg
 
 
+def _hardware(tmp_path):
+    cfg = _room(systems.plain(), systems.preset(tmp_path))
+    cfg.volume.mode = "hardware"
+    return cfg
+
+
+def _latency(cfg):
+    cfg.audio.latency_mode = "lowest"
+    return cfg
+
+
 def _converted(bits: int = 24):
     cfg = systems.plain(max_volume=100)
     cfg.audio.resample_enabled, cfg.audio.resample_rate, cfg.audio.resample_bit_depth = True, 96000, bits
@@ -49,6 +60,11 @@ HEALTHY = {
     "conversion, 16 bits": lambda t: _converted(16),
     "two 16i16s with crossovers": systems.two_16i16,
     "MIMO-EQ": systems.mimo,
+    "a DBA Master with a FIR": systems.dba_master,
+    "outputs on the network": systems.with_network_subs,
+    "a 16i16 as a plain DAC": systems.interface_as_dac,
+    "hardware volume and EQ": lambda t: _hardware(t),
+    "lowest latency": lambda t: _latency(systems.two_16i16(t, room=False)),
     "rear box": lambda t: systems.rear_box(),
     "rear box, stereo": lambda t: systems.rear_box(stereo_dba=True, lowpass_slope=48, rear_limiter_enabled=False),
     "rear box, 12 dB": lambda t: systems.rear_box(lowpass_slope=12, subsonic_hpf_enabled=False, polarity_inverted=False, rear_limiter_db=-12.0),
@@ -59,7 +75,8 @@ HEALTHY = {
 def test_healthy_systems_pass(bench, tmp_path, name) -> None:
     report = bench.run(HEALTHY[name](tmp_path))
     assert report.grade == "pass", _lines(report)
-    assert {"program", "routing", "response", "level", "volume", "polarity", "delay", "noise", "clipping", "loud", "start"} <= {c.id for c in report.checks}
+    wanted = {"program", "routing", "response", "level", "volume", "polarity", "delay", "noise", "clipping", "loud", "start"}
+    assert wanted - ({"start"} if name.startswith("hardware") else set()) <= {c.id for c in report.checks}
     assert not list(tmp_path.glob("run/*"))  # nothing is left behind
 
 

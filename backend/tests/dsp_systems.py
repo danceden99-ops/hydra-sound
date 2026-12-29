@@ -83,6 +83,37 @@ def mimo(folder: Path) -> HydraConfig:
     return cfg
 
 
+def dba_master(folder: Path) -> HydraConfig:
+    """One stereo output with a FIR and a rear DBA box: the DAC gets a copy at the link's rate."""
+    cfg = plain()
+    cfg = HydraConfig.model_validate({**cfg.model_dump(), "system": {"node_role": "master"}, "dba": {"enabled": True, "paired_slave_ip": "10.0.0.9"}})
+    cfg.eq_presets = [with_fir(folder)]
+    cfg.outputs[0].eq_enabled, cfg.outputs[0].eq_preset_id = True, "fir"
+    return cfg
+
+
+def with_network_subs(folder: Path) -> HydraConfig:
+    """Two of the outputs go to other boxes over AES67, and one is muted by hand."""
+    cfg = two_16i16(folder, room=False)
+    cfg.system.node_role, cfg.dba.enabled = "standalone", False
+    for i, group in ((1, "239.69.1.1"), (3, "239.69.1.2")):
+        cfg.outputs[i].transport, cfg.outputs[i].aes67_multicast_group = "aes67", group
+    cfg.outputs[2].muted = True
+    return cfg
+
+
+def interface_as_dac(folder: Path) -> HydraConfig:
+    """Plain stereo on an interface that only opens with all of its channels."""
+    cfg = plain()
+    cfg.eq_presets = [preset(folder)]
+    cfg.outputs[0].eq_enabled, cfg.outputs[0].eq_preset_id = True, "room"
+    mc._wide_modes[cfg.audio.device_id] = [(18, {44100, 48000}), (14, {88200, 96000}), (10, {176400, 192000})]
+    wide = mc.as_stereo_output(cfg)
+    mc._wide_modes.clear()
+    assert wide is not None and wide.multichannel.device_channels == 14
+    return wide
+
+
 def rear_box(**dba) -> HydraConfig:
     data = {"enabled": True, "rear_delay_ms": 15.08, "absorption_trim_db": 3.0, "polarity_inverted": True, "lowpass_hz": 50, "peq_bands": [{"freq": 38, "gain": -4, "q": 5}], "rear_limiter_enabled": True, **dba}
     cfg = HydraConfig.model_validate({"system": {"node_role": "slave_dba"}, "dba": data})

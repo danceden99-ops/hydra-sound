@@ -1,6 +1,6 @@
 # Hydra Sound Release Notes
 
-Major feature history for Hydra Sound across releases `1.x` through `8.x`, derived from repository tags and commit history.
+Major feature history for Hydra Sound across releases `1.x` through `9.x`, derived from repository tags and commit history.
 
 Each section lists the date of the first tagged release in that major series, the tag range covered, and the major feature updates introduced across that series.
 
@@ -16,6 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.0.0` | Audio Path Check: proof that the sound leaves CamillaDSP as set |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -151,3 +152,15 @@ Each section lists the date of the first tagged release in that major series, th
 - **Silence after a sample rate change fixed (`v8.8.6`):** CamillaDSP could start muted and stay muted, because its own state file was also Hydra's memory for the volume, and CamillaDSP left that file empty or with an old mute when a stream closed. The volume and mute for each start now come from a file only Hydra writes. This includes the restarts a rear or subwoofer box makes by itself.
 - **Cooling in the log (`v8.8.6`):** every five minutes CPU temperature, CPU use, clock, fan speed and fan power (average, lowest, highest), and a summary per run in the log header.
 - **Rear box statistics (`v8.8.6`):** each stall is logged with its cause and what else kept the box busy. One line an hour and a summary in the log header give stalls, how close the rear was to its right time, USB interrupts and errors, and the PTP offset, so that two boards can be compared.
+
+---
+
+## 9.x — Audio Path Check
+
+- **First release:** `v9.0.0` — **2026-12-29**
+
+### Major Features
+- **Audio Path Check (`v9.0.0`):** Maintain → Confidence Tests plays test signals through the box's own settings, start script and CamillaDSP into memory and compares the result with a separate calculation from the settings: routing, response, level, polarity, delay, bass at the tweeters, noise and distortion, clipping at the maximum volume, sample rate conversion, and the volume a stream starts with. No sound reaches a speaker and music keeps playing. It also runs on a rear DBA box or a follower, and the result is in the log.
+- **The same check on every code change (`v9.0.0`):** healthy example systems must pass, and deliberate faults must be found. A track is also played through the real ALSA plugin and must arrive sample for sample. The GitHub tests now run the audio and safety tests that were skipped there before.
+- **"24-bit in 32" output works (`v9.0.0`):** with this Multichannel output format CamillaDSP refused the settings, so nothing played.
+- **FIR on one side only (`v9.0.0`):** the other side now waits for as long as the filter really takes. Before, it waited half the filter's length, which is right for linear-phase filters only.
