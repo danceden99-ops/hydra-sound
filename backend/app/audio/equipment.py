@@ -38,6 +38,7 @@ LEVELS = ("Line In 1 Gain Capture Volume", "Line In 2 Gain Capture Volume", *(f"
 _OUTPUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output\s+|Analogue\s+|S/PDIF\s+|(?:Main|Alt) Group Output\s+)0*(\d+)\s+(?:Source\s+)?Playback Enum$")
 # Exists while an ADAT confidence test has this unit's routing (app.system.confidence).
 FOLLOWER_RESTORE = "adat_echo_restore.json"
+LOOP_RESTORE = "loop_test_restore.json"  # and this one during the loop tests (app.system.loop_unit)
 _NO_CLOCK = "No ADAT clock from the Master. Check that it is on and the optical cable."
 
 
@@ -232,7 +233,7 @@ class Monitor:
     async def run_once(self, cfg: HydraConfig, busy: bool = False, fix: bool | None = None) -> dict | None:
         if busy:  # a confidence test owns the routing
             if self.result is None:
-                self.result = {"ok": False, "problems": ["An ADAT confidence test is using the 16i16."], "restored": []}
+                self.result = {"ok": False, "problems": ["A confidence test is using the 16i16."], "restored": []}
             return self.result
         fix = cfg.equipment_monitor.auto_restore if fix is None else fix
         rate = cfg.equipment_monitor.sample_rate
@@ -292,7 +293,8 @@ def active(cfg: HydraConfig) -> bool:
 
 def test_running(state) -> bool:
     """Looks at the file, not at the test's object: after a restart only the file is there."""
-    return (state.config_store.path.parent / FOLLOWER_RESTORE).is_file()
+    folder = state.config_store.path.parent
+    return any((folder / name).is_file() for name in (FOLLOWER_RESTORE, LOOP_RESTORE))
 
 
 async def run(state) -> None:

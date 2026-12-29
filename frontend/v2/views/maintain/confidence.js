@@ -1,13 +1,15 @@
 // Maintain -> Confidence Tests: the Audio Path Check of this unit or another one (backend app/system/dsp_check.py),
 // loop tests between this Leader and a Follower, and the PTP clock test with a follower or DBA slave
-// (backend app/system/confidence.py and ptp_test.py).
+// (backend app/system/confidence.py and ptp_test.py). The tests with a 16i16 on this unit are in loop-tests.js.
 
 import { get, post } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { loopBlock, stepBlock } from "./loop-tests.js";
 
 const LABELS = { 30: "30 seconds", 300: "5 minutes", 3600: "1 hour" };
 const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"] };
 const TESTS = {
+  loop: { title: "16i16 loop tests" },
   dsp: {
     title: "Audio Path Check",
     about: "Checks that what leaves CamillaDSP is what your settings say: crossovers, EQ, FIR, levels, delays, polarity, headroom, noise, and the volume a stream starts with. It plays test signals into memory only. Nothing goes to a speaker, so the amps can be on, and music keeps playing. Run it after importing a FIR, changing a crossover or updating.",
@@ -28,14 +30,38 @@ const TESTS = {
 
 export function mount(el) {
   const top = h("div", { class: "blocks" });
+  const step = h("div", { class: "blocks", "aria-live": "assertive" });
   const status = h("div", { "aria-live": "polite" });
-  const root = h("div", { class: "blocks", id: "confidence-root" }, top, status);
+  const root = h("div", { class: "blocks", id: "confidence-root" }, step, top, status);
   clear(el, h("h2", {}, "Confidence Tests"), root);
   let timer = null;
   let drawn = "";
   let scan = null; // the last PTP scan
   let scanning = false;
   let last = null;
+  let loop = null; // what loop tests are possible, looked up before each run
+  const loopBox = h("div", {});
+  let looked = false;
+  let stepDrawn = "";
+  const picked = new Set(["live", "rates"]);
+
+  async function findLoop() {
+    looked = true;
+    try {
+      loop = await get("/api/confidence/loop");
+    } catch (err) {
+      loop = null;
+      if (!last?.running) toast(err.message, "error");
+    }
+    drawLoop();
+  }
+
+  function drawLoop() {
+    const at = document.activeElement?.id;
+    const start = (tests) => call("/api/confidence/start", { test: "loop", tests });
+    clear(loopBox, loopBlock(loop, picked, Boolean(last?.running), { redraw: drawLoop, look: () => { loop = null; drawLoop(); findLoop(); }, start }));
+    if (at?.startsWith("loop-")) document.getElementById(at)?.focus();
+  }
 
   async function call(path, body) {
     try {
@@ -119,11 +145,21 @@ export function mount(el) {
   }
 
   function checkTable(checks) {
-    return h(
-      "table",
-      { class: "proftable", id: "confidence-checks" },
-      h("tbody", {}, checks.map((c) => h("tr", {}, h("td", {}, h("span", { class: `badge ${(GRADES[c.grade] || GRADES.fail)[0]}` }, (GRADES[c.grade] || GRADES.fail)[1])), h("td", {}, c.name), h("td", {}, c.text))))
-    );
+    const rows = [];
+    let part = "";
+    for (const c of checks) {
+      if (c.part && c.part !== part) {
+        part = c.part;
+        rows.push(h("tr", { class: "part" }, h("th", { colspan: 3 }, part)));
+      }
+      rows.push(checkRow(c));
+    }
+    return h("table", { class: "proftable", id: "confidence-checks" }, h("tbody", {}, rows));
+  }
+
+  function checkRow(c) {
+    const [tone, word] = GRADES[c.grade] || GRADES.fail;
+    return h("tr", {}, h("td", {}, h("span", { class: `badge ${tone}` }, word)), h("td", {}, c.name), h("td", {}, c.text));
   }
 
   function redraw() {
@@ -173,17 +209,27 @@ export function mount(el) {
     if (key !== drawn) {
       drawn = key;
       const notes = [];
-      if (!data.leader) notes.push(h("p", { class: "note" }, "Run the two loop tests from the cluster Leader (Configure \u2192 Cluster Manager)."));
+      if (!data.leader) notes.push(h("p", { class: "note" }, "Run the AES67 and ADAT loop tests from the cluster Leader (Configure \u2192 Cluster Manager)."));
       else if (!data.followers.some((f) => f.online)) notes.push(h("p", { class: "note warn" }, "No follower is online."));
       clear(
         top,
         dspBlock(data),
+        loopBox,
         ptpBlock(data),
         ...notes,
         testBlock("aes67", data),
         testBlock("adat", data)
       );
     }
+    const now = JSON.stringify([data.running, data.ask, data.muted]);
+    if (now !== stepDrawn) {
+      stepDrawn = now;
+      clear(step, stepBlock(data, call));
+      if (data.ask) step.scrollIntoView({ block: "start", behavior: "smooth" });
+      drawLoop();
+    }
+    if (data.running) looked = false; // a run can change what is possible
+    else if (!looked) findLoop();
     const r = data.result;
     const done = Math.floor(data.elapsed / 60);
     const timed = data.seconds > 0;

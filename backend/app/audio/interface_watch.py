@@ -25,7 +25,7 @@ from app.features import feature_available
 logger = logging.getLogger(__name__)
 
 # While one of these files exists, a test or measurement has the unit's settings (and puts them back).
-BORROWED = ("measure_restore.json", "adat_test_restore.json", "adat_echo_restore.json", "latency_test_restore.json")
+BORROWED = ("measure_restore.json", "loop_test_restore.json", "adat_test_restore.json", "adat_echo_restore.json", "latency_test_restore.json")
 MAX_TRIES = 3  # each try is a short gap in the sound
 START_WAIT_S = 8.0  # how long the players wait for a unit whose controls are not there yet
 _CAPTURE_RE = re.compile(r"^PCM\s+0*(\d+)\s+Capture Enum$")

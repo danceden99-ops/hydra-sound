@@ -16,7 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
-| **9.x** | `v9.0.0` | 2026-12-29 | `v9.0.0` | Audio Path Check: proof that the sound leaves CamillaDSP as set |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.1.0` | Audio Path Check and 16i16 loop tests: proof that the sound comes out as set |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -155,7 +155,7 @@ Each section lists the date of the first tagged release in that major series, th
 
 ---
 
-## 9.x — Audio Path Check
+## 9.x — Audio Path Check & Loop Tests
 
 - **First release:** `v9.0.0` — **2026-12-29**
 
@@ -164,3 +164,8 @@ Each section lists the date of the first tagged release in that major series, th
 - **The same check on every code change (`v9.0.0`):** healthy example systems must pass, and deliberate faults must be found. A track is also played through the real ALSA plugin and must arrive sample for sample. The GitHub tests now run the audio and safety tests that were skipped there before.
 - **"24-bit in 32" output works (`v9.0.0`):** with this Multichannel output format CamillaDSP refused the settings, so nothing played.
 - **FIR on one side only (`v9.0.0`):** the other side now waits for as long as the filter really takes. Before, it waited half the filter's length, which is right for linear-phase filters only.
+- **16i16 loop tests (`v9.1.0`):** Maintain → Confidence Tests lists the tests that are possible with the connected Scarlett 16i16, and you choose which to run. Without a cable: the loop inside the 16i16 (real playback over USB, compared sample by sample) and sample rate changes. With a cable: S/PDIF, each output socket, analog noise, hum, distortion and response, and the timing of the rear box's DAC. Hydra reads the 16i16's settings and names every cable, from which socket to which, before you start and again at each step.
+- **Speakers are muted during the loop tests (`v9.1.0`):** a warning names every output that will be muted, and they stay listed while the tests run. All outputs of the 16i16 are switched off and read back before anything plays; if one does not switch off, nothing plays. A cable step switches on only its own socket and begins with a very quiet tone. Everything comes back afterwards, also after a crash or power cut.
+- **Line input path check (`v9.1.0`):** the same check as for music, for the TV or AVR input: its profile, routing and LFE channel. In memory, nothing is muted.
+- **Start of a stream (`v9.1.0`):** found by the new loop test. Just after a stream began, CamillaDSP could run out of data for a moment although more was waiting, and then outputs with a delay or FIR (subwoofers, rear feed) played the wrong moment for about 50 ms. Hydra's `alsa_cdsp` plugin no longer lets that happen. The lower latency modes were more sensitive to it.
+- **Rear box statistics (`v9.1.0`):** "rear stats since" in the log header covers the whole run again; it started anew after every hourly line. Two lines about stalls are worded more clearly.

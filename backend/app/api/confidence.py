@@ -8,7 +8,7 @@ from typing import Literal
 
 from app.audio import equipment
 from app.features import feature_available
-from app.system import ptp_test
+from app.system import loop_tests, ptp_test
 from app.system.confidence import (
     DURATIONS,
     AdatEcho,
@@ -31,10 +31,15 @@ peer_router = APIRouter(prefix="/api/confidence/peer", tags=["confidence"])
 
 
 class StartRequest(BaseModel):
-    test: Literal["aes67", "adat", "ptp", "dsp"]
+    test: Literal["aes67", "adat", "ptp", "dsp", "loop"]
     follower_uuid: str = ""
     address: str = ""  # ptp: the address of a unit found by the scan. dsp: another unit, "" is this one
     seconds: int = 30
+    tests: list[str] = Field(default_factory=list, max_length=10)  # loop: the ones the user picked
+
+
+class AnswerRequest(BaseModel):
+    answer: Literal["go", "skip"]
 
 
 class FollowerRequest(BaseModel):
@@ -133,6 +138,8 @@ async def start_confidence(body: StartRequest, request: Request) -> dict:
         if unit is None:
             raise HTTPException(status_code=409, detail="This unit does not know that box.")
         return _start(state, "dsp", SimpleNamespace(**unit), 0)
+    if body.test == "loop":
+        return await _start_loop(state, cfg, list(dict.fromkeys(body.tests)))
     if cfg.cluster.role != "leader":
         raise HTTPException(status_code=409, detail="Run confidence tests from the cluster Leader.")
     follower = next((f for f in cfg.cluster.known_followers if f.uuid == body.follower_uuid), None)
@@ -142,6 +149,38 @@ async def start_confidence(body: StartRequest, request: Request) -> dict:
     if body.test == "adat" and latency is not None and latency.running:
         raise HTTPException(status_code=409, detail="The Latency Test is running. Wait for it to finish.")
     return _start(state, body.test, follower, body.seconds)
+
+
+async def _start_loop(state, cfg, tests: list[str]) -> dict:
+    if _runner(state).running:
+        raise HTTPException(status_code=409, detail="A confidence test is already running.")
+    latency, echo = getattr(state, "latency_test", None), getattr(state, "confidence_adat_echo", None)
+    if (latency is not None and latency.running) or (echo is not None and echo.hold.held):
+        raise HTTPException(status_code=409, detail="Another test is using this unit. Wait for it to finish.")
+    offered = {t["id"]: t for t in (await asyncio.to_thread(loop_tests.offer, state))["tests"]}
+    if not tests or any(t not in offered for t in tests):
+        raise HTTPException(status_code=422, detail="Choose at least one test.")
+    if why := next((f"{offered[t]['name']}: {offered[t]['why']}" for t in tests if offered[t]["why"]), ""):
+        raise HTTPException(status_code=409, detail=why)
+    return _start(state, "loop", _this_unit(cfg), 0, tests)
+
+
+@router.get("/loop")
+async def get_loop_tests(request: Request) -> dict:
+    """The loop tests of this unit: possible or not, the cables they need, and what they mute."""
+    if _runner(request.app.state).running:
+        raise HTTPException(status_code=409, detail="A test is running.")
+    return await asyncio.to_thread(loop_tests.offer, request.app.state)
+
+
+@router.post("/answer")
+async def answer_step(body: AnswerRequest, request: Request) -> dict:
+    """The user did what the step says ("go"), or leaves it out ("skip")."""
+    try:
+        _runner(request.app.state).answer(body.answer)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
 
 
 def _this_unit(cfg) -> SimpleNamespace:
@@ -169,10 +208,10 @@ async def peer_dsp_stop(request: Request) -> dict:
     return {"ok": True}
 
 
-def _start(state, test: str, unit, seconds: int) -> dict:
+def _start(state, test: str, unit, seconds: int, tests: list[str] | None = None) -> dict:
     runner = _runner(state)
     try:
-        runner.start(test, unit, seconds)
+        runner.start(test, unit, seconds, tests)
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return runner.view()

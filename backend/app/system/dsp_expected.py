@@ -31,6 +31,12 @@ class Out:
     left: np.ndarray
     right: np.ndarray
     boost_db: float = 0.0  # the most its filters can add, simply added up
+    lfe: np.ndarray | None = None  # from the LFE input, for a line input that has one
+
+    @property
+    def size(self) -> np.ndarray:
+        """How loud it can get at each frequency, with all inputs at full level."""
+        return np.abs(self.left) + np.abs(self.right) + (0.0 if self.lfe is None else np.abs(self.lfe))
 
 
 @dataclass
@@ -169,8 +175,9 @@ def stereo(cfg: HydraConfig, g: Grid) -> Plan:
     return Plan(outs, 2, quiet)
 
 
-def multichannel(cfg: HydraConfig, g: Grid, *, mimo: bool = False, tap: bool = False) -> Plan:
-    """Streamed music with Multichannel on. ``mimo``: the MIMO-EQ filters play. ``tap``: the rear DBA sub has its own pair."""
+def multichannel(cfg: HydraConfig, g: Grid, *, mimo: bool = False, tap: bool = False, source: str = "input_a", lfe: bool = False) -> Plan:
+    """Multichannel on. ``mimo``: the MIMO-EQ filters play. ``tap``: the rear DBA sub has its own pair. ``source``: streamed
+    music (input_a) or the line input (input_b), which can have an LFE channel for the subs that want it."""
     from app.audio.multichannel import (
         crossover_safety,  # which outputs must stay silent, not how they sound
     )
@@ -180,7 +187,7 @@ def multichannel(cfg: HydraConfig, g: Grid, *, mimo: bool = False, tap: bool = F
         cfg = mimo_play.with_room_eq(cfg, m)
     mc = cfg.multichannel
     why = {s["bus_id"]: s["reason"] for s in crossover_safety(cfg)}
-    playing = [b for b in cfg.outputs if b.id in mc.matrix.get("input_a", [])]
+    playing = [b for b in cfg.outputs if b.id in mc.matrix.get(source, [])]
     heard = [b for b in playing if b.id not in why]
     wait = {b.id: _fir_ms(_preset(cfg, b)) for b in heard}
     slowest = max(wait.values(), default=0.0)
@@ -205,6 +212,12 @@ def multichannel(cfg: HydraConfig, g: Grid, *, mimo: bool = False, tap: bool = F
                 h = h * _cross(g, speaker.WIDE_LOW_PASS, False) * _speaker(g, bus, side, delays=False, room_cuts=False)
                 left, right = (h * g.fir(p, m.sample_rate) for p in (f.left_path, f.right_path))
                 boost = max(boost, f.peak_db)
+            elif lfe and bus.lfe and bus.crossover_role == "subwoofer":
+                low = CrossoverFilter(enabled=True, order=4, freq=bus.lfe_lowpass_hz)
+                h = h * _cross(g, low, False) * _speaker(g, bus, side) * g.delay(bus.delay_ms) * (-1 if bus.polarity_inverted else 1)
+                zero = np.zeros_like(h)
+                outs.append(Out(first + ch, bus.id, f"{bus.name} {side}", bus.crossover_role, zero, zero, boost, h))
+                continue
             else:
                 if bus.crossover_role != "none":
                     h = h * _cross(g, bus.xo_lowpass, False)

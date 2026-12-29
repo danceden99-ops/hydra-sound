@@ -27,8 +27,8 @@ jobs:
           shellcheck scripts/*.sh scripts/modules/*.sh scripts/hooks/*.sh
 
   test:
-    # "audio" plays sound through the real CamillaDSP, much of it at the speed of a real player. In a job of its
-    # own, so that it does not disturb the other tests that measure time.
+    # "audio" and "loop" play sound through the real CamillaDSP, much of it at the speed of a real player. In jobs of
+    # their own, so that they do not disturb the other tests that measure time.
     runs-on: ubuntu-latest
     needs: lint
     if: always()
@@ -36,11 +36,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [main, audio]
+        part: [main, audio, loop]
     env:
       AUDIO_TESTS: >-
-        test_audit_v80.py test_dsp_check.py test_dsp_job.py test_measure_rig.py test_measure_session.py
-        test_mimo.py test_mimo_finish.py test_sweep_reuse.py
+        test_audit_v80.py test_dsp_check.py test_dsp_job.py test_dsp_line.py test_measure_rig.py
+        test_measure_session.py test_mimo.py test_mimo_finish.py test_sweep_reuse.py
+      LOOP_TESTS: test_cdsp_plugin.py test_loop_check.py test_loop_tests.py
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -63,7 +64,12 @@ jobs:
           PYTHONPATH: backend
         run: |
           audio=(); for f in $AUDIO_TESTS; do audio+=("backend/tests/$f"); done
-          if [ "${{ matrix.part }}" = audio ]; then what=("${audio[@]}"); else what=(backend/tests "${audio[@]/#/--ignore=}"); fi
+          loop=(); for f in $LOOP_TESTS; do loop+=("backend/tests/$f"); done
+          case "${{ matrix.part }}" in
+            audio) what=("${audio[@]}") ;;
+            loop) what=("${loop[@]}") ;;
+            *) what=(backend/tests "${audio[@]/#/--ignore=}" "${loop[@]/#/--ignore=}") ;;
+          esac
           # -rs: say why a test was skipped. The time limit prints where a test hangs.
           pytest "${what[@]}" -v -rs --timeout=600 --durations=10
 

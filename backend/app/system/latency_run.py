@@ -117,6 +117,9 @@ class LatencyTest:
         measure = getattr(self.state, "measure_session", None)
         if measure is not None and measure.hold is not None:
             return "Subwoofer Tuning is open. Press Resume music there first."
+        runner = getattr(self.state, "confidence_runner", None)
+        if runner is not None and runner.running:
+            return "A confidence test is running. Wait for it, or stop it."
         return ""
 
     def start(self, step: str, meter: dict, tested: dict) -> None:

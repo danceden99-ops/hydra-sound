@@ -9,6 +9,8 @@
   playing for the test and put routing, line input and profile back. No setting is changed.
 * ``dsp``: the Audio Path Check. Test signals through this box's own CamillaDSP settings into memory, no sound
   (app.system.dsp_check). Runs on this unit, or on another one that is asked to.
+* ``loop``: the tests with a 16i16 on this unit that the user picked, some of them through a cable
+  (app.system.loop_tests). All outputs of the 16i16 are off for as long as they run.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from types import SimpleNamespace
 
 import httpx
 from app.audio import equipment
-from app.system import dsp_job, ptp_test
+from app.system import dsp_job, loop_tests, loop_unit, ptp_test
 from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
@@ -424,12 +426,21 @@ async def recover(state, tries: int = 40, pause: float = 3.0) -> None:
     """At startup: put back whatever an interrupted ADAT test left. Retries while the 16i16 comes up."""
     folder = state.config_store.path.parent
     leader, follower, held = folder / LEADER_RESTORE, folder / FOLLOWER_RESTORE, AudioHold(state)
-    if not (leader.is_file() or follower.is_file() or held.file().is_file()):
+    loop = folder / loop_unit.RESTORE
+    if not (loop.is_file() or leader.is_file() or follower.is_file() or held.file().is_file()):
         return
     logger.warning("A test was interrupted; putting your setup back")
     for attempt in range(tries):
         await asyncio.sleep(pause)
         try:
+            if loop.is_file():
+                card = await asyncio.to_thread(equipment.find_card)
+                if card is None:
+                    raise RuntimeError("the 16i16 is not connected")
+                async with equipment.MONITOR.lock:
+                    wrong = await asyncio.to_thread(loop_unit.put_back, card, loop)
+                if wrong:
+                    raise RuntimeError(f"these did not come back: {', '.join(wrong[:3])}")
             if leader.is_file():
                 await asyncio.to_thread(_restore_leader, leader)
             if follower.is_file():
@@ -468,7 +479,12 @@ def result_lines(folder: Path) -> list[str]:
         return [*lines, "#   none run yet"]
     for r in reversed(results):
         lines.append(f"#   {r.get('when')}  {r.get('test')}  with {r.get('follower')}, {r.get('seconds')} s: {r.get('summary')}")
-        lines += [f"#       {c.get('grade', '').upper():4}  {c.get('name')}: {c.get('text')}" for c in r.get("checks") or []]
+        part = ""
+        for c in r.get("checks") or []:
+            if c.get("part", "") != part:
+                part = c.get("part", "")
+                lines.append(f"#     {part}")
+            lines.append(f"#       {c.get('grade', '').upper():4}  {c.get('name')}: {c.get('text')}")
         if r.get("counts"):
             lines.append(f"#       {r['counts']}")
     return lines
@@ -484,6 +500,8 @@ class ConfidenceRunner:
         self._started = 0.0
         self.lines: deque[str] = deque(maxlen=60)
         self.info: dict = {"test": "", "follower": "", "seconds": 0, "message": "", "result": None, "progress": 0.0}
+        self._answer = ""
+        self._muted: list[str] = []  # the outputs that are off for the loop tests now
 
     @property
     def running(self) -> bool:
@@ -494,7 +512,7 @@ class ConfidenceRunner:
         result = self.info["result"]
         if result is None and not self.running:
             result = next(reversed(load_results(self.state.config_store.path.parent)), None)
-        return {**self.info, "result": result, "running": self.running, "elapsed": int(elapsed), "lines": list(self.lines)}
+        return {**self.info, "result": result, "running": self.running, "elapsed": int(elapsed), "ask": self.info.get("ask"), "muted": self._muted if self.running else [], "lines": list(self.lines)}
 
     def _say(self, text: str, level: int = logging.INFO) -> None:
         self.info["message"] = text
@@ -516,18 +534,19 @@ class ConfidenceRunner:
         except OSError as exc:
             logger.warning("Confidence test: the result could not be saved: %s", exc)
 
-    def start(self, test: str, follower, seconds: int) -> None:
-        """``follower``: anything with ``name``, ``ip`` and ``port``."""
+    def start(self, test: str, follower, seconds: int, tests: list[str] | None = None) -> None:
+        """``follower``: anything with ``name``, ``ip`` and ``port``. ``tests``: what was picked for ``loop``."""
         if self.running:
             raise RuntimeError("A confidence test is already running.")
         measure = getattr(self.state, "measure_session", None)
-        if test in ("adat", "dsp") and measure is not None and measure.hold is not None:
+        if test in ("adat", "dsp", "loop") and measure is not None and measure.hold is not None:
             raise RuntimeError("Subwoofer Tuning is open. Press Resume music there first.")
         self._stop = threading.Event()
         self._started = time.monotonic()
         self.lines.clear()
         self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None, "progress": 0.0}
-        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp, "dsp": self._dsp}[test]
+        self._answer = ""
+        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp, "dsp": self._dsp, "loop": lambda _u, _s: self._loop(tests or [])}[test]
         base = f"http://{follower.ip}:{follower.port}"
         url = {"ptp": base, "dsp": f"{base}/api/confidence/peer/dsp" if follower.ip else ""}.get(test, f"{base}/api/confidence/follower")
         self._task = asyncio.create_task(self._guard(run, url, seconds))
@@ -667,13 +686,57 @@ class ConfidenceRunner:
         if result is None:
             self._finish(False, "Stopped before the end.")
             return
-        grade, checks = result["grade"], result["checks"]
+        self._graded(result["checks"], result["grade"], result.get("summary") or f"The sound leaves CamillaDSP as set. {len(result['checks'])} checks passed.")
+
+    def _graded(self, checks: list[dict], grade: str, good: str, ended: str = "") -> None:
         bad = [c for c in checks if c["grade"] == ("fail" if grade == "fail" else "warn")]
         if bad:
             summary = "; ".join(f"{c['name']}: {c['text']}" for c in bad[:3]) + (f"; and {len(bad) - 3} more" if len(bad) > 3 else "")
         else:
-            summary = result.get("summary") or f"The sound leaves CamillaDSP as set. {len(checks)} checks passed."
-        self._finish(grade != "fail", summary, grade=grade, checks=checks)
+            summary = good
+        self._finish(grade != "fail", f"{ended} {summary}".strip(), grade=grade, checks=checks)
+
+    # ------------------------------------------------------------ the loop tests
+    async def _loop(self, tests: list[str]) -> None:
+        run = loop_tests.LoopRun(self.state, tests, self._stop, self._say, self._step, self._ask_user)
+        self._muted = run.muted  # filled by the run
+        ended = ""
+        try:
+            await run.run()
+        except loop_tests.Halted as exc:
+            ended = str(exc)
+        except loop_unit.Unsafe as exc:
+            run.checks.append({"id": "unsafe", "name": "Safety stop", "grade": "fail", "text": str(exc), "part": "Safety"})
+        finally:
+            self._muted = []
+        grades = {c["grade"] for c in run.checks}
+        grade = "fail" if "fail" in grades else "warn" if ended or "warn" in grades else "pass"
+        if ended and not run.checks:
+            self._finish(False, ended)
+            return
+        self._graded(run.checks, grade, f"{len(run.checks)} checks passed.", ended)
+
+    async def _ask_user(self, step: dict) -> str:
+        """Show a step of the loop tests and wait for "go" or "skip"."""
+        self._answer = ""
+        self.info["ask"] = step
+        self._say(step["title"])
+        end = time.monotonic() + loop_tests.ANSWER_S
+        try:
+            while not self._answer:
+                if self._stop.is_set():
+                    raise loop_tests.Halted("Stopped before the end.")
+                if time.monotonic() > end:
+                    raise loop_tests.Halted(f"Nobody answered for {loop_tests.ANSWER_S / 60:.0f} minutes, so the tests ended.")
+                await asyncio.sleep(0.2)
+            return self._answer
+        finally:
+            self.info["ask"] = None
+
+    def answer(self, what: str) -> None:
+        if not self.info.get("ask"):
+            raise RuntimeError("No step is waiting for an answer.")
+        self._answer = what
 
     def _step(self, done: float, step: str) -> None:
         self.info["progress"] = done

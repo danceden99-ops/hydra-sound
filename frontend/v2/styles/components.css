@@ -337,3 +337,4 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .st-stuck { color: var(--warn, #e3b341); } .st-stuck .st-spin { animation: none; border-top-color: var(--muted); }
 @keyframes st-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .st-spin { animation-duration: 4s; } }
+.search-box.loop-warning { padding: 18px 22px; max-height: 80vh; overflow: auto; } .loop-warning ul { margin: 8px 0 12px 20px; }

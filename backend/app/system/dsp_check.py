@@ -114,6 +114,7 @@ class BoxPath:
     folder: Path
     camilla: str = "camilladsp"
     ceiling: float | None = None  # the volume limit inside the config that ran last
+    inputs: tuple[int, ...] = (0, 1)  # the captured channels that carry left, right and, if there is one, LFE
 
     @property
     def template(self) -> bool:
@@ -143,7 +144,7 @@ class BoxPath:
         return found
 
     def play(self, x: np.ndarray, rate: int, *, volume: str, limit_db: float | None, fmt: str = "") -> Output:
-        """``x``: frames x 2, full scale is 1. ``fmt``: another sample format than the box's own."""
+        """``x``: frames x 2, or x 3 with LFE (else it gets what the left channel gets). Full scale is 1. ``fmt``: another sample format than the box's own."""
         conf = self.config(rate, volume, limit_db)
         self.ceiling = next((float(f["parameters"].get("limit", 50.0)) for f in (conf.get("filters") or {}).values() if f.get("type") == "Volume"), None)
         run = self.folder / "run"
@@ -152,7 +153,8 @@ class BoxPath:
             dev["capture_samplerate"] = rate
         first, out = int(dev["capture"].get("channels") or 2), dev["playback"]
         samples = np.zeros((len(x), first), "<i4")
-        samples[:, :2] = np.clip(np.rint(x * FULL), -FULL, FULL - 1)
+        for i, ch in enumerate(self.inputs):
+            samples[:, ch] = np.clip(np.rint(x[:, i if i < x.shape[1] else 0] * FULL), -FULL, FULL - 1)
         samples.tofile(run / "in.raw")
         fmt = fmt or out["format"]
         channels = int(out["channels"])
@@ -222,6 +224,8 @@ class DspCheck:
         self.limit_db = percent_to_db(get_effective_max_volume(v), v.curve) if self.software else None
         self.now_db = percent_to_db(min(int(v.current_volume), get_effective_max_volume(v)), v.curve) if self.software else 0.0
         self.bits = self._bits()
+        self.live = False  # when it starts is not known: recorded while it plays (loop_check), or resampled all the time
+        self.source, self.lfe = "input_a", False
 
     def _bits(self) -> int:
         """The bit depth the settings ask for."""
@@ -243,7 +247,7 @@ class DspCheck:
         if self.kind == "rear":
             return dsp_expected.rear(self.cfg, g)
         if self.kind == "multichannel":
-            return dsp_expected.multichannel(self.cfg, g, mimo=self.mimo, tap=self.tap)
+            return dsp_expected.multichannel(self.cfg, g, mimo=self.mimo, tap=self.tap, source=self.source, lfe=self.lfe)
         return dsp_expected.stereo(self.cfg, g)
 
     @property
@@ -275,10 +279,11 @@ class DspCheck:
         seconds = 4 + self._extra_seconds()
         amp = SWEEP_LEVEL * self._under_limiter()
         sweep = _sweep(rate, seconds)
-        silent = np.zeros(len(sweep) * 2)
-        x = np.stack([silent, silent.copy()], 1)
-        x[: len(sweep), 0] = x[len(sweep) :, 1] = sweep * amp
-        x = np.concatenate([x, np.zeros((rate // 4, 2))])  # a resampler keeps the last samples
+        sides = ("left", "right", "lfe")[: 3 if self.lfe else 2]
+        x = np.zeros((len(sweep) * len(sides), len(sides)))
+        for i in range(len(sides)):
+            x[i * len(sweep) : (i + 1) * len(sweep), i] = sweep * amp
+        x = np.concatenate([x, np.zeros((rate // 4, len(sides)))])  # a resampler keeps the last samples
         out = self._play(x, rate, "S32_LE")
         top = min(0.42 * rate, 0.45 * out.rate, 40000.0)
         g = dsp_expected.Grid(out.rate, seconds, top)
@@ -298,9 +303,9 @@ class DspCheck:
         for ch in range(out.channels):
             y = out[ch]
             o = by_channel.get(ch)
-            for i, side in enumerate(("left", "right")):
+            for i, side in enumerate(sides):
                 part = y[i * n : (i + 1) * n]
-                want = None if o is None or silent_box else (o.left if side == "left" else o.right)
+                want = None if o is None or silent_box else getattr(o, side)
                 if want is None and not part.any():
                     continue
                 h = np.fft.rfft(part, n)[: len(g.f)] / out.rate / sent
@@ -317,6 +322,7 @@ class DspCheck:
                 fits.append(fit)
                 if o.role == "tweeter":
                     fits[-1]["bass"] = self._bass(g, h, want, 10 ** (noise / 20), 10 ** (fit["gain_db"] / 20))
+        self.fits = fits
         self._grade_response(label, plan, fits, leaks, missing, resampled=rate != out.rate)
         if main:
             self.plan_now, self.grid, self.gain_db, self.rate_out = plan, g, self._common(fits), out.rate
@@ -418,7 +424,8 @@ class DspCheck:
         add("volume", "Maximum volume" + label, FAIL if room > 0.1 else WARN if -room > most else PASS, f"{room:.1f} dB louder than the maximum volume allows" if room > 0.1 else text)
         wrong = list(dict.fromkeys(who(f) for f in fits if f["sign"] < 0))
         add("polarity", "Polarity" + label, FAIL if wrong else PASS, f"Turned around: {', '.join(wrong)}" if wrong else "As set")
-        shared = float(np.median([f["ms"] for f in fits])) if resampled else 0.0  # the resampler's own time, the same for all
+        # The resampler's own time, or the way to the sound card and back: the same for all.
+        shared = float(np.median([f["ms"] for f in fits])) if resampled or self.live else 0.0
         f = max(fits, key=lambda f: abs(f["ms"] - shared))
         off = f["ms"] - shared
         add("delay", "Delays" + label, _graded(abs(off), DELAY_MS), f"As set, within {abs(off):.3f} ms" if abs(off) <= DELAY_MS[0] else f"{who(f)} plays {abs(off):.2f} ms too {'late' if off > 0 else 'early'}")
@@ -435,7 +442,7 @@ class DspCheck:
         g, found = self.grid, []
         ok = (g.f >= 15) & (g.f <= min(18000.0, 0.4 * self.rate_in))
         for o in self.plan_now.outs:
-            size = np.where(ok, np.abs(o.left) + np.abs(o.right), 0)
+            size = np.where(ok, o.size, 0)
             if size.max() <= 0:
                 continue
             k = int(np.argmax(size > size.max() * 0.9999))
@@ -446,7 +453,7 @@ class DspCheck:
         """One tone per output, all together, each where that output plays well."""
         g, tones = self.grid, {}
         for o in self.plan_now.outs:
-            size = np.abs(o.left) + np.abs(o.right)
+            size = o.size
             ok = (g.f >= 25) & (g.f <= min(15000.0, 0.35 * self.rate_in)) & (size > size.max() * 0.7)
             if not ok.any():
                 continue
@@ -592,6 +599,8 @@ def main(folder: Path) -> None:
     camilladsp.set_config_provider(lambda: cfg)
     tell = lambda done, step: print(json.dumps({"done": round(done, 3), "step": step}), flush=True)
     check = DspCheck(cfg, BoxPath(job["source"], folder, job["camilla"]), kind=job["kind"], mimo=job["mimo"], tap=job["tap"], tell=tell)
+    if line := job.get("line"):  # CamillaDSP records by itself and always resamples, to follow both clocks
+        check.source, check.lfe, check.live, check.path.inputs = "input_b", len(line) > 2, True, tuple(line)
     report = check.run(tuple(job["rates"]), job["volume"], job["hold"])
     (folder / "result.json").write_text(json.dumps({"grade": report.grade, "checks": [asdict(c) for c in report.checks]}), encoding="utf-8")
 
