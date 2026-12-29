@@ -1,12 +1,16 @@
-"""Hydra's alsa_cdsp plugin (scripts/native/pcm_cdsp.c): no 10 seconds of silence at the end of a track."""
+"""Hydra's alsa_cdsp plugin (scripts/native/pcm_cdsp.c): no 10 seconds of silence at the end of a track, and every
+sample of a track arrives behind CamillaDSP."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+import measure_sim as sim
+import numpy as np
 import pytest
 from app.audio import camilladsp as cdsp
 from app.audio import native
@@ -105,3 +109,48 @@ def test_a_plugin_that_does_not_load_is_not_used(tmp_path) -> None:
     path, why = native.build_cdsp_plugin(tmp_path / "out", src)
     assert path is None
     assert why
+
+
+# In place of /usr/local/bin/camilladsp: the real one, with a file as the sound card. Every start gets its own.
+RECORDER = """#!{python}
+import os, sys, yaml
+args = sys.argv[1:]
+conf = yaml.safe_load(open(next(a for a in args if a.endswith("camilladsp.yml"))))
+n = len([f for f in os.listdir("{folder}") if f.startswith("heard")])
+conf["devices"]["playback"].update(type="File", filename="{folder}/heard%d.raw" % n)
+conf["devices"]["playback"].pop("device")
+yaml.safe_dump(conf, open("{folder}/play%d.yml" % n, "w"))
+os.execv("{camilla}", ["camilladsp", "-s", args[args.index("-s") + 1], "{folder}/play%d.yml" % n])
+"""
+
+
+@pytest.mark.skipif(
+    not (sim.CAMILLA and shutil.which("gcc") and shutil.which("aplay") and Path("/usr/include/alsa/pcm_external.h").exists()),
+    reason="needs camilladsp, gcc, the ALSA headers and aplay",
+)
+def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch) -> None:
+    """A player, ALSA, Hydra's plugin, the start script and CamillaDSP at full volume: nothing may change or be
+    missing, also when the next track has another sample rate."""
+    audio, volume = AudioOutputConfig(device_id="hw:1,0", dither_24bit_spdif=False), VolumeConfig(mode="software", max_volume=100, current_volume=100)
+    monkeypatch.setattr(cdsp, "has_alsa_cdsp", lambda: True)
+    monkeypatch.setattr(cdsp, "_config_provider", None)
+    box = tmp_path / "box"
+    box.mkdir()
+    conf = box / "asound.conf"
+    cdsp.CamillaDSPManager(config_path=box / "camilladsp.yml").configure_alsa_cdsp(audio, volume, asound_conf_path=conf)
+    recorder = tmp_path / "camilladsp"
+    recorder.write_text(RECORDER.format(python=sys.executable, folder=tmp_path, camilla=sim.CAMILLA))
+    recorder.chmod(0o755)
+    text = conf.read_text()
+    assert "pcm_type.cdsp" in text and "/usr/local/bin/camilladsp" in text
+    conf.write_text("</usr/share/alsa/alsa.conf>\n" + text.replace("/usr/local/bin/camilladsp", str(recorder)))
+    env = {**os.environ, "ALSA_CONFIG_PATH": str(conf), "HYDRA_CONFIG_PATH": str(box / "config.json")}
+    rng = np.random.default_rng(4)
+    for n, rate in enumerate((44100, 96000, 44100)):
+        track = (rng.integers(-(2**23), 2**23, (rate // 2 + 321, 2)) << 8).astype("<i4")
+        res = subprocess.run(["aplay", "-q", "-D", "camilladsp", "-t", "raw", "-f", "S32_LE", "-r", str(rate), "-c", "2"], input=track.tobytes(), env=env, capture_output=True, timeout=30, check=False)
+        assert res.returncode == 0, res.stderr.decode()
+        assert f"samplerate: {rate}" in (tmp_path / f"play{n}.yml").read_text()
+        heard = np.fromfile(tmp_path / f"heard{n}.raw", "<i4").reshape(-1, 2)
+        assert len(heard) >= len(track), f"{len(track) - len(heard)} samples of the end are missing"
+        assert (heard[: len(track)] == track).all() and not heard[len(track) :].any()

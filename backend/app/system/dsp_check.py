@@ -284,7 +284,8 @@ class DspCheck:
         sent = np.fft.rfft(sweep * amp)[: len(g.f)] / rate
         n = out.rate * seconds
         # What the output's own noise looks like in the measured response (28 dB: the length of the sweep, less of it at the lowest tones, and some room).
-        self.floor = max(SILENT_DB, self.noise_floor(out.rate, out.rate / 2) + 28 - _db(amp / SWEEP_LEVEL))
+        noise = self.noise_floor(out.rate, out.rate / 2) + 28 - _db(amp / SWEEP_LEVEL)
+        self.floor = max(SILENT_DB, noise)
         silent_box = self.held
         by_channel = {o.channel: o for o in plan.outs}
         fits, leaks, missing = [], [], []
@@ -303,13 +304,13 @@ class DspCheck:
                     if power > self.floor:
                         leaks.append((power, f"{name} plays {side} ({power:.0f} dB)"))
                     continue
-                fit = self._fit(g, o, side, h, want, 10 ** (self.floor / 20))
+                fit = self._fit(g, o, side, h, want, 10 ** (noise / 20))
                 if fit["gain_db"] < (self.limit_db or 0.0) - 60:
                     missing.append(name)
                     continue
                 fits.append(fit)
                 if o.role == "tweeter":
-                    fits[-1]["bass"] = self._bass(g, h, want)
+                    fits[-1]["bass"] = self._bass(g, h, want, 10 ** (noise / 20), 10 ** (fit["gain_db"] / 20))
         self._grade_response(label, plan, fits, leaks, missing, resampled=rate != out.rate)
         if main:
             self.plan_now, self.grid, self.gain_db, self.rate_out = plan, g, self._common(fits), out.rate
@@ -327,9 +328,11 @@ class DspCheck:
         return 10 ** (min(0.0, d.rear_limiter_db - 9.0 - loud) / 20)
 
     @staticmethod
-    def _bass(g: dsp_expected.Grid, h: np.ndarray, want: np.ndarray) -> float:
+    def _bass(g: dsp_expected.Grid, h: np.ndarray, want: np.ndarray, noise: float, gain: float) -> float:
         low = (g.f >= 10) & (g.f <= TWEETER_BASS_HZ)
-        return _db(np.abs(h[low]).max()) - _db(np.percentile(np.abs(h[(g.f > 1000)]), 95))
+        size = np.sqrt(np.convolve(np.abs(h[low]) ** 2, np.ones(9) / 9, "same"))
+        size = np.where(size > 2 * noise, size, np.abs(want[low]) * gain)  # lost in the output's noise: as predicted
+        return _db(size.max()) - _db(np.abs(want).max() * gain)
 
     @staticmethod
     def _fit(g: dsp_expected.Grid, o: dsp_expected.Out, side: str, h: np.ndarray, want: np.ndarray, floor: float) -> dict:
@@ -354,7 +357,7 @@ class DspCheck:
         spread = np.average((w - base) ** 2, weights=weight)
         ms -= float(np.average((w - base) * phase, weights=weight) / spread) if spread > 0 else 0.0
         gain = float(np.sum(np.abs(h[use]) * size[use]) / np.sum(size[use] ** 2))
-        use &= size > 20 * floor / gain  # with 16 bits the output's own noise is not far below
+        use &= size > 100 * floor / gain  # with 16 bits, or a very low maximum volume, the output's own noise shows
         if not use.any():
             use = size == size.max()
         off = 20 * np.log10(np.abs(h[use]) / size[use] / gain + 1e-12)

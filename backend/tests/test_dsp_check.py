@@ -228,3 +228,11 @@ def test_the_prediction_knows_the_filters_of_camilladsp(bench) -> None:
     preset = systems.preset(bench.folder, bands=[EQBand(type=t, freq=f, gain=g, q=q) for t, f, g, q in kinds], left_delay_ms=1.234)
     report = bench.run(_room(cfg, preset))
     assert report.grade == "pass", _lines(report)
+
+
+@pytest.mark.parametrize("most", [3, 10])
+def test_a_very_low_maximum_volume(bench, tmp_path, most) -> None:
+    cfg = systems.two_16i16(tmp_path, room=False)
+    cfg.volume.max_volume = cfg.volume.current_volume = most
+    report = bench.run(cfg, rates=(96000,))
+    assert report.grade == "pass", _lines(report)
