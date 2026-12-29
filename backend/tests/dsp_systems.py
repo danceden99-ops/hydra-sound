@@ -13,6 +13,7 @@ from app.audio import mimo_play
 from app.audio import multichannel as mc
 from app.audio.eq import _write_float32_wav
 from app.config import EQBand, EQPreset, HydraConfig, MimoFilter, SpeakerEQ
+from app.output import engine
 from app.system import dsp_check
 
 LR24 = {"enabled": True, "kind": "LinkwitzRiley", "order": 4}
@@ -141,9 +142,9 @@ class Bench:
         self.patch.setattr(mc, "dba_tap_active", mc.dba_tap_wanted)
         many = cfg.multichannel.enabled
         rear = cfg.system.node_role == "slave_dba"
-        manager = cdsp.CamillaDSPManager()
+        manager = engine.CamillaDSPManager()
         if rear:
-            cdsp.prepare_rear_engine(cfg, 96000, 1024)
+            engine.prepare_rear_engine(cfg, 96000, 1024)
             source = manager.config_path.read_text(encoding="utf-8")
         else:
             source = manager.render_cdsp_template(cfg.audio, cfg.volume, eq_cfg=cfg.eq)

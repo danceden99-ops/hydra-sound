@@ -15,8 +15,8 @@ MODULES = {"spotify": "go-librespot v0.10.8", "slimproto": "2.0.0-1613", "camill
 
 
 def _renderers():
-    from app.audio.camilladsp import CamillaDSPManager
     from app.audio.pipeline import AudioPipelineManager
+    from app.output.engine import CamillaDSPManager
 
     return StreamOrchestrator(AudioPipelineManager(CamillaDSPManager())).renderers
 

@@ -21,6 +21,7 @@ from app.config import (
     OutputBusConfig,
     ProfilesConfig,
 )
+from app.output import engine
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "camilla_cdsp_config.sh"
 
@@ -62,7 +63,7 @@ def test_cdsp_template_carries_the_divisor_and_the_script_applies_it(tmp_path, m
     cfg = HydraConfig()
     cfg.audio.latency_mode = "lowest"
     cfg.volume.mode = "software"
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     text = mgr.render_cdsp_template(cfg.audio, cfg.volume)
     assert text.startswith("# hydra-chunk-divisor: 4\n") and "chunksize: $chunksize$" in text
     (tmp_path / "camilladsp_in.yml").write_text(text)
@@ -78,7 +79,7 @@ def test_standard_template_has_no_divisor(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(cdsp, "_config_provider", None)
     cfg = HydraConfig()
     cfg.volume.mode = "software"
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     assert "hydra-chunk-divisor" not in mgr.render_cdsp_template(cfg.audio, cfg.volume)
 
 

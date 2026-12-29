@@ -11,6 +11,7 @@ from app.config import HydraConfig
 from app.features import build_manifest
 from app.layouts import LayoutStore, builtin_layouts
 from app.main import app
+from app.output import scarlett
 from fastapi.testclient import TestClient
 
 DEV = sim.DEV
@@ -263,7 +264,7 @@ def client(tmp_path, monkeypatch, box):
 
 
 def test_nothing_here_changes_the_config_or_the_interface(client, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(focusrite, "set_focusrite_control", lambda *_a, **_k: pytest.fail("the interface was written to"))
+    monkeypatch.setattr(scarlett, "set_control", lambda *_a, **_k: pytest.fail("the interface was written to"))
     before = (tmp_path / "config.json").read_bytes()
     draft = {"multichannel": client.get("/api/v2/config").json()["multichannel"], "buses": client.get("/api/v2/config").json()["outputs"]}
     draft["buses"][0]["trim_db"] = -12

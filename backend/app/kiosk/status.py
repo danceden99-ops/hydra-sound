@@ -44,6 +44,7 @@ PROBLEMS = {
     ("xrun", "red"): "Audio dropout just now", "xrun": "Audio dropout a few minutes ago", "dsp_load": "Sound processing is near its limit",
     "dsp_clipping": "The sound was too loud and clipped", ("power", "red"): "Too little power or too hot", "power": "Low power or heat since the last start",
     "temperature": "The box is hot", "cpu": "The processor is very busy", "line_rate": "The line input loses sound", "dsp_loopback": "Sound processing uses its fallback",
+    "rear_clock": "The rear box has the wrong time", "output_check": "Muted: unsafe speaker setup",
 }  # fmt: skip
 
 

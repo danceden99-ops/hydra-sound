@@ -6,8 +6,8 @@ from app.audio.focusrite import (
     infer_scarlett_generation,
     is_fcp_model,
     parse_amixer_controls_output,
-    set_focusrite_control,
 )
+from app.output.scarlett import set_control
 
 
 def test_infer_generation_and_fcp_detection() -> None:
@@ -55,8 +55,8 @@ numid=5,iface=MIXER,name='Line In 1 Level Capture Enum'
 
 
 def test_set_focusrite_control_rejects_injection() -> None:
-    assert set_focusrite_control(1, "Clock Source; rm -rf /", "Internal")["ok"] is False
-    assert set_focusrite_control(1, "Clock Source", "Internal && whoami")["ok"] is False
+    assert set_control(1, "Clock Source; rm -rf /", "Internal")["ok"] is False
+    assert set_control(1, "Clock Source", "Internal && whoami")["ok"] is False
 
 
 def test_parse_writable_controls_for_snapshot() -> None:
@@ -279,7 +279,7 @@ def test_16i16_outputs_and_mixer_inputs_appear_in_routing(monkeypatch) -> None:
 
 def test_spdif_source_can_be_routed(monkeypatch) -> None:
     fake = _fake(monkeypatch)
-    assert set_focusrite_control(4, "Analogue 1 Playback Enum", "S/PDIF 1")["ok"] is True
+    assert set_control(4, "Analogue 1 Playback Enum", "S/PDIF 1")["ok"] is True
     assert fake.enums["Analogue 1 Playback Enum"][1] == "S/PDIF 1"
 
 

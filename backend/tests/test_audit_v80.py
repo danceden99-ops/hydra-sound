@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import measure_sim as sim
 import numpy as np
 import pytest
-from app.audio import focusrite, interfaces, profiles
+from app.audio import interfaces, profiles
 from app.audio import multichannel as mc
 from app.config import EQBand
 from app.measure import mic as mics
@@ -432,7 +432,9 @@ def test_the_card_number_may_change(world, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(mics, "get_usb_device_identity", lambda _c: ("Gen", "S123"))
     m.set_up(plans.make(world.s.cfg).record)
     calls = []
-    monkeypatch.setattr(focusrite, "set_focusrite_control", lambda card, *_a, **_k: calls.append(card) or {"ok": True})
+    from app.output import scarlett
+
+    monkeypatch.setattr(scarlett, "set_control", lambda card, *_a, **_k: calls.append(card) or {"ok": True})
     monkeypatch.setattr(interfaces, "card_number", lambda dev: 2 if dev == "hw:2,0" else 4)
     monkeypatch.setattr(interfaces, "identify", lambda dev: interfaces.CATALOG[0 if dev == "hw:2,0" else 2])
     monkeypatch.setattr(mics, "find_device_by_identity", lambda _i, _s: None)

@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 from app.audio import camilladsp as cdsp
 from app.config import DBAConfig, HydraConfig, PTPConfig
+from app.output import engine
 from app.renderers import aes67_tx as tx
 
 SINK = Path(__file__).resolve().parents[2] / "scripts" / "dba_tee_sink.py"
@@ -251,13 +252,13 @@ def test_watchdog_is_off_without_a_tee(monkeypatch, tmp_path) -> None:
 def test_a_runtime_failure_keeps_the_tee_off_across_reconfigures(monkeypatch, tmp_path, caplog) -> None:
     _master(monkeypatch)
     monkeypatch.setattr(cdsp, "tee_runtime_failure", "")
-    monkeypatch.setattr(cdsp, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(engine, "ensure_runtime_dirs", lambda: None)
     probes = []
     monkeypatch.setattr(cdsp, "probe_dba_tee", lambda: probes.append(1) or "")
     with caplog.at_level(logging.WARNING):
         cdsp.disable_dba_tee_at_runtime("Aborting playback after too many write attempts")
     assert cdsp.dba_tee_config() is None and cdsp.dba_tee_config(include_failed=True) is not None
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     cfg = cdsp._config_provider()
     mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=tmp_path / "asound.conf")
     assert cdsp.DBA_TEE_PCM not in (tmp_path / "asound.conf").read_text()

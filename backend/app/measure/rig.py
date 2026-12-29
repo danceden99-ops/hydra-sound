@@ -30,6 +30,7 @@ from app.measure.plan import (
     max_drive_db,
     test_config,
 )
+from app.output import watch
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +179,8 @@ class Rig(_Pair):
         self.folder = folder
         self.mimo = mimo
         self.config = test_config(cfg, plan, as_set, mimo)
+        if refused := watch.measure(self.config, cfg, plan):
+            raise Halted(f"The output checker stopped the test setup: {refused}.")
         self.common_db = common_gain_db(self.config, plan)
         self.max_drive_db = max_drive_db(cfg)
         self.ceiling_db = self.config["filters"]["measure_ceiling"]["parameters"]["clip_limit"]

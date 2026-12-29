@@ -40,8 +40,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
+from app.output.start_volume import put_start_volume
 from app.system.dac_status import read_dac_status
-from app.system.start_volume import put_start_volume
 
 RING = 1 << 19  # frames kept by timestamp (5.4 s at 96 kHz)
 NTP_EPOCH = 2_208_988_800
@@ -58,6 +58,10 @@ STREAM_END_S = 3.0
 REPORT_S = 10.0
 MAX_EXTRA_S = 0.3
 MIN_CHUNK, MAX_CHUNK = 256, 2048  # MIN_CHUNK halves at 48 kHz and below: the same time
+CLOCK_STEP_S = 0.05  # PTP set this box's clock by more than this: a jump, not steering
+WRONG_CLOCK_S = 0.5  # a report is sent the moment it is measured: further off means the two clocks differ
+CLOCK_WARN_S = 5.0  # say so after this long ...
+CLOCK_WARN_EVERY_S = 60.0  # ... and again
 NO_REPORT_S = 5.0  # a subwoofer receiver needs the sender's play-time reports within this time
 FEED_CHUNKS = 1.5  # CamillaDSP pauses the DAC after two chunk times without audio; never wait longer than this
 QUEUE_CHUNKS = 3  # CamillaDSP's DAC buffer is four chunks; it must never be full (see _run_dsp)
@@ -396,12 +400,18 @@ def _child_setup() -> None:
 
 
 class Engine:
-    def __init__(self, cfg: EngineConfig, emit=None, clock_ns=None) -> None:
+    def __init__(self, cfg: EngineConfig, emit=None, clock_ns=None, steady_ns=None) -> None:
         self.cfg = cfg
         self.emit = emit or (lambda **ev: print(json.dumps(ev), flush=True))
         self._clock_ns = clock_ns or (lambda: time.clock_gettime_ns(time.CLOCK_REALTIME))
+        # Both clocks run at the same rate; the monotonic one is never set. Their distance changes only when
+        # the clock is set to another time.
+        self._steady_ns = steady_ns or clock_ns or time.monotonic_ns
+        self.set_by_ns = 0  # by how much the clock was set since the start
+        self.streaming = False
         # Times are seconds since a local origin: float64 keeps far below a sample.
         self.origin_ns = self._clock_ns()
+        self.apart_ns = self.origin_ns - self._steady_ns()
         self.ring = SampleRing()
         self.front = ClockLine(cfg.rate, 120.0)
         self.dac = ClockLine(cfg.rate, 120.0)
@@ -420,7 +430,6 @@ class Engine:
         self.dac_buffer = 0  # frames, known once the DAC runs
         self.switch_to = 0  # chunk size to restart CamillaDSP with
         self.extra = 0.0  # added delay when the audio arrives too late to be in time
-        self.streaming = False
         self.pos: float | None = None  # next timestamp to hand over
         # Timestamps are counted from the one that belongs to the origin (keeps the numbers small).
         self.ts_ref = ((self.origin_ns * cfg.rate) // 1_000_000_000) & 0xFFFFFFFF
@@ -429,6 +438,8 @@ class Engine:
         self.last_seq: int | None = None  # RTP packet number of the newest packet
         self.last_pcm = np.zeros((0, 2), dtype=np.int32)  # the audio that came last
         self.wrong_clock: float | None = None  # seconds the sender's clock is away from ours
+        self.wrong_since: float | None = None
+        self.next_clock_warn = 0.0
         self.checked_reports = False
         self.least_slack = 1.0
         self.late_now, self.slack_now = 0, 0.0  # frames too late, and the worst spare time, since the last look
@@ -439,7 +450,22 @@ class Engine:
     # -- helpers ----------------------------------------------------------
 
     def now(self) -> float:
-        return (self._clock_ns() - self.origin_ns) / 1e9
+        """Seconds since the origin. This never jumps: when the clock is set, the origin moves with it.
+
+        After the Master restarts, PTP can set this clock back by an hour and forward again. The DAC and all
+        timers here know nothing of that. The Master's play times are in the new time as well, so what was
+        learned from them still holds and the sound goes on.
+        """
+        before = self._steady_ns()
+        clock = self._clock_ns()
+        after = self._steady_ns()
+        jump = clock - (before + after) // 2 - self.apart_ns
+        if abs(jump) > CLOCK_STEP_S * 1e9 and after - before < 5_000_000:  # else: held up between the readings
+            self.apart_ns += jump
+            self.origin_ns += jump
+            self.set_by_ns += jump
+            self.emit(ev="clock_set", by_s=round(jump / 1e9, 3), playing=self.streaming)
+        return (clock - self.origin_ns) / 1e9
 
     def _new_stats(self) -> None:
         self.st = {"packets": 0, "lost": 0, "late": 0, "slack": None, "err": [], "snaps": 0, "jumped": [], "wait": 0.0, "pauses": 0, "gaps": 0}
@@ -449,7 +475,8 @@ class Engine:
     def _clock_pair(self) -> tuple[int, int]:
         """This box's (PTP-steered clock, untouched crystal clock), to see how much the first is being pushed."""
         raw = getattr(time, "CLOCK_MONOTONIC_RAW", None)
-        return self._clock_ns(), time.clock_gettime_ns(raw) if raw is not None else time.monotonic_ns()
+        self.now()  # takes notice when the clock was set
+        return self._clock_ns() - self.set_by_ns, time.clock_gettime_ns(raw) if raw is not None else time.monotonic_ns()
 
     def _clock_ppm(self) -> float | None:
         steered, raw = (a - b for a, b in zip(self._clock_pair(), self.clock_mark, strict=True))
@@ -525,9 +552,12 @@ class Engine:
                 sec, frac, ts32 = struct.unpack_from("!III", data, 8)
                 ns = (sec - NTP_EPOCH) * 1_000_000_000 + ((frac * 1_000_000_000) >> 32)
                 t = (ns - self.origin_ns) / 1e9
-                if abs(t - now) > 5.0:
+                if abs(t - now) > WRONG_CLOCK_S:
+                    # The two clocks are not synchronised (yet). What was learned before stays in use meanwhile.
                     self.wrong_clock = t - now
-                    continue  # the two clocks are not synchronised (yet)
+                    if self.wrong_since is None:
+                        self.wrong_since, self.next_clock_warn = now, now + CLOCK_WARN_S
+                    continue
                 self.wrong_clock = None
                 self.reports += 1
                 if self.front.add(unwrap(ts32 - self.ts_ref, self.ring.end), t):
@@ -568,8 +598,11 @@ class Engine:
             )
 
     def _ts_now(self, now: float) -> int:
-        """The timestamp a PTP-stamped stream carries at ``now``."""
-        return int(now * self.cfg.rate)
+        """The timestamp a PTP-stamped stream that begins at ``now`` carries."""
+        return int(self._stamp(now))
+
+    def _stamp(self, t: float) -> float:
+        return t * self.cfg.rate + self.set_by_ns * self.cfg.rate / 1e9
 
     def _store(self, ts: int, payload: bytes, now: float, missing: int = 0) -> None:
         pcm = decode(payload, self.cfg.bits, self.cfg.channels, self.cfg.channel_offset)
@@ -582,6 +615,7 @@ class Engine:
             self.ring.reset(ts)
             self.front.reset()
             self.reports = 0
+            self.wrong_clock = None
             self.checked_reports = False
             self.pos = None
             self.spell = 0.0
@@ -625,7 +659,7 @@ class Engine:
         t = t_out - self.cfg.offset_ms / 1000.0 - self.extra
         if self.front.ready:
             return self.front.frames_at(t)
-        return t * self.cfg.rate  # until the first report: stamps follow PTP time
+        return self._stamp(t)  # until the first report: stamps follow PTP time
 
     def _next_block(self, t_out: float, n: int) -> bytes:
         if not self.streaming:
@@ -644,6 +678,10 @@ class Engine:
                 self.breaks += 1
                 self.st["jumped"].append(round(err * 1000, 2))
             self.pos = want  # when this goes back, played (cleared) frames read as silence: a short pause
+            if want < self.ring.done - self.cfg.rate:
+                # Not played: the place was a wrong guess, made before the sender's first report. Left like that,
+                # all audio up to there would count as too late.
+                self.ring.done = int(np.floor(want))
             err = 0.0
         self.st["err"].append(err)
         if settled:
@@ -725,10 +763,19 @@ class Engine:
             return
         if self.wrong_clock is not None:
             self.checked_reports = False
-            self.stream_t0 = now  # look again: PTP is probably still setting the clock
-            self.emit(ev="note", text=f"silent: this box's clock is {abs(self.wrong_clock):.0f} s away from the sender's; waiting for PTP")
+            self.stream_t0 = now  # look again: PTP is probably still setting the clock (see _check_clock)
         else:
             self.emit(ev="no_reports")
+
+    def _check_clock(self, now: float) -> None:
+        """Say so when the sender's play times are refused because the two clocks differ."""
+        if self.wrong_clock is None:
+            if self.wrong_since is not None and self.next_clock_warn > self.wrong_since + CLOCK_WARN_S:
+                self.emit(ev="clock_ok", after_s=round(now - self.wrong_since, 1))
+            self.wrong_since = None
+        elif self.wrong_since is not None and now >= self.next_clock_warn:
+            self.next_clock_warn = now + CLOCK_WARN_EVERY_S
+            self.emit(ev="clock_off", by_s=round(self.wrong_clock, 1), by_last=self.front.ready)
 
     def _report(self, now: float) -> None:
         if now >= self.next_level:
@@ -746,7 +793,9 @@ class Engine:
         self.emit(
             ev="timing",
             after_front_ms=round(self.cfg.offset_ms + self.extra * 1000, 2),
-            locked=self.front.ready and self.reports > 3,
+            locked=self.front.ready and self.reports > 3 and self.wrong_clock is None,
+            reports=self.reports,
+            clock_off_s=None if self.wrong_clock is None else round(self.wrong_clock, 1),
             err_ms=round(1000 * max((abs(e) for e in err), default=0.0), 3),
             drift_ppm=round((self.dac.slope - self.front.slope) * self.cfg.rate * 1e6, 1),
             slack_ms=None if self.st["slack"] is None else round(self.st["slack"] * 1000, 1),
@@ -983,6 +1032,7 @@ class Engine:
             if self.streaming:
                 self._adapt(now)
                 self._check_reports(now)
+                self._check_clock(now)
                 self._report(now)
         return ""
 

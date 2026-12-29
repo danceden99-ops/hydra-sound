@@ -171,10 +171,10 @@ def test_metadata_event_updates_the_now_playing_state() -> None:
     """End to end through the orchestrator: what the adapter sends shows up as stream info."""
     import asyncio
 
-    from app.audio.camilladsp import CamillaDSPManager
     from app.audio.pipeline import AudioPipelineManager
     from app.config import HydraConfig
     from app.orchestrator.manager import StreamOrchestrator
+    from app.output.engine import CamillaDSPManager
 
     cfg = HydraConfig()
     orch = StreamOrchestrator(AudioPipelineManager(CamillaDSPManager()))

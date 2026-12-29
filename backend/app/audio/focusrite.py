@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from app.output import scarlett
+
 logger = logging.getLogger(__name__)
 
 FOCUSRITE_USB_VID = "1235"
@@ -17,8 +19,6 @@ FOCUSRITE_USB_VID = "1235"
 # alongside the Linux kernel driver for mixer/routing control.
 _FCP_MODELS = ("16i16", "18i16", "18i20")
 
-_CONTROL_NAME_RE = re.compile(r"^[A-Za-z0-9 _\-+()./]+$")
-_VALUE_RE = re.compile(r"^[A-Za-z0-9 _\-+%./]+$")
 
 
 def _read_text(path: Path) -> str:
@@ -356,44 +356,6 @@ def detect_focusrite_devices() -> list[dict[str, Any]]:
     return found
 
 
-def set_focusrite_control(card: int, control_name: str, value: str, *, quiet: bool = False) -> dict[str, Any]:
-    """Safely set an ALSA simple/contents control on a Focusrite Scarlett card."""
-    name = (control_name or "").strip()
-    val = str(value).strip()
-    if not name or not _CONTROL_NAME_RE.match(name):
-        return {"ok": False, "error": f"Invalid control name: {control_name!r}"}
-    if not val or not _VALUE_RE.match(val):
-        return {"ok": False, "error": f"Invalid control value: {value!r}"}
-    arg = ["--", val] if val.startswith("-") else [val]  # amixer takes "-20" for an option
-
-    try:
-        res = subprocess.run(
-            ["amixer", "-c", str(int(card)), "cset", f"name='{name}'", *arg],
-            capture_output=True,
-            text=True,
-            timeout=3,
-            check=False,
-        )
-        if res.returncode != 0:
-            # Fallback to simple mixer control
-            res = subprocess.run(
-                ["amixer", "-c", str(int(card)), "sset", name, *arg],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-        if res.returncode != 0:
-            err = (res.stderr or res.stdout).strip()
-            logger.warning("[focusrite] control set failed: card=%s '%s'=%s error=%s", card, name, val, err)
-            return {"ok": False, "error": err or "amixer failed"}
-        # Bulk callers (presets, snapshots) write hundreds of controls and log one summary instead.
-        logger.log(logging.DEBUG if quiet else logging.INFO, "[focusrite] control set: card=%s '%s'=%s", card, name, val)
-        return {"ok": True, "card": int(card), "control": name, "value": val}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-
 # Analogue outputs are "Analogue Output 01" on scarlett2 and "Analogue 1" on 4th Gen FCP.
 _ANALOGUE_OUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output|Analogue)\s+0*(\d+)\s+Playback\s+Enum$")
 _PCM_CAPTURE_RE = re.compile(r"^PCM\s+0*(\d+)\s+Capture\s+Enum$")
@@ -428,7 +390,7 @@ def _write_if_changed(
 ) -> None:
     if str(current) == str(target):
         return
-    out = set_focusrite_control(card, name, target, quiet=True)
+    out = scarlett.set_control(card, name, target, reason="preset", quiet=True)
     if out["ok"]:
         applied.append(f"{name}={target}")
     else:
@@ -683,7 +645,7 @@ def load_focusrite_snapshot(card: int, name: str, snapshots_dir: Path) -> dict[s
         def write(values: dict[str, str], have: dict[str, str]) -> None:
             for n, v in values.items():
                 if n in have and have[n] != v:
-                    res = set_focusrite_control(card, n, v, quiet=True)
+                    res = scarlett.set_control(card, n, v, reason="snapshot", quiet=True)
                     if not res.get("ok"):
                         errors[n] = str(res.get("error"))
 
@@ -1333,7 +1295,7 @@ def apply_focusrite_preset(card: int, preset_id: str) -> dict[str, Any]:
         target = next((c for c in state["meta"]["clock_choices"] if "spdif" in c.lower() or "s/pdif" in c.lower()), "")
         if not target:
             return {"ok": False, "error": "This device does not advertise an S/PDIF clock source."}
-        out = set_focusrite_control(card, state["meta"]["clock_control"], target)
+        out = scarlett.set_control(card, state["meta"]["clock_control"], target, reason="preset")
         if out["ok"]:
             applied.append(f"Clock Source={target}")
         else:

@@ -7,6 +7,7 @@ from app.audio import camilladsp as cdsp
 from app.audio.multichannel_runtime import ensure_loopback_clock
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
+from app.output import engine
 
 
 def _cfg(role: str, dba: bool = True) -> HydraConfig:
@@ -59,8 +60,8 @@ def test_master_with_dba_always_runs_dsp(monkeypatch) -> None:
 def test_configure_alsa_cdsp_writes_the_tee_pcm(monkeypatch, tmp_path) -> None:
     cfg = _cfg("master")
     _use(monkeypatch, cfg)
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
-    monkeypatch.setattr(cdsp, "ensure_runtime_dirs", lambda: None)
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    monkeypatch.setattr(engine, "ensure_runtime_dirs", lambda: None)
     monkeypatch.setattr(cdsp, "probe_dba_tee", lambda: "")
     asound = tmp_path / "asound.conf"
     mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=asound)
@@ -141,9 +142,9 @@ def test_camilla_diag_lists_active_dba_filters(tmp_path, monkeypatch) -> None:
 def test_tee_falls_back_to_the_dac_alone_when_it_cannot_be_opened(monkeypatch, tmp_path) -> None:
     cfg = _cfg("master")
     _use(monkeypatch, cfg)
-    monkeypatch.setattr(cdsp, "ensure_runtime_dirs", lambda: None)
+    monkeypatch.setattr(engine, "ensure_runtime_dirs", lambda: None)
     monkeypatch.setattr(cdsp, "probe_dba_tee", lambda: "aplay failed: No such device")
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     try:
         mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=tmp_path / "asound.conf")
         text = (mgr.template_path).read_text()

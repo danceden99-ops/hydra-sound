@@ -15,6 +15,7 @@ import pytest
 from app.audio import camilladsp as cdsp
 from app.audio import native
 from app.config import AudioOutputConfig, VolumeConfig
+from app.output import engine
 
 # The end of a track as pibuz does it (qbz-audio, alsa_direct.rs, drain): it only looks at the state
 # and waits. It never asks for the position, which is the only thing that told ALSA about the end.
@@ -88,13 +89,13 @@ def test_a_track_ends_at_once_and_goes_on_after_an_underrun(tmp_path) -> None:
 
 def test_asound_conf_uses_the_own_plugin_only_when_it_is_there(tmp_path, monkeypatch, caplog) -> None:
     monkeypatch.setattr(cdsp, "has_alsa_cdsp", lambda: True)
-    monkeypatch.setattr(cdsp, "build_cdsp_plugin", lambda _dir: (Path("/x/own.so"), ""))
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    monkeypatch.setattr(engine, "build_cdsp_plugin", lambda _dir: (Path("/x/own.so"), ""))
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     conf = tmp_path / "asound.conf"
     mgr.configure_alsa_cdsp(AudioOutputConfig(device_id="hw:1,0"), VolumeConfig(), asound_conf_path=conf)
     assert conf.read_text().count('pcm_type.cdsp { lib "/x/own.so" }') == 1
 
-    monkeypatch.setattr(cdsp, "build_cdsp_plugin", lambda _dir: (None, "no C compiler"))
+    monkeypatch.setattr(engine, "build_cdsp_plugin", lambda _dir: (None, "no C compiler"))
     for _ in range(2):
         mgr.configure_alsa_cdsp(AudioOutputConfig(device_id="hw:1,0"), VolumeConfig(), asound_conf_path=conf)
     assert "pcm_type.cdsp" not in conf.read_text()
@@ -142,7 +143,7 @@ def test_every_sample_of_a_track_arrives(tmp_path, monkeypatch, latency, delay) 
     box = tmp_path / "box"
     box.mkdir()
     conf = box / "asound.conf"
-    cdsp.CamillaDSPManager(config_path=box / "camilladsp.yml").configure_alsa_cdsp(audio, volume, asound_conf_path=conf)
+    engine.CamillaDSPManager(config_path=box / "camilladsp.yml").configure_alsa_cdsp(audio, volume, asound_conf_path=conf)
     recorder = tmp_path / "camilladsp"
     recorder.write_text(RECORDER.format(python=sys.executable, folder=tmp_path, camilla=sim.CAMILLA, delay=delay))
     recorder.chmod(0o755)

@@ -1009,6 +1009,14 @@ class InterfaceWatchConfig(BaseModel):
     levels: dict[str, str] = Field(default_factory=dict, max_length=32)  # as above
 
 
+class OutputCheckConfig(BaseModel):
+    """The output checker (app.output). It always reports. ``stop_unsafe``: also refuse what it finds unsafe.
+
+    scripts/camilla_cdsp_config.sh and app/output/stamp.py look for this name in the settings file."""
+
+    stop_unsafe: bool = False
+
+
 class DspProfile(BaseModel):
     """A named set of DSP settings (Music, Home Theater, ...); see app.audio.profiles.
 
@@ -1085,6 +1093,7 @@ class HydraConfig(BaseModel):
     multichannel: MultichannelConfig = Field(default_factory=MultichannelConfig)
     equipment_monitor: EquipmentMonitorConfig = Field(default_factory=EquipmentMonitorConfig)
     interface_watch: InterfaceWatchConfig = Field(default_factory=InterfaceWatchConfig)
+    output_check: OutputCheckConfig = Field(default_factory=OutputCheckConfig)
     # Shared Room EQ / FIR preset library; a bus references one by id.
     eq_presets: list[EQPreset] = Field(default_factory=list)
     ir: IRConfig = Field(default_factory=IRConfig)
@@ -1290,6 +1299,11 @@ class ConfigStore:
 
     def get(self) -> HydraConfig:
         return self._config
+
+    def undo_eq(self) -> None:
+        """Back to the Room EQ that was saved last, after a change that was refused."""
+        saved = HydraConfig.model_validate(json.loads(self.path.read_text(encoding="utf-8")))
+        self._config.eq = saved.eq
 
     def save(self, config: HydraConfig) -> HydraConfig:
         prev_role = getattr(self, "_saved_node_role", config.system.node_role)

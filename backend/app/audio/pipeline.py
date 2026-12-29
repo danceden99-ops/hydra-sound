@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 
 from app.audio.camilladsp import (
-    CamillaDSPManager,
     aes67_sub_config,
     dba_slave_config,
     dba_tee_config,
@@ -19,9 +18,12 @@ from app.audio.camilladsp import (
     has_alsa_cdsp,
     multichannel_config,
     output_speaker,
+    settings_now,
     usb_safety_mute_needed,
 )
 from app.config import AudioOutputConfig, RoomEQConfig, VolumeConfig
+from app.output import watch
+from app.output.engine import CamillaDSPManager
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,9 @@ class AudioPipelineManager:
             self.camilla.start(audio_cfg, volume_cfg, capture_rate=capture_rate, eq_cfg=eq_cfg)
             return LOOPBACK_PLAYBACK_DEVICE
 
+        if watch.bypass(settings_now()) and has_alsa_cdsp():
+            self.camilla.configure_alsa_cdsp(audio_cfg, volume_cfg, eq_cfg=eq_cfg)  # which is checked in turn
+            return ALSA_CDSP_DEVICE
         logger.info("Bit-perfect bypass active -> %s", audio_cfg.device_id)
         self.camilla.stop()
         return audio_cfg.device_id

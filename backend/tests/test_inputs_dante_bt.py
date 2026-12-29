@@ -14,11 +14,12 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.audio.alsa import _extract_stream0_capture_section, _parse_capture_stream_info
-from app.audio.camilladsp import CamillaDSPManager, build_camilladsp_bridge_config
+from app.audio.camilladsp import build_camilladsp_bridge_config
 from app.audio.pipeline import AudioPipelineManager
 from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
 from app.main import app
 from app.orchestrator.manager import StreamOrchestrator
+from app.output.engine import CamillaDSPManager
 from app.renderers.bluetooth import BluetoothRenderer, parse_bluealsa_pcm_list
 from app.renderers.usb_input import USBInputRenderer
 

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.audio import focusrite as fr
+from app.output import scarlett
 from app.system.dac_status import PROC_ASOUND
 
 logger = logging.getLogger(__name__)
@@ -379,7 +380,7 @@ def clock_to_input(device_id: str, jack: Jack, config_dir: Path, wait_s: float =
         clock_restore(config_dir)
         for name, want in (("Digital I/O Mode Capture Enum", "ADAT"), ("Clock Source Clock Source", "Internal")):
             if now.get(name, want) != want:
-                res = fr.set_focusrite_control(card, name, want)
+                res = scarlett.set_control(card, name, want, reason="clock")
                 if not res["ok"]:
                     return f"The interface did not accept {want} for {name} ({res['error']})."
         return ""
@@ -387,7 +388,7 @@ def clock_to_input(device_id: str, jack: Jack, config_dir: Path, wait_s: float =
     if mode is not None:
         want = "Optical S/PDIF" if jack.optical else "ADAT"
         if mode != want:
-            res = fr.set_focusrite_control(card, "Digital I/O Mode Capture Enum", want)
+            res = scarlett.set_control(card, "Digital I/O Mode Capture Enum", want, reason="clock")
             if not res["ok"]:
                 return f"The interface did not accept the {'optical' if jack.optical else 'coax'} setting ({res['error']})."
             return "The interface has been switched to this connector. Turn it off and on once, then switch the line input on again."
@@ -396,7 +397,7 @@ def clock_to_input(device_id: str, jack: Jack, config_dir: Path, wait_s: float =
         return ""
     if clock != "S/PDIF":
         _clock_file(config_dir).write_text(json.dumps({"device_id": device_id, "clock": clock}), encoding="utf-8")
-        res = fr.set_focusrite_control(card, "Clock Source Clock Source", "S/PDIF")
+        res = scarlett.set_control(card, "Clock Source Clock Source", "S/PDIF", reason="clock")
         if not res["ok"]:
             return f"The interface did not accept S/PDIF as its clock ({res['error']})."
         time.sleep(min(0.5, wait_s))  # it needs a moment to lose the old lock
@@ -422,6 +423,6 @@ def clock_restore(config_dir: Path) -> None:
     card = card_number(str(saved.get("device_id", "")))
     if card is None:
         return  # unplugged: tried again next time
-    if fr.set_focusrite_control(card, "Clock Source Clock Source", str(saved.get("clock") or "Internal"))["ok"]:
+    if scarlett.set_control(card, "Clock Source Clock Source", str(saved.get("clock") or "Internal"), reason="clock")["ok"]:
         path.unlink(missing_ok=True)
         logger.info("[interface] clock back to %s", saved.get("clock") or "Internal")

@@ -13,14 +13,11 @@ from typing import Literal
 
 from app.api.layouts import hidden_features
 from app.audio.alsa import (
-    format_named_alsa_device,
     get_device_capabilities,
     get_usb_device_identity,
     invalidate_usb_cache,
     list_audio_devices,
     list_capture_devices,
-    plug_wrap_device,
-    select_best_pcm_format,
 )
 from app.audio.camilladsp import (
     CAMILLA_WS_PORT,
@@ -56,7 +53,6 @@ from app.audio.testtones import (
     MAX_TONE_FILES,
     ToneLibrary,
     ToneLibraryError,
-    generate_bandlimited_pink_noise_wav_bytes,
 )
 from app.audio.vban import REVIEWED_UPSTREAM_VERSION, UPSTREAM_REPO
 from app.config import (
@@ -80,6 +76,8 @@ from app.features import (
     renderer_conflict,
     room_eq_conflict,
 )
+from app.output import test_signal
+from app.output import watch as output_check
 from app.renderers.aes67_tx import TEE_SOURCE
 from app.system.backup import (
     create_backup_bytes,
@@ -308,6 +306,8 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
             state.orchestrator.get_renderers_status(cfg),
             state.volume_controller.hardware_error or state.volume_controller.fallback_notice,
             loopback_fallback=_dsp_uses_loopback(state, cfg),
+            rear_clock_off_s=state.slave_health.get_status().get("clock_off_s") if hasattr(state, "slave_health") else None,
+            output_stopped=output_check.problem(cfg, state.pipeline.camilla.template_path),
         )
     return health
 
@@ -396,7 +396,6 @@ def _tone_library(request: Request) -> ToneLibrary:
 # Seconds to wait after launching aplay so an immediate failure (bad device, busy,
 # unsupported rate) is reported to the user instead of silently doing nothing.
 _TONE_START_CHECK_S = 0.5
-QUIET_TONE_DB = -20.0  # about what the 50 % test cap does with volume control on
 
 
 class TonePlayRequest(BaseModel):
@@ -474,10 +473,9 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
     """Start/stop the test signal: built-in 440 Hz sine or an uploaded WAV file.
 
     Both go through the normal renderer ALSA target, so resampling, software/hardware
-    volume (and its max-volume cap), Room EQ and USB speaker protection all apply.
+    volume (and its max-volume cap), Room EQ and USB speaker protection all apply. The rules are in
+    app.output.test_signal.
     """
-    import subprocess
-
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
 
@@ -497,108 +495,36 @@ async def toggle_test_tone(request: Request, payload: TonePlayRequest | None = N
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         tone_name = tone_path.name
 
-    if state.pipeline.requires_usb_safety_mute(cfg.audio, cfg.volume):
-        raise HTTPException(
-            status_code=409,
-            detail="Output is muted by USB speaker protection. Confirm 0 dB pass-through first.",
-        )
-    from app.audio import multichannel as mc_audio
-
-    if mc_audio.has_crossover(cfg):
-        # A crossover is set up: the signal must go through CamillaDSP (routing grid, crossover
-        # filters, tweeter protection). Never straight to the DAC.
-        if not cfg.multichannel.enabled or not state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq):
-            raise HTTPException(
-                status_code=409,
-                detail="A speaker crossover is set up but multichannel processing is off: test signals are blocked so they cannot reach the drivers unfiltered.",
-            )
-        route = mc_audio.test_signal_routing(cfg)
-        logger.info(
-            "Test signal with crossover loaded, through CamillaDSP (Input A routing): %s",
-            "; ".join(
-                f"{r['name']} [{r['role']}] {r['where']}: {r['state']}"
-                + (f" ({', '.join(r['filters'])})" if r["filters"] else "")
-                + (f" - {r['detail']}" if r["detail"] and r["state"] != "plays" else "")
-                for r in route
-            ),
-        )
-    if cfg.volume.mode == "hardware" and state.volume_controller.hardware_error:
-        raise HTTPException(status_code=409, detail=state.volume_controller.hardware_error)
-
+    override = bool(payload is not None and payload.override_test_cap)
+    try:
+        quiet = test_signal.allowed(cfg, state.pipeline, state.volume_controller, override, whole_file=tone_path is not None)
+    except test_signal.Refused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if cfg.volume.mode != "disabled":
         # set_volume() always clamps to the effective max (config max_volume and the OS-level
         # HYDRA_HARD_MAX_VOLUME), so test playback can never exceed the safety limit,
         # even when the 50 % test cap is overridden.
-        override = bool(payload is not None and payload.override_test_cap)
-        safe_vol = cfg.volume.current_volume if override else min(cfg.volume.current_volume, 50)
         await state.volume_controller.set_volume(
-            safe_vol, cfg.audio, cfg.volume, unmute=True
+            test_signal.volume(cfg, override), cfg.audio, cfg.volume, unmute=True
         )
         state.config_store.save(cfg)
 
-    # Volume Disabled: nothing turns the signal down, so the signal itself is made quieter.
-    quiet = cfg.volume.mode == "disabled" and not (payload is not None and payload.override_test_cap)
-    if quiet and tone_path is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Volume control is Disabled, so this file would play at its full level. Turn the amplifier down, tick 'Allow above 50 %' and play it again.",
-        )
-
-    target = state.pipeline.get_renderer_alsa_device(cfg.audio, cfg.volume, cfg.eq)
-    is_hdmi = "hdmi" in cfg.audio.device_name.lower()
-    if target not in ("camilladsp",) and "loopback" not in target.lower():
-        target = format_named_alsa_device(target, is_hdmi=is_hdmi)
-
-    scale = ["-S", str(round(80 * 10 ** (QUIET_TONE_DB / 20)))] if quiet else []  # speaker-test's own level is 80 %
+    target = test_signal.target(cfg, state.pipeline)
     if tone_path is not None:
-        cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tone_path)]
-        stderr = subprocess.PIPE
+        cmd = test_signal.file_command(target, tone_path)
     elif payload is not None and payload.mode == "pink_noise":
-        from app.system.os_tuning import RUNTIME_DIR, ensure_runtime_dirs
-
-        ensure_runtime_dirs()
-        pink_rate = cfg.dba.aes67_sample_rate if cfg.system.node_role == "slave_dba" else 48000
-        wav_bytes = generate_bandlimited_pink_noise_wav_bytes(
-            low_hz=payload.low_hz,
-            high_hz=payload.high_hz,
-            duration_s=15.0,
-            sample_rate=pink_rate,
-            amplitude_db=-6.0 + (QUIET_TONE_DB if quiet else 0.0),
-        )
-        tmp_dir = RUNTIME_DIR if RUNTIME_DIR.is_dir() else _tone_library(request).dir
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp_wav = tmp_dir / "dba_pink_noise.wav"
-        tmp_wav.write_bytes(wav_bytes)
-        cmd = ["aplay", "-q", "-D", plug_wrap_device(target), str(tmp_wav)]
-        stderr = subprocess.PIPE
+        cmd = test_signal.file_command(target, test_signal.pink_noise(cfg, payload.low_hz, payload.high_hz, quiet, _tone_library(request).dir))
         tone_name = f"Pink Noise ({payload.low_hz:g}-{payload.high_hz:g} Hz)"
     elif payload is not None and payload.mode == "sine" and payload.freq_hz is not None:
-        fmt = select_best_pcm_format(cfg.audio.device_id)
-        if fmt == "S24_4_RJ_LE":
-            fmt = "S24_LE"
-        elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
-            fmt = "S32_LE"
-        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", f"{payload.freq_hz:g}", "-F", fmt, *scale]
-        stderr = subprocess.DEVNULL
+        cmd = test_signal.sine_command(cfg, target, payload.freq_hz, quiet)
         tone_name = f"Sine {payload.freq_hz:g} Hz"
     else:
-        fmt = select_best_pcm_format(cfg.audio.device_id)
-        if fmt == "S24_4_RJ_LE":
-            fmt = "S24_LE"
-        elif fmt not in ("S16_LE", "S24_3_LE", "S32_LE"):
-            fmt = "S32_LE"
-        cmd = ["speaker-test", "-D", target, "-c", "2", "-t", "sine", "-f", "440", "-F", fmt, *scale]
-        stderr = subprocess.DEVNULL
+        cmd = test_signal.sine_command(cfg, target, 440, quiet)
     # The rear node's low-delay receiver keeps the DAC open: free it for the length of the test.
     receiver = state.orchestrator.renderers.get("aes67")
     paused = await asyncio.to_thread(receiver.suspend) if hasattr(receiver, "suspend") else False
     try:
-        state.test_tone_proc = await asyncio.to_thread(
-            subprocess.Popen,
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr,
-        )
+        state.test_tone_proc = await asyncio.to_thread(test_signal.start, cmd)
     except FileNotFoundError:
         if paused:
             receiver.resume()
@@ -1316,6 +1242,7 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
         header = [*header, *await asyncio.to_thread(latency_lines, cfg, state.config_store.path.parent)]
     except Exception as exc:
         header = [*header, f"# (latency diagnostics unavailable: {exc})"]
+    header = [*header, *output_check.header_lines(output_check.stops(cfg))]
     try:
         header = [*header, *result_lines(state.config_store.path.parent)]
     except Exception as exc:
@@ -1943,6 +1870,11 @@ async def _drop_front_fir_from_rear_delay(state, cfg: HydraConfig, push_to_slave
 
 
 async def _apply_eq_change_locked(state, cfg: HydraConfig, was_dsp: bool) -> None:
+    # Ask the output checker while the old settings are still the saved ones. What plays goes on unchanged.
+    asked = output_check.stops(cfg) and state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
+    if asked and (refused := await asyncio.to_thread(state.pipeline.camilla.refuses, cfg)):
+        state.config_store.undo_eq()
+        raise HTTPException(status_code=409, detail=f"Not changed. The output checker stopped it: {refused}.")
     state.config_store.save(cfg)
     now_dsp = state.pipeline.requires_dsp(cfg.audio, cfg.volume, cfg.eq)
     swapped_live = False
@@ -2024,18 +1956,18 @@ async def delete_eq_preset(preset_id: str, request: Request) -> dict:
         target = next((p for p in cfg.eq.presets if p.id == preset_id), None)
         if target is None:
             raise HTTPException(status_code=404, detail="Preset not found")
-        for imp in (target.left_impulse_path, target.right_impulse_path):
-            if imp:
-                try:
-                    Path(imp).unlink(missing_ok=True)
-                except Exception:
-                    pass
         cfg.eq.presets = [p for p in cfg.eq.presets if p.id != preset_id]
         if cfg.eq.active_preset_id == preset_id:
             cfg.eq.active_preset_id = cfg.eq.presets[0].id if cfg.eq.presets else None
             if not cfg.eq.active_preset_id:
                 cfg.eq.enabled = False
         await _apply_eq_change_locked(state, cfg, was_dsp)
+        for imp in (target.left_impulse_path, target.right_impulse_path):
+            if imp:
+                try:
+                    Path(imp).unlink(missing_ok=True)
+                except Exception:
+                    pass
     return {"ok": True, "eq": cfg.eq.model_dump()}
 
 
@@ -2222,6 +2154,8 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
             preset.source_type = "rephase_fir"
 
         source_name = _impulse_source_name(payload.filename)
+        # A new import replaces the file of the same preset, so keep the old one in case it is refused.
+        before = {p: Path(p).read_bytes() for p in (preset.left_impulse_path, preset.right_impulse_path) if p and Path(p).is_file()}
         try:
             if payload.side == "stereo":
                 lp, sr, taps, peak_l = import_rephase_impulse(
@@ -2259,7 +2193,12 @@ async def import_eq_impulse(payload: EQImpulseImportRequest, request: Request) -
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         cfg.eq.active_preset_id = preset.id
-        await _apply_eq_change_locked(state, cfg, was_dsp)
+        try:
+            await _apply_eq_change_locked(state, cfg, was_dsp)
+        except HTTPException:
+            for path, data in before.items():
+                Path(path).write_bytes(data)
+            raise
     return {"ok": True, "preset": preset.model_dump(), "eq": cfg.eq.model_dump(), "impulse_report": report}
 
 
@@ -2846,6 +2785,9 @@ async def _apply_rear_dsp(state, cfg: HydraConfig, changed: bool) -> str | None:
             try:
                 result = await state.pipeline.camilla.apply_rear_dba_live(cfg.audio, cfg.volume)
                 faded = result == "applied"  # it muted the running audio
+            except output_check.OutputRefused as exc:
+                log.warning("DBA rear: the new settings are saved but not used, the old ones play on: %s", exc)
+                return "refused"
             except Exception as exc:
                 log.warning("DBA rear: live update failed (%s); restarting the receiver instead.", exc)
                 state.orchestrator.start_enabled_renderers(cfg)

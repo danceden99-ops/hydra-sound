@@ -16,10 +16,10 @@ from pathlib import Path
 
 import numpy as np
 
-from app.audio import focusrite as fr
 from app.audio import interfaces
 from app.audio.alsa import find_device_by_identity, get_usb_device_identity
 from app.measure.plan import MIC_INTERFACES
+from app.output import scarlett
 from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ class Microphone:
         return values
 
     def _write(self, name: str, value: str) -> None:
-        res = fr.set_focusrite_control(self.card, name, value, quiet=True)
+        res = scarlett.set_control(self.card, name, value, reason="measuring", quiet=True)
         if not res.get("ok"):
             raise RuntimeError(f"The 16i16 did not accept '{name}' = {value}: {res.get('error')}")
 
@@ -159,9 +159,9 @@ def put_back(path: Path, device: str = "") -> str:
     card = _find_card({} if damaged else saved, device)
     old = _usual(card) if damaged else saved["controls"]
     failed = []
-    fr.set_focusrite_control(card, GAIN, "0", quiet=True)
+    scarlett.set_control(card, GAIN, "0", reason="measuring", quiet=True)
     for name in (PHANTOM, *(n for n in old if n not in (PHANTOM, GAIN)), GAIN):
-        if name in old and not fr.set_focusrite_control(card, name, old[name], quiet=True).get("ok"):
+        if name in old and not scarlett.set_control(card, name, old[name], reason="measuring", quiet=True).get("ok"):
             failed.append(name)
     if failed:
         raise RuntimeError(f"The 16i16 did not take back {len(failed)} setting(s), such as '{failed[0]}'.")

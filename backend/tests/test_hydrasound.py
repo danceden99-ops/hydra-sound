@@ -13,10 +13,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.audio.camilladsp import (
-    CamillaDSPManager,
-    build_camilladsp_config,
-)
+from app.audio.camilladsp import build_camilladsp_config
 from app.audio.pipeline import (
     LOOPBACK_PLAYBACK_DEVICE,
     AudioPipelineManager,
@@ -24,8 +21,9 @@ from app.audio.pipeline import (
 from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
 from app.main import app
 from app.orchestrator.manager import StreamOrchestrator
+from app.output.engine import CamillaDSPManager
+from app.output.volume import VolumeController, percent_to_db
 from app.system.logger import Rolling500FileHandler
-from app.volume.controller import VolumeController, percent_to_db
 
 
 def test_dynamic_bypass_bit_perfect_vs_dsp(tmp_path: Path) -> None:
@@ -394,7 +392,7 @@ def test_percent_to_db_monotonic_and_camilladsp_limit() -> None:
 
 @pytest.mark.asyncio
 async def test_hardware_mode_missing_mixer_sets_error(monkeypatch) -> None:
-    from app.volume import controller as vol_mod
+    from app.output import volume as vol_mod
 
     monkeypatch.setattr(vol_mod, "list_mixers", lambda card: [])
     ctrl = VolumeController(CamillaDSPManager())
@@ -735,7 +733,7 @@ def test_room_eq_default_off_and_rew_parsers_and_dsp(tmp_path: Path) -> None:
 
 
 def test_hardware_mode_falls_back_to_software_on_missing_mixer(monkeypatch) -> None:
-    from app.volume import controller as vol_mod
+    from app.output import volume as vol_mod
 
     monkeypatch.setattr(vol_mod, "list_mixers", lambda card: [])
     with TestClient(app) as client:

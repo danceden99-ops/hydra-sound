@@ -35,7 +35,6 @@ from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
 from app.audio import dac_watch, equipment, interface_watch, rew_guide, rew_link
 from app.audio.camilladsp import (
-    CamillaDSPManager,
     check_dba_tee_runtime,
     disable_dba_tee_at_runtime,
     get_effective_max_volume,
@@ -65,6 +64,8 @@ from app.network.lan_guard import LanGuard
 from app.network.manager import NetworkManager
 from app.network.ptp import PTPManager
 from app.orchestrator.manager import StreamOrchestrator
+from app.output.engine import CamillaDSPManager
+from app.output.volume import VolumeController
 from app.renderers.aes67_tx import TEE_SOURCE, AES67Transmitter
 from app.system.confidence import recover as recover_confidence
 from app.system.cooling import COOLING
@@ -83,7 +84,6 @@ from app.system.monitor import (
     get_system_metrics,
 )
 from app.system.os_tuning import apply_journald_policy, ensure_runtime_dirs
-from app.volume.controller import VolumeController
 
 logging.basicConfig(
     level=logging.INFO,

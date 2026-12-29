@@ -57,23 +57,27 @@ def clock_snapshot() -> dict[str, object]:
     return out
 
 
-def peer_clock_delta(ip: str, port: int = 8000, fetch: Callable[[str], bytes] | None = None) -> str:
-    """Peer clock minus ours, from one request (the peer's reading is assumed to be mid-flight)."""
+def measure_peer_clock(ip: str, port: int = 8000, fetch: Callable[[str], bytes] | None = None) -> tuple[float, float]:
+    """(peer clock minus ours, round trip), in seconds, from one request (the peer's reading is assumed to be mid-flight)."""
     url = f"http://{ip}:{port}/api/dba/clock"
 
     def _get(u: str) -> bytes:
         with urllib.request.urlopen(u, timeout=2.0) as resp:
             return resp.read()
 
+    t0 = time.time()
+    body = (fetch or _get)(url)
+    t1 = time.time()
+    return float(json.loads(body)["utc_epoch_s"]) - (t0 + t1) / 2, t1 - t0
+
+
+def peer_clock_delta(ip: str, port: int = 8000, fetch: Callable[[str], bytes] | None = None) -> str:
+    """The same in words, for the log header."""
     try:
-        t0 = time.time()
-        body = (fetch or _get)(url)
-        t1 = time.time()
-        peer = float(json.loads(body)["utc_epoch_s"])
+        delta, trip = measure_peer_clock(ip, port, fetch)
     except Exception as exc:
         return f"peer {ip}: unreachable ({exc})"
-    delta = peer - (t0 + t1) / 2
-    return f"peer {ip}: clock is {delta:+.3f} s from this box (round trip {(t1 - t0) * 1000:.0f} ms)"
+    return f"peer {ip}: clock is {delta:+.3f} s from this box (round trip {trip * 1000:.0f} ms)"
 
 
 def _processes() -> list[str]:

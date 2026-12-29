@@ -18,6 +18,7 @@ import yaml
 from app.audio import camilladsp, mimo_play, profiles
 from app.audio import multichannel as mc
 from app.config import HydraConfig, is_sub_receiver
+from app.output import engine
 from app.renderers import rear_receiver
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ def line_job(state) -> dict | str:
     return {
         "config": played.model_dump(mode="json"),
         "source": yaml.safe_dump(source, sort_keys=False),
-        "volume": camilladsp._state_text(Path("camilladsp.yml"), level, v.muted) if v.mode == "software" else None,
+        "volume": engine.state_text(Path("camilladsp.yml"), level, v.muted) if v.mode == "software" else None,
         "hold": False,
         "kind": "multichannel" if played.multichannel.enabled else "stereo",
         "mimo": False,

@@ -238,6 +238,7 @@ def multichannel(cfg: HydraConfig, g: Grid, *, mimo: bool = False, tap: bool = F
             zero = np.zeros_like(h)
             boost = max(_boost(preset.bands) + max(0.0, preset.impulse_peak_gain_db) if preset else 0.0, f.peak_db if f else 0.0)
             outs.append(Out(channels + ch, mimo_play.REAR, f"Rear feed {side}", "", *((h, zero) if side == "left" else (zero, h)), boost))
+    if tap:  # its channels are there, silent, also when no output may play
         channels += 2
     return Plan(outs, channels, {b.name: why[b.id] for b in playing if b.id in why})
 

@@ -16,11 +16,12 @@ sys.path[:0] = [str(BACKEND), str(BACKEND / "tests")]
 
 import measure_sim as sim
 import uvicorn
-from app.audio import focusrite, interfaces
+from app.audio import interfaces
 from app.audio import multichannel as mc
 from app.main import app
 from app.measure import mic, sweep
 from app.measure import session as sessions
+from app.output import scarlett
 
 cfg = sim.settings()
 cfg.volume.mode = "software"
@@ -30,7 +31,7 @@ room = sim.planned_room()
 controls = {f"PCM {i} Capture Enum": f"S/PDIF {i}" for i in range(1, 19)} | {mic.GAIN: "0", mic.PHANTOM: "off"} | dict.fromkeys(mic.PLAIN, "off")
 
 
-def write(_card, name, value, quiet=False):
+def write(_card, name, value, quiet=False, reason=""):
     controls[name] = value
     room.gain = 10 ** ((float(controls[mic.GAIN]) - 45) / 20) * 0.05
     return {"ok": True}
@@ -46,7 +47,7 @@ async def nothing(*_a, **_k):
     return {}
 
 
-focusrite.set_focusrite_control = write
+scarlett.set_control = write
 interfaces._simple_controls = lambda _c: [{"name": k, "value": v} for k, v in controls.items()]
 interfaces.read_controls = lambda _c, names: {n: controls[n] for n in names}
 interfaces.identify = lambda dev: interfaces.CATALOG[0] if dev == sim.DEV else None

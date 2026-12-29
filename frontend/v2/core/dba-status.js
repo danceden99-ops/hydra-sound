@@ -54,12 +54,15 @@ export function slaveLine(st) {
   }
   const locked = String(sl.ptp_lock_state || "").toUpperCase() === "SLAVE_LOCKED";
   const rx = aes67Receiving(sl.aes67_status);
-  const bits = [`Rear slave ${name} connected`, locked ? "in sync" : `PTP ${sl.ptp_lock_state || "unknown"}`];
+  // PTP can be locked to the Master's network clock while that clock itself is wrong. The sound needs both right.
+  const off = Number(sl.clock_off_s || 0);
+  const sync = off ? `clock ${Math.round(Math.abs(off))} s ${off > 0 ? "ahead of" : "behind"} this box: the rear is probably silent` : locked ? "in sync" : `PTP ${sl.ptp_lock_state || "unknown"}`;
+  const bits = [`Rear slave ${name} connected`, sync];
   if (sl.ptp_offset_ns !== null && sl.ptp_offset_ns !== undefined) bits.push(`offset ${Math.round(sl.ptp_offset_ns)} ns`);
   // The slave reports the level of what it receives (v6.3.1+): packets of zeros look connected.
   const silent = rx && Number(sl.aes67_rx_silent_s || 0) >= 10;
   bits.push(!rx ? `AES67 ${sl.aes67_status || "idle"}` : silent ? `receiving silence (${Math.round(sl.aes67_rx_silent_s)} s)` : "receiving AES67");
   if (rx && !silent && sl.aes67_rx_peak_dbfs !== null && sl.aes67_rx_peak_dbfs !== undefined) bits.push(`peak ${sl.aes67_rx_peak_dbfs} dBFS`);
   if (sl.rtt_ms) bits.push(`${sl.rtt_ms} ms`);
-  return { ok: locked && rx && !silent, text: bits.join(" \u00b7 ") };
+  return { ok: locked && !off && rx && !silent, text: bits.join(" \u00b7 ") };
 }

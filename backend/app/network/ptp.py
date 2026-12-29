@@ -55,6 +55,23 @@ def _find_bin(name: str) -> str | None:
     return None
 
 
+PHC_STEP_S = 0.1
+
+
+def phc2sys_command(binary: str, role: str, iface: str) -> list[str]:
+    """phc2sys between the system clock and the NIC clock.
+
+    PTP time is TAI. ptp4l advertises a 37 s UTC offset, and a slave subtracts it when it sets its system
+    clock, so the master's NIC clock must hold TAI (UTC + 37) or the slave ends up 37 s behind.
+
+    Without ``-S``, phc2sys sets the clock once and after that only speeds it up or slows it down (6.4 % at
+    most on a Raspberry Pi 5). A Raspberry Pi has no battery clock: it starts with an old time until NTP
+    corrects it, and the NIC clock, and with it every rear box, then stayed behind for hours.
+    """
+    ends = ["-s", "CLOCK_REALTIME", "-c", iface, "-O", "37"] if role == "master" else ["-s", iface, "-c", "CLOCK_REALTIME", "-O", "-37"]
+    return [binary, *ends, "-S", f"{PHC_STEP_S:g}", "-w", "-m"]
+
+
 @dataclass(frozen=True)
 class PTPCapabilities:
     interface: str
@@ -381,12 +398,7 @@ class PTPManager:
                     self._status.error = err_txt or f"ptp4l exited (rc={self._ptp4l_proc.returncode})"
                 return False
             if use_hw:
-                # PTP time is TAI. ptp4l advertises a 37 s UTC offset, and a slave subtracts it when it sets
-                # its system clock, so the master's NIC clock must hold TAI (UTC + 37) or the slave ends up 37 s behind.
-                if role == "master":
-                    phc_cmd = [phc2sys_bin, "-s", "CLOCK_REALTIME", "-c", iface, "-O", "37", "-w", "-m"]
-                else:
-                    phc_cmd = [phc2sys_bin, "-s", iface, "-c", "CLOCK_REALTIME", "-O", "-37", "-w", "-m"]
+                phc_cmd = phc2sys_command(phc2sys_bin, role, iface)
                 logger.info("phc2sys started: %s", " ".join(phc_cmd))
                 self._phc2sys_proc = subprocess.Popen(
                     phc_cmd,

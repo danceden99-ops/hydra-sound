@@ -15,7 +15,6 @@ import yaml
 from app.audio import (
     camilladsp,
     equipment,
-    focusrite,
     hotplug,
     interfaces,
     multichannel,
@@ -57,7 +56,7 @@ def client(tmp_path, monkeypatch):
     path.write_text(cfg.storage_json())
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(path))
     monkeypatch.setattr(camilladsp, "is_usb_audio_device", lambda *a, **k: True)
-    monkeypatch.setattr("app.volume.controller.MUTE_SETTLE_S", 0)
+    monkeypatch.setattr("app.output.volume.MUTE_SETTLE_S", 0)
     with TestClient(app) as c:
         yield c
 
@@ -327,7 +326,9 @@ def test_monitor_sets_the_rate_with_the_outputs_off(tmp_path, monkeypatch):
     (tmp_path / "cards").write_text(" 2 [Gen            ]: USB-Audio - Scarlett 16i16 4th Gen\n")
     monkeypatch.setattr(equipment, "CARDS", tmp_path / "cards")
     monkeypatch.setattr(interfaces, "_simple_controls", lambda card: [{"name": n, "value": v} for n, v in c.items()])
-    monkeypatch.setattr(focusrite, "set_focusrite_control", lambda card, name, value, quiet=False: (c.update({name: value}), order.append((name, value)), {"ok": True})[2])
+    from app.output import scarlett
+
+    monkeypatch.setattr(scarlett, "set_control", lambda card, name, value, **_k: (c.update({name: value}), order.append((name, value)), {"ok": True})[2])
     monkeypatch.setattr(equipment, "set_rate", lambda card, rate: order.append(("rate", rate)) or "")
     cfg = HydraConfig(equipment_monitor={"enabled": True, "auto_restore": False})
     cfg.audio.device_id = "hw:0,0"

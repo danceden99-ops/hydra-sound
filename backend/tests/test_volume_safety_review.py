@@ -6,6 +6,7 @@ import pytest
 from app.audio.camilladsp import build_camilladsp_config, usb_safety_mute_needed
 from app.config import AudioOutputConfig, VolumeConfig
 from app.main import app
+from app.output import engine
 from fastapi.testclient import TestClient
 
 
@@ -174,13 +175,12 @@ def test_a_directly_started_camilladsp_is_only_muted_where_hydra_unmutes_it(tmp_
     """The line input was silent with software volume: the main volume was muted and never released."""
     import subprocess
 
-    from app.audio import camilladsp as cdsp
     from app.config import VolumeConfig
 
     seen = []
     monkeypatch.setattr(subprocess, "Popen", lambda cmd, **_k: seen.append(cmd) or type("P", (), {"poll": lambda _s: None, "stdout": None})())
     data = build_camilladsp_config(AudioOutputConfig(), VolumeConfig(mode="software"))
     assert data["filters"]["master_volume"]["parameters"]["fader"] == "Aux1"
-    cdsp.CamillaDSPManager(tmp_path / "c.yml")._launch_camilla_process(data, AudioOutputConfig(), VolumeConfig(mode="software"), "test")
+    engine.CamillaDSPManager(tmp_path / "c.yml")._launch_camilla_process(data, AudioOutputConfig(), VolumeConfig(mode="software"), "test")
     assert "--mute1" in seen[0] and "--gain1=-80.0" in seen[0]
     assert "--mute" not in seen[0] and "--gain=-80.0" not in seen[0]

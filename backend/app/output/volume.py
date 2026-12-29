@@ -10,13 +10,13 @@ from collections.abc import Callable
 
 from app.audio.alsa import list_mixers
 from app.audio.camilladsp import (
-    CamillaDSPManager,
     get_effective_max_volume,
     percent_to_db,
     safe_max_volume,
     usb_safety_mute_needed,
 )
 from app.config import AudioOutputConfig, VolumeConfig
+from app.output.engine import CamillaDSPManager
 
 logger = logging.getLogger(__name__)
 

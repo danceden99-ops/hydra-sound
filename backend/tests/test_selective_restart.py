@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from app.audio.camilladsp import CamillaDSPManager
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
 from app.orchestrator.manager import StreamOrchestrator
+from app.output.engine import CamillaDSPManager
 
 
 class FakeRenderer:

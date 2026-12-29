@@ -103,6 +103,8 @@ def evaluate_health(
     hardware_volume_error: str | None = None,
     now: float | None = None,
     loopback_fallback: bool = False,
+    rear_clock_off_s: float | None = None,
+    output_stopped: str = "",
 ) -> dict[str, object]:
     """Grade every readout; overall level is the worst one."""
     now = time.time() if now is None else now
@@ -181,6 +183,20 @@ def evaluate_health(
                 "yellow",
                 f"The line input delivers {line['is'] / 1000:.1f} kHz instead of {line['set'] / 1000:g} kHz, so sound is lost. "
                 "Unplug other USB audio devices from this box, or use 48 kHz.",
+            )
+        )
+
+    if output_stopped:
+        issues.append(_issue("output_check", "dsp", "red", f"The speakers are muted by the output checker. {output_stopped}. See Maintain, Confidence Tests."))
+
+    if rear_clock_off_s is not None:
+        issues.append(
+            _issue(
+                "rear_clock",
+                "system",
+                "red",
+                f"The rear box's clock is {abs(rear_clock_off_s):.0f} s {'ahead of' if rear_clock_off_s > 0 else 'behind'} "
+                "this box's, so the rear sub is probably silent. If this stays, restart Hydra Sound on this box.",
             )
         )
 

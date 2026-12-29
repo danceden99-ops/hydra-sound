@@ -16,6 +16,7 @@ from pathlib import Path
 
 import httpx
 from app.config import HydraConfig
+from app.system.dba_diag import measure_peer_clock
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ MASTER_SERVICE_TYPE = "_hydrasound-master._tcp"
 SLAVE_SERVICE_TYPE = "_hydrasound-dba._tcp"
 DBA_BEACON_GROUP = "239.69.10.254"
 DBA_BEACON_PORT = 5359
+CLOCK_OFF_S = 0.5  # two paired clocks further apart than this are not synchronised
 
 
 @dataclass(frozen=True)
@@ -414,7 +416,9 @@ class SlaveHealthMonitor:
             "last_seen": 0.0,
             "consecutive_failures": 0,
             "error": "",
+            "clock_off_s": None,  # the Slave's clock minus this box's, once two checks in a row found it wrong
         }
+        self._clock_wrong = 0
         self._was_offline = False
         self._last_resync_ts = 0.0
         self._rx_silence_warned = False
@@ -457,11 +461,13 @@ class SlaveHealthMonitor:
                         "aes67_detail": "",
                         "consecutive_failures": 0,
                         "error": "",
+                        "clock_off_s": None,
                     }
                 )
                 self._was_offline = False
                 return dict(self._state)
 
+        self._check_clock(slave_ip)
         url = f"http://{slave_ip}:8000/api/dba/confidence-check?heartbeat=true"
         t0 = time.monotonic()
         try:
@@ -541,6 +547,32 @@ class SlaveHealthMonitor:
                     exc,
                 )
         return self.get_status()
+
+    def _check_clock(self, slave_ip: str) -> None:
+        """Compare the two clocks. PTP keeps them within a millisecond; apart, the rear sub is silent.
+
+        A jump that PTP follows within seconds is normal after a restart, so one bad reading says nothing yet."""
+        try:
+            off, trip = measure_peer_clock(slave_ip)
+        except Exception as exc:
+            logger.debug("DBA Slave %s: its clock could not be read: %s", slave_ip, exc)
+            off, trip = 0.0, 0.0
+        if trip > CLOCK_OFF_S:
+            return  # too slow an answer to judge by
+        self._clock_wrong = self._clock_wrong + 1 if abs(off) > CLOCK_OFF_S else 0
+        with self._lock:
+            before = self._state["clock_off_s"]
+            now_off = self._state["clock_off_s"] = round(off, 1) if self._clock_wrong >= 2 else None
+        if now_off is not None and before is None:
+            logger.warning(
+                "DBA Slave %s: its clock is %.1f s %s this box's, so the rear sub is probably silent. PTP should correct that "
+                "within seconds. If it stays, restart Hydra Sound on this box.",
+                slave_ip,
+                abs(off),
+                "ahead of" if off > 0 else "behind",
+            )
+        elif now_off is None and before is not None:
+            logger.info("DBA Slave %s: its clock is right again.", slave_ip)
 
     def _log_rx_signal(self, slave_ip: str, aes: dict) -> None:
         """Log (once per episode) when the Slave receives AES67 packets that carry no audio."""

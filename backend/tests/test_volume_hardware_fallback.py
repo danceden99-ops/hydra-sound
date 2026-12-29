@@ -6,7 +6,7 @@ import asyncio
 import logging
 
 from app.config import AudioOutputConfig, VolumeConfig
-from app.volume.controller import VolumeController
+from app.output.volume import VolumeController
 
 
 class _Camilla:

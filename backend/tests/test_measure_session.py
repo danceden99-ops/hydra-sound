@@ -13,7 +13,7 @@ import httpx
 import measure_sim as sim
 import numpy as np
 import pytest
-from app.audio import focusrite, interfaces, room_plan
+from app.audio import interfaces, room_plan
 from app.audio import multichannel as mc
 from app.config import ConfigStore
 from app.measure import mic as mics
@@ -48,7 +48,7 @@ class World:
         orchestrator = SimpleNamespace(renderers={}, stop_all=lambda: self.log.append("stop"), start_enabled_renderers=lambda _c: self.log.append("start"))
         self.state = SimpleNamespace(config_store=store, orchestrator=orchestrator, volume_controller=SimpleNamespace(apply=nothing))
 
-        def write(_card, name, value, quiet=False):
+        def write(_card, name, value, quiet=False, reason=""):
             self.controls[name] = value
             self.room.gain = 10 ** ((float(self.controls[mics.GAIN]) - 45) / 20) * 0.05
             return {"ok": True}
@@ -60,7 +60,9 @@ class World:
             self.room.rear = {k: data[k] for k in ("rear_delay_ms", "absorption_trim_db", "polarity_inverted", "rear_muted", "peq_bands", "lowpass_hz", "lowpass_slope")}
             return {"ok": True, "dba": data}
 
-        monkeypatch.setattr(focusrite, "set_focusrite_control", write)
+        from app.output import scarlett
+
+        monkeypatch.setattr(scarlett, "set_control", write)
         monkeypatch.setattr(interfaces, "_simple_controls", lambda _c: [{"name": k, "value": v} for k, v in self.controls.items()])
         monkeypatch.setattr(interfaces, "read_controls", lambda _c, names: {n: self.controls[n] for n in names if n in self.controls})
         monkeypatch.setattr("app.network.dba_discovery.rear_held_by", "")

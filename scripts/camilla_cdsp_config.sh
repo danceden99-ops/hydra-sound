@@ -63,6 +63,24 @@ if [[ -n "$WANTED" && -f "$WANTED" ]]; then
   cp "$WANTED" "${STATE}.new" && mv "${STATE}.new" "$STATE"
 fi
 
+# "Stop unsafe setups" (Maintain, Confidence Tests): only a setup that Hydra's output checker has approved may be heard.
+# Its stamp is the checksum of the template (app/output/stamp.py). Also when Hydra itself does not run.
+# Muted here is CamillaDSP's main volume: Hydra's volume buttons do not undo it, and it works without a volume filter.
+if grep -Eq '"stop_unsafe": *true' "${HYDRA_CONFIG_PATH:-${CFG_DIR}/config.json}" 2>/dev/null; then
+  setup_sum() {  # of the template and of the FIR files it names
+    {
+      sed -E '/^  (chunksize|target_level): /d' "$1"
+      sed -nE 's/^ +filename: //p' "$1" | tr -d "'" | while IFS= read -r FIR; do
+        if [[ -r "$FIR" ]]; then sha256sum < "$FIR" | cut -d ' ' -f 1; else echo missing; fi
+      done
+    } | sha256sum | cut -d ' ' -f 1
+  }
+  if ! grep -qx "$(setup_sum "$TMPL")" "${TMPL%.yml}.ok" 2>/dev/null; then
+    echo "Hydra Sound: the output checker has not approved ${TMPL}: this stream starts muted" >&2
+    printf 'config_path: %s\nmute:\n- true\n- true\n- false\n- false\n- false\nvolume:\n- 0.0\n- -80.0\n- 0.0\n- 0.0\n- 0.0\n' "$OUT" > "${STATE}.new" && mv "${STATE}.new" "$STATE"
+  fi
+fi
+
 # Bypass Synchronous resampler when capture rate already matches target samplerate
 if grep -qE "^  samplerate: ${RATE}$" "$OUT" && grep -qE "^  capture_samplerate: ${RATE}$" "$OUT"; then
   sed -i -e '/^  resampler:/{N;d;}' -e '/^  capture_samplerate:/d' "$OUT"

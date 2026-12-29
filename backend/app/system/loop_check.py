@@ -166,7 +166,7 @@ class LivePath(BoxPath):
     """``BoxPath`` that plays through the sound card."""
 
     def __init__(self, folder: Path, cfg: HydraConfig, card: int, camilla: str, recorder=None, real_feeds: bool = False) -> None:
-        from app.audio import camilladsp as cdsp
+        from app.output import engine
         from app.system.os_tuning import RUNTIME_DIR
 
         self.box = folder / "box"
@@ -178,7 +178,7 @@ class LivePath(BoxPath):
         self.conf.write_text(f"{base}\n<{self.box / 'asound.conf'}>\n", encoding="utf-8")
         (self.box / "asound.conf").write_text("")
         os.environ["ALSA_CONFIG_PATH"] = str(self.conf)
-        self.manager = cdsp.CamillaDSPManager(config_path=self.box / "camilladsp.yml")
+        self.manager = engine.CamillaDSPManager(config_path=self.box / "camilladsp.yml")
         self.manager.configure_alsa_cdsp(cfg.audio, cfg.volume, asound_conf_path=self.box / "asound.conf", eq_cfg=cfg.eq)
         text = (self.box / "asound.conf").read_text(encoding="utf-8")
         if "Loopback" in text:

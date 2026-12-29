@@ -20,6 +20,7 @@ from app.audio import camilladsp as cdsp
 from app.audio import multichannel as m
 from app.audio.multichannel_runtime import BusSenders, ensure_loopback_clock
 from app.config import HydraConfig
+from app.output import engine
 from fastapi.testclient import TestClient
 
 DEV = "hw:CARD=DigifaceUSB,DEV=0"
@@ -232,7 +233,7 @@ def test_generated_configs_pass_camilladsp_check(tmp_path) -> None:
 
 
 def test_manager_uses_multichannel_only_when_enabled(tmp_path, monkeypatch) -> None:
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     off = HydraConfig()
     on = _cfg()
     monkeypatch.setattr(cdsp, "_config_provider", lambda: off)
@@ -243,7 +244,7 @@ def test_manager_uses_multichannel_only_when_enabled(tmp_path, monkeypatch) -> N
     assert m.MIXER in yaml.safe_load(tpl.replace("$", ""))["mixers"]
     launched = {}
     monkeypatch.setattr(mgr, "_launch_camilla_process", lambda data, *a, **k: launched.setdefault("data", data) or True)
-    monkeypatch.setattr(cdsp, "write_output_pcm_conf", lambda *a, **k: None)
+    monkeypatch.setattr(engine, "write_output_pcm_conf", lambda *a, **k: None)
     mgr.start_bridge(on.audio, on.volume, capture_device="hw:3,0", capture_rate=48000)
     assert launched["data"]["devices"]["capture"]["device"] == "hw:3,0"
     assert sorted(x["dest"] for x in launched["data"]["mixers"][m.MIXER]["mapping"]) == [2, 3, 4, 5]
@@ -254,8 +255,8 @@ def test_live_eq_swap_is_refused_in_multichannel(monkeypatch) -> None:
 
     on = _cfg()
     monkeypatch.setattr(cdsp, "_config_provider", lambda: on)
-    with pytest.raises(cdsp.HotSwapError):
-        asyncio.run(cdsp.CamillaDSPManager().swap_dsp_config_live(on.audio, on.volume, on.eq))
+    with pytest.raises(engine.HotSwapError):
+        asyncio.run(engine.CamillaDSPManager().swap_dsp_config_live(on.audio, on.volume, on.eq))
 
 
 def test_pipeline_always_needs_dsp_in_multichannel(monkeypatch) -> None:
@@ -464,7 +465,7 @@ def test_protection_is_logged_as_an_error_when_a_config_is_built(caplog, monkeyp
     cfg = _xo_cfg(tweeter={})
     monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
     caplog.set_level(logging.ERROR, logger="app.audio.camilladsp")
-    cdsp.CamillaDSPManager().render_cdsp_template(cfg.audio, cfg.volume)
+    engine.CamillaDSPManager().render_cdsp_template(cfg.audio, cfg.volume)
     assert any("Crossover protection: Tweeters (tweeter) is MUTED: no high-pass filter" in r.getMessage() for r in caplog.records)
 
 
@@ -729,7 +730,7 @@ def test_channel_count_follows_when_the_plugin_cannot_open(monkeypatch, tmp_path
     monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
     monkeypatch.setattr(cdsp, "_probe_pcm", lambda dev, *_a, **_k: "no such plugin" if dev == "hydra_out" else "")
     try:
-        mgr = cdsp.CamillaDSPManager(tmp_path / "camilladsp.yml")
+        mgr = engine.CamillaDSPManager(tmp_path / "camilladsp.yml")
         mgr.configure_alsa_cdsp(cfg.audio, cfg.volume, tmp_path / "asound.conf", eq_cfg=cfg.eq)
         text = mgr.template_path.read_text()
         assert "channels: 8" in text and DEV in text and "hydra_out" not in text
@@ -745,7 +746,7 @@ def test_an_unplugged_device_does_not_switch_the_plugin_off(monkeypatch, tmp_pat
     monkeypatch.setattr(cdsp, "_mc_tee_tested", "")
     monkeypatch.setattr(cdsp, "_probe_pcm", lambda *_a, **_k: "no such device")
     try:
-        cdsp.write_output_pcm_conf(tmp_path / "asound.conf")
+        engine.write_output_pcm_conf(tmp_path / "asound.conf")
         assert cdsp.mc_tee_failure == "" and cdsp._mc_tee_tested == "" and m.dba_tap_active(cfg)
     finally:
         cdsp.set_config_provider(None)
@@ -800,7 +801,7 @@ def test_fast_feed_falls_back_when_it_cannot_be_opened(monkeypatch, tmp_path) ->
     monkeypatch.setattr(cdsp, "_config_provider", _cfg)
     monkeypatch.setattr(cdsp, "_probe_pcm", lambda dev, *_a, **_k: "cannot open" if dev == "hydra_out" else "")
     conf = tmp_path / "asound.conf"
-    cdsp.write_output_pcm_conf(conf, "# head\n")
+    engine.write_output_pcm_conf(conf, "# head\n")
     assert "type multi" in conf.read_text() and "hydratee" not in conf.read_text()
     assert cdsp.multichannel_tee_plugin(_cfg()) is None
 

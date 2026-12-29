@@ -15,7 +15,7 @@ from pathlib import Path
 import measure_sim as sim
 import numpy as np
 from app.audio import equipment, interfaces
-from app.audio import focusrite as fr
+from app.output import scarlett
 from app.system import loop_unit
 
 WRAPPER = """#!{python}
@@ -72,11 +72,11 @@ class Card:
         self.wrapper.chmod(0o755)
         monkeypatch.setattr(equipment, "find_card", lambda *_a: 4)
         monkeypatch.setattr(equipment, "read_controls", lambda _c: dict(self.now))
-        monkeypatch.setattr(fr, "set_focusrite_control", self.write)
+        monkeypatch.setattr(scarlett, "set_control", self.write)
         monkeypatch.setattr(interfaces, "identify", lambda dev: interfaces.CATALOG[0] if "4" in str(dev) else None)
         monkeypatch.setattr(interfaces, "card_number", lambda d: int(m[1]) if (m := re.search(r"hw:(?:CARD=)?(\d+)", d or "")) else None)
 
-    def write(self, _card, name, value, quiet=False) -> dict:
+    def write(self, _card, name, value, quiet=False, reason="") -> dict:
         if name in self.stuck:
             return {"ok": False, "error": "refused"}
         assert name in self.now, name

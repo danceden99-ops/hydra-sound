@@ -5,10 +5,10 @@ import json
 
 import pytest
 from app.audio import equipment, interfaces
-from app.audio import focusrite as fr
 from app.config import HydraConfig
 from app.main import app
 from app.network.output_status import output_status
+from app.output import scarlett
 from fastapi.testclient import TestClient
 
 
@@ -33,11 +33,11 @@ class Unit:
         cards.write_text(" 2 [Gen            ]: USB-Audio - Scarlett 16i16 4th Gen\n")
         monkeypatch.setattr(equipment, "CARDS", cards)
         monkeypatch.setattr(interfaces, "_simple_controls", lambda card: [{"name": n, "value": v} for n, v in self.c.items()])
-        monkeypatch.setattr(fr, "set_focusrite_control", self.set)
+        monkeypatch.setattr(scarlett, "set_control", self.set)
         self.rates = []
         monkeypatch.setattr(equipment, "set_rate", lambda card, rate: self.rates.append(rate) or "")
 
-    def set(self, card, name, value, quiet=False):
+    def set(self, card, name, value, quiet=False, reason=""):
         self.writes.append((name, value))
         if name in self.refuse or (" Group Output " in name and value == "Off"):  # the real unit has no "Off" there
             return {"ok": False, "error": "refused"}

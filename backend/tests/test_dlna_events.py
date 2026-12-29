@@ -13,10 +13,10 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.audio.camilladsp import CamillaDSPManager
 from app.audio.pipeline import AudioPipelineManager
 from app.config import HydraConfig
 from app.orchestrator.manager import StreamOrchestrator
+from app.output.engine import CamillaDSPManager
 from app.renderers import dlna as dlna_module
 from app.renderers.dlna import DLNARenderer, format_from_uri, parse_track_metadata
 

@@ -15,13 +15,10 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
-from app.audio.camilladsp import (
-    prepare_rear_engine,
-    reap_orphan_camilladsp,
-    rear_start_volume,
-)
+from app.audio.camilladsp import reap_orphan_camilladsp
 from app.audio.signal_monitor import SignalMonitor
 from app.config import HydraConfig, is_sub_receiver
+from app.output.engine import prepare_rear_engine, rear_start_volume
 from app.system.dac_status import card_dir
 from app.system.diagnostics import XRUNS
 from app.system.rear_stats import REAR_STATS, SAMPLE_S
@@ -72,6 +69,16 @@ PART_NAMES = {
 
 def _level(db: float) -> str:
     return "silence" if db <= -100 else f"{db:.1f} dBFS"
+
+
+def _lock_text(ev: dict) -> str:
+    if ev["locked"]:
+        return "locked to the front DAC"
+    if (off := ev.get("clock_off_s")) is not None:
+        return f"NOT locked: the Master's DAC timing is refused, because the two clocks are {abs(off):.1f} s apart"
+    if ev.get("reports"):
+        return "not locked yet: still learning the Master's DAC timing"
+    return "NOT locked: the Master sends no DAC timing, so PTP time is used"
 
 
 def _jump_note(ev: dict) -> str:
@@ -308,6 +315,25 @@ class RearReceiver:
                 "the sender does not say when its own speakers play. It must be a Hydra Sound box with this release, "
                 "sending from a Multichannel AES67 output"
             )
+        elif kind == "clock_set":
+            logger.info(
+                "[aes67] low-delay receiver: this box's clock was set %s by %.1f s%s",
+                "forward" if ev["by_s"] > 0 else "back",
+                abs(ev["by_s"]),
+                "; the sound goes on" if ev["playing"] else "",
+            )
+        elif kind == "clock_off":
+            logger.warning(
+                "[aes67] %s: the Master says when its speakers play, but that is refused because this box's clock is %.1f s "
+                "%s the Master's. %s PTP should set this clock within seconds. If this line comes back, restart Hydra "
+                "Sound on the Master.",
+                self.name,
+                abs(ev["by_s"]),
+                "behind" if ev["by_s"] > 0 else "ahead of",
+                "It plays by the last good timing." if ev["by_last"] else "It is probably SILENT.",
+            )
+        elif kind == "clock_ok":
+            logger.info("[aes67] %s: the clocks agree again after %.0f s", self.name, ev["after_s"])
         elif kind == "note":
             logger.info("[aes67] low-delay receiver: %s", ev["text"])
 
@@ -342,14 +368,14 @@ class RearReceiver:
         delay = "" if self.sub else f", plus the {self.cfg.dba.rear_delay_ms:.2f} ms DBA delay setting"
         clock, clock_bad = self._clock_note()
         logger.log(
-            logging.WARNING if trouble or clock_bad else logging.INFO,
+            logging.WARNING if trouble or clock_bad or ev.get("clock_off_s") is not None else logging.INFO,
             "[aes67] %s timing: plays %.2f ms after the front DAC%s (%s; off by at "
             "most %.2f ms); spare time %s ms; queue %.0f ms; clock difference %.0f ppm; lost %.0f ms, late %.0f ms, "
             "jumps %d%s%s",
             self.name,
             ev["after_front_ms"],
             delay,
-            "locked to the front DAC" if ev["locked"] else "NOT locked: the Master sends no DAC timing, so PTP time is used",
+            _lock_text(ev),
             ev["err_ms"],
             "?" if ev["slack_ms"] is None else ev["slack_ms"],
             ev["queue_ms"],

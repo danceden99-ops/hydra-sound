@@ -19,18 +19,51 @@ await p.waitForSelector("#confidence-checks", { timeout: 20000 });
 expect(/Bit-perfect/.test(await p.innerText("#block-confidence-result")), "a fresh box is bit-perfect");
 expect(/Pass/.test(await p.innerText("#block-confidence-result header")), "graded Pass");
 
+await p.waitForSelector("#block-output-check");
+expect(!/undefined|NaN|Unsafe/.test(await p.innerText("#block-output-check")), "a fresh box has nothing unsafe");
+
 const checks = [
   { id: "why", name: "DSP in use", grade: "pass", text: "Because of: Multichannel, software volume" },
   { id: "tweeter", name: "Tweeter safety at 44.1 kHz", grade: "fail", text: "Bass up to 100 Hz is 14 dB down (Tweeters left). That is little protection: use a steeper or higher high-pass" },
   { id: "delay", name: "Delays at 44.1 kHz", grade: "warn", text: "SVS left plays 0.05 ms too late" },
 ];
-const state = { test: "dsp", follower: "hydrasound-odroid", seconds: 0, message: "Clipping", progress: 0.6, running: true, elapsed: 0, result: null, lines: ["10:00:00  Clipping"], leader: false, followers: [], units: [{ name: "hydrasound-odroid", ip: "10.0.0.9" }], durations: [30, 300, 3600], adat: null };
+const state = { test: "dsp", follower: "hydrasound-odroid", seconds: 0, message: "Clipping", progress: 0.6, running: true, elapsed: 0, result: null, lines: ["10:00:00  Clipping"], leader: false, followers: [], units: [{ name: "hydrasound-odroid", ip: "10.0.0.9" }], durations: [30, 300, 3600], adat: null,
+  output_check: [
+    { place: "Players", ok: false, when: "2026-12-29T10:00:00-05:00", checked: 4, unsafe: 1, findings: ["Tweeters left gets bass at only -3 dB: its high-pass is missing, too weak or undone by a boost"], error: "" },
+    { place: "Line input", ok: false, when: "2026-12-29T10:00:00-05:00", checked: 1, unsafe: 0, findings: [], error: "OSError: no file" },
+    { place: "Start volume", ok: true, when: "2026-12-29T10:00:00-05:00", checked: 9, unsafe: 0, findings: [], error: "" },
+  ] };
 const posts = [];
 await p.route("**/api/confidence", (r) => r.fulfill({ json: state }));
 await p.route("**/api/confidence/start", (r) => { posts.push(r.request().postDataJSON()); r.fulfill({ json: state }); });
 await p.waitForSelector("#block-confidence-status progress", { timeout: 8000 });
 expect((await p.getAttribute("#block-confidence-status progress", "value")) === "0.6", "progress of the check");
 expect(!/undefined|NaN/.test(await p.innerText("#confidence-root")), "no undefined while running");
+expect((await p.locator("#output-checks tr").count()) === 3 && /Look here/.test(await p.innerText("#block-output-check header")), "the output checker shows what it found");
+expect(/Unsafe[\s\S]*Tweeters left gets bass/.test(await p.innerText("#output-checks")) && /Not checked[\s\S]*OSError/.test(await p.innerText("#output-checks")) && /only reports/.test(await p.innerText("#block-output-check")), "with the reason, and that nothing is stopped");
+const switched = [];
+await p.route("**/api/confidence/output-check", (r) => {
+  const body = r.request().postDataJSON();
+  switched.push(body.stop);
+  Object.assign(state, { output_stop: body.stop, output_problem: body.stop ? "Players: Tweeters left gets bass" : "" });
+  state.output_check[0].stopped = body.stop;
+  r.fulfill({ json: { ok: true, stop: body.stop, refused: state.output_problem } });
+});
+let asked = "";
+p.once("dialog", (d) => { asked = d.message(); d.dismiss(); });
+await p.click("#output-stop");
+await p.waitForFunction(() => !document.querySelector("#output-stop").checked);
+expect(/Unsafe now: Players/.test(asked) && switched.length === 0, "it asks first and says what is unsafe now; No changes nothing");
+p.once("dialog", (d) => d.accept());
+await p.click("#output-stop");
+await p.waitForSelector("#output-problem", { timeout: 8000 });
+expect(switched[0] === true && /speakers are muted[\s\S]*Tweeters left/.test(await p.innerText("#output-problem")) && /Stopped/.test(await p.innerText("#output-checks")), "switched on: says that the speakers are muted, and why");
+if (process.env.SHOT) await p.locator("#block-output-check").screenshot({ path: process.env.SHOT.replace(".png", "-on.png") });
+p.once("dialog", (d) => { asked = d.message(); d.accept(); });
+await p.click("#output-stop");
+await p.waitForSelector("#output-problem", { state: "detached", timeout: 8000 });
+expect(switched[1] === false && /amps off/.test(asked), "switched off again, with a warning about the sound coming back");
+if (process.env.SHOT) await p.locator("#block-output-check").screenshot({ path: process.env.SHOT });
 Object.assign(state, { running: false, result: { ok: false, grade: "fail", summary: checks[1].text, checks, test: "dsp", follower: "hydrasound-odroid", seconds: 0, when: "2026-12-29T10:00:00-05:00" } });
 await p.waitForSelector("#confidence-checks", { timeout: 8000 });
 expect((await p.locator("#confidence-checks tr").count()) === 3, "one line per check");

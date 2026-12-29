@@ -8,8 +8,8 @@ import socket
 import pytest
 import websockets
 from app.audio import camilladsp as cdsp
-from app.audio.camilladsp import CamillaDSPManager, HotSwapError
 from app.config import AudioOutputConfig, EQBand, EQPreset, RoomEQConfig, VolumeConfig
+from app.output.engine import CamillaDSPManager, HotSwapError
 
 
 def _free_port() -> int:

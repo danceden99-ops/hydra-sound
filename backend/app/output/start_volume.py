@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
+
+from app.output import stamp
 
 MUTED_DB = -80.0
 
@@ -17,19 +20,21 @@ def _aux1_db(text: str) -> float | None:
     return float(m[1]) if m else None
 
 
-def _muted_state(config: str) -> str:
+def _muted_state(config: str, main: bool = False) -> str:
+    """``main``: CamillaDSP's main volume too, which Hydra never unmutes by a volume change."""
     return (
-        f"config_path: {config}\nmute:\n- false\n- true\n- false\n- false\n- false\n"
+        f"config_path: {config}\nmute:\n- {str(main).lower()}\n- true\n- false\n- false\n- false\n"
         f"volume:\n- 0.0\n- {MUTED_DB}\n- 0.0\n- 0.0\n- 0.0\n"
     )
 
 
-def put_start_volume(wanted: str, state: str, config: str, limit_db: float | None) -> str:
+def put_start_volume(wanted: str, state: str, config: str, limit_db: float | None, settings: str = "") -> str:
     """Copy Hydra's volume (``wanted``) to CamillaDSP's state file. Returns why the start is muted, or "".
 
     CamillaDSP starts at the volume in its state file, or at 0 dB without one, and its own limit only takes hold
     after the ramp. So with a limit (software volume) a missing or too loud volume becomes "muted".
     ``scripts/camilla_cdsp_config.sh`` does the same for the streaming sources.
+    With "stop unsafe setups" on in the ``settings`` file, a setup without the output checker's stamp starts muted too.
     """
     try:
         with open(wanted, encoding="utf-8") as fh:
@@ -42,6 +47,9 @@ def put_start_volume(wanted: str, state: str, config: str, limit_db: float | Non
         if db is None or db > limit_db + 0.01:
             why = f"no usable volume in {wanted} (found {db}, limit {limit_db:.2f} dB)"
             text = _muted_state(config)
+    if settings and stamp.on(settings) and not stamp.good(Path(config)):
+        why = f"the output checker has not approved {config}"
+        text = _muted_state(config, main=True)
     if text is None:
         return why
     with open(state + ".new", "w", encoding="utf-8") as fh:

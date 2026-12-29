@@ -14,6 +14,7 @@ import pytest
 from app.audio import camilladsp as cdsp
 from app.audio import multichannel as mc
 from app.config import ConfigStore
+from app.output import engine
 from app.system import confidence, dsp_job
 
 needs_camilla = pytest.mark.skipif(sim.CAMILLA is None, reason="camilladsp is not installed")
@@ -29,7 +30,7 @@ class Box:
         monkeypatch.setattr(cdsp, "_config_provider", store.get)
         monkeypatch.setattr(cdsp, "has_alsa_cdsp", lambda: True)
         monkeypatch.setattr(mc, "dba_tap_active", mc.dba_tap_wanted)
-        self.camilla = cdsp.CamillaDSPManager()
+        self.camilla = engine.CamillaDSPManager()
         self.state = SimpleNamespace(config_store=store, pipeline=AudioPipelineManager(self.camilla), measure_session=None)
         self.apply()
 
@@ -109,7 +110,7 @@ def test_what_a_rear_box_is_checked_with(tmp_path, monkeypatch) -> None:
     ask = dsp_job.job(box.state)
     assert ask["kind"] == "rear" and ask["rates"] == (96000,) and "$samplerate$" not in ask["source"].split("capture_samplerate")[0].split("samplerate:")[1][:10]
     monkeypatch.setattr(dsp_job.rear_receiver, "engine_available", lambda _cfg: "")
-    cdsp.prepare_rear_engine(box.state.config_store.get(), 96000, 1024)
+    engine.prepare_rear_engine(box.state.config_store.get(), 96000, 1024)
     assert dsp_job.job(box.state)["source"] == box.camilla.config_path.read_text(encoding="utf-8")  # what the receiver uses
 
 

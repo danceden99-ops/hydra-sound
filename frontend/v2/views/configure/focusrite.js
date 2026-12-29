@@ -49,8 +49,16 @@ function portLabel(raw, prefs) {
   return (prefs.labels && prefs.labels[raw]) ? prefs.labels[raw] : raw;
 }
 
-function setCtrl(card, control, value) {
-  return post("/api/v2/focusrite/control", { card, control, value: String(value) });
+// Every control can be set. The server answers 409 with a question when a change is risky for the speakers or looks wrong.
+async function setCtrl(card, control, value, confirmed = false) {
+  const body = { card, control, value: String(value), confirmed };
+  try {
+    return await post("/api/v2/focusrite/control", body);
+  } catch (err) {
+    if (err.status !== 409) throw err;
+    if (!window.confirm(`${err.message}\n\nSet it anyway?`)) throw new Error("Not changed.");
+    return post("/api/v2/focusrite/control", { ...body, confirmed: true });
+  }
 }
 
 function renderRoutingPatchbay(routing, dev, prefs, onRouteChanged) {
@@ -274,6 +282,7 @@ function renderRoutingPatchbay(routing, dev, prefs, onRouteChanged) {
           toast(`${portLabel(s.label, prefs)} \u2190 ${portLabel(sel.value, prefs)}`);
           onRouteChanged();
         } catch (err) {
+          sel.value = s.value;
           toast(`Failed: ${err.message}`, "error");
         }
       });
@@ -395,26 +404,31 @@ function renderMixerMatrix(mixer, dev, prefs, onSavePrefs) {
         });
         sliderEls.set(key, { slider, readout, vol, td });
 
+        let last = Number(slider.value);
+        const show = (el, v) => {
+          const np = hi > lo ? Math.round(((v - lo) / (hi - lo)) * 100) : 0;
+          el.slider.value = String(v);
+          el.readout.textContent = `${np}%`;
+          el.td.style.background = np > 0 ? "rgba(56,189,248,0.08)" : "transparent";
+        };
         const applyCell = async (newVal, propagate = true) => {
           const nv = Math.max(lo, Math.min(hi, Number(newVal)));
-          const np = hi > lo ? Math.round(((nv - lo) / (hi - lo)) * 100) : 0;
-          slider.value = String(nv);
-          readout.textContent = `${np}%`;
-          td.style.background = np > 0 ? "rgba(56,189,248,0.08)" : "transparent";
+          show({ slider, readout, td }, nv);
           try {
             await setCtrl(dev.card, vol.name, nv);
+            last = nv;
           } catch (err) {
+            show({ slider, readout, td }, last);
             toast(`Mixer update failed: ${err.message}`, "error");
+            return;
           }
           if (propagate && stereoLink) {
             const partner = pairPartner(m);
             if (partner) {
               const pObj = sliderEls.get(`${partner}:${inp}`);
               if (pObj) {
-                pObj.slider.value = String(nv);
-                pObj.readout.textContent = `${np}%`;
-                pObj.td.style.background = np > 0 ? "rgba(56,189,248,0.08)" : "transparent";
-                setCtrl(dev.card, pObj.vol.name, nv).catch(() => {});
+                show(pObj, nv);
+                setCtrl(dev.card, pObj.vol.name, nv, true).catch((err) => toast(`Mixer update failed: ${err.message}`, "error")); // the same change, asked about above
               }
             }
           }
@@ -475,11 +489,14 @@ function renderControlWidget(card, ctrl) {
       { "aria-label": ctrl.name, disabled: !ctrl.writable, style: "width:100%;" },
       ctrl.choices.map((c) => h("option", { value: c, selected: c === ctrl.value }, c))
     );
+    let last = sel.value;
     sel.addEventListener("change", async () => {
       try {
         await setCtrl(card, ctrl.name, sel.value);
+        last = sel.value;
         toast(`${ctrl.name} = ${sel.value}`);
       } catch (err) {
+        sel.value = last;
         toast(`Failed: ${err.message}`, "error");
       }
     });
@@ -531,10 +548,14 @@ function renderControlWidget(card, ctrl) {
       const nv = Number(slider.value);
       valSpan.textContent = `${hi > lo ? Math.round(((nv - lo) / (hi - lo)) * 100) : 0}%`;
     });
+    let last = slider.value;
     slider.addEventListener("change", async () => {
       try {
         await setCtrl(card, ctrl.name, slider.value);
+        last = slider.value;
       } catch (err) {
+        slider.value = last;
+        slider.dispatchEvent(new Event("input"));
         toast(`Failed: ${err.message}`, "error");
       }
     });

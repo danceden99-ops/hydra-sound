@@ -23,6 +23,7 @@ from app.audio import focusrite as fr
 from app.audio import interfaces
 from app.config import HydraConfig
 from app.features import feature_available
+from app.output import scarlett
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,7 @@ def _write(card: int, now: dict[str, str], want: dict[str, str]) -> list[str]:
     errors = []
     for name, value in want.items():
         if now.get(name) != value:
-            res = fr.set_focusrite_control(card, name, value, quiet=True)
+            res = scarlett.set_control(card, name, value, reason="16i16 monitor", quiet=True)
             if not res["ok"]:
                 errors.append(f"{name}: {res['error']}")
     return errors

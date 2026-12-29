@@ -32,6 +32,7 @@ from app.config import (
     RoomEQConfig,
     VolumeConfig,
 )
+from app.output import engine
 from app.system.health import evaluate_health
 
 # Playback section of /proc/asound/cardX/stream0 for an SMSL PO100 (XMOS USB->S/PDIF).
@@ -145,7 +146,7 @@ def test_outgoing_status_reports_dither_bits(po100, tmp_path):
     from app.audio.pipeline import AudioPipelineManager
     from app.orchestrator.manager import StreamOrchestrator
 
-    orch = StreamOrchestrator(AudioPipelineManager(cdsp_mod.CamillaDSPManager(config_path=tmp_path / "c.yml")))
+    orch = StreamOrchestrator(AudioPipelineManager(engine.CamillaDSPManager(config_path=tmp_path / "c.yml")))
     cfg = HydraConfig()
     cfg.audio.device_id = "hw:1,0"
     cfg.audio.resample_enabled = True
@@ -307,14 +308,14 @@ NO_DB_MIXER = """Simple mixer control 'PCM',0
 
 
 def _controller():
-    from app.volume.controller import VolumeController
+    from app.output.volume import VolumeController
 
-    return VolumeController(cdsp_mod.CamillaDSPManager(config_path=Path("/tmp/hydra-test-c.yml")))
+    return VolumeController(engine.CamillaDSPManager(config_path=Path("/tmp/hydra-test-c.yml")))
 
 
 def test_unity_reset_uses_0db_on_mixer_with_positive_gain(monkeypatch):
     from app.audio import alsa
-    from app.volume import controller as vc
+    from app.output import volume as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -329,7 +330,7 @@ def test_unity_reset_uses_0db_on_mixer_with_positive_gain(monkeypatch):
 
 def test_hardware_volume_never_above_0db_on_positive_gain_mixer(monkeypatch):
     from app.audio import alsa
-    from app.volume import controller as vc
+    from app.output import volume as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -344,7 +345,7 @@ def test_hardware_volume_never_above_0db_on_positive_gain_mixer(monkeypatch):
 
 def test_hardware_volume_clamped_to_max(monkeypatch):
     from app.audio import alsa
-    from app.volume import controller as vc
+    from app.output import volume as vc
 
     calls: list = []
     fake = _fake_amixer(ABOVE_ZERO_MIXER, calls)
@@ -359,7 +360,7 @@ def test_hardware_volume_clamped_to_max(monkeypatch):
 
 def test_mixer_without_db_scale_still_uses_percent(monkeypatch):
     from app.audio import alsa
-    from app.volume import controller as vc
+    from app.output import volume as vc
 
     calls: list = []
     fake = _fake_amixer(NO_DB_MIXER, calls)

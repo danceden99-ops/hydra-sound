@@ -2,7 +2,7 @@
 // loop tests between this Leader and a Follower, and the PTP clock test with a follower or DBA slave
 // (backend app/system/confidence.py and ptp_test.py). The tests with a 16i16 on this unit are in loop-tests.js.
 
-import { get, post } from "../../core/api.js";
+import { get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { loopBlock, stepBlock } from "./loop-tests.js";
 
@@ -144,6 +144,54 @@ export function mount(el) {
     );
   }
 
+  async function setStop(stop, unsafe) {
+    const now = unsafe.length ? `\n\nUnsafe now: ${unsafe.map((r) => r.place).join(", ")}. That will be muted from the next stream on.` : "";
+    const ask = stop ? `Stop unsafe setups?\n\nFrom now on a speaker setup that breaks a rule starts muted, and a Room EQ change that breaks one is not used.${now}` : "Only report again?\n\nA setup that is muted now becomes audible at the current volume. Turn the amps off first if you are not sure about it.";
+    if (!window.confirm(ask)) return redraw();
+    try {
+      const res = await put("/api/confidence/output-check", { stop });
+      if (res.refused) toast(`Muted from the next stream on: ${res.refused}`, "error");
+      else toast(stop ? "Unsafe setups are stopped from now on." : "The output checker only reports.", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+    drawn = "";
+    await load();
+  }
+
+  // What the output checker found in the setups Hydra Sound made since it started (backend app/output).
+  function outputBlock(rows, stop, problem) {
+    const unsafe = rows.filter((r) => !r.ok);
+    const badge = !rows.length ? null : unsafe.length ? h("span", { class: "badge bad" }, "Look here") : h("span", { class: "badge good" }, "Safe");
+    const row = (r) =>
+      h(
+        "tr",
+        {},
+        h("td", {}, h("span", { class: `badge ${r.ok ? "good" : r.error ? "warn" : "bad"}` }, r.ok ? "Safe" : r.error ? "Not checked" : "Unsafe"), r.stopped ? h("div", { class: "small" }, "Stopped") : null),
+        h("td", {}, r.place),
+        h("td", {}, r.error || (r.findings.length ? r.findings.map((t) => h("div", {}, t)) : null), h("div", { class: "muted small" }, `Last: ${new Date(r.when).toLocaleString()}. ${r.checked} checked, ${r.unsafe} unsafe.`))
+      );
+    return h(
+      "section",
+      { class: "block", id: "block-output-check" },
+      h("header", {}, h("h3", {}, "Output checker"), badge),
+      h(
+        "div",
+        { class: "block-body" },
+        h("p", { class: "muted small" }, "Reads every speaker setup that Hydra Sound makes: maximum volume, crossovers, low cuts, levels, unused outputs. Everything it finds is in the log."),
+        problem ? h("p", { class: "note warn", id: "output-problem" }, `The speakers are muted. ${problem}. Correct the setting, or turn the switch off.`) : null,
+        h(
+          "label",
+          { class: "check" },
+          h("input", { type: "checkbox", id: "output-stop", checked: stop, onchange: (ev) => setStop(ev.target.checked, unsafe) }),
+          " Stop unsafe setups"
+        ),
+        h("p", { class: "muted small" }, stop ? "On: an unsafe setup starts muted, also after a restart or a power cut, and an unsafe Room EQ change is not used." : "Off: it only reports. Nothing is stopped or muted. Turn it on once this list has stayed \"Safe\" for some days."),
+        rows.length ? h("table", { class: "proftable", id: "output-checks" }, h("tbody", {}, rows.map(row))) : h("p", {}, "Nothing has been checked since Hydra Sound started.")
+      )
+    );
+  }
+
   function checkTable(checks) {
     const rows = [];
     let part = "";
@@ -205,7 +253,7 @@ export function mount(el) {
   function render(data) {
     last = data;
     // The choices are only redrawn when something about them changes, so a selection is not lost.
-    const key = JSON.stringify([data.leader, data.followers, data.running, data.adat, data.units]);
+    const key = JSON.stringify([data.leader, data.followers, data.running, data.adat, data.units, data.output_check, data.output_stop, data.output_problem]);
     if (key !== drawn) {
       drawn = key;
       const notes = [];
@@ -213,6 +261,7 @@ export function mount(el) {
       else if (!data.followers.some((f) => f.online)) notes.push(h("p", { class: "note warn" }, "No follower is online."));
       clear(
         top,
+        outputBlock(data.output_check || [], Boolean(data.output_stop), data.output_problem || ""),
         dspBlock(data),
         loopBox,
         ptpBlock(data),

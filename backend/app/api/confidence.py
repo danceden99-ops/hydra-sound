@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Literal
 
 from app.audio import equipment
 from app.features import feature_available
+from app.output import watch
 from app.system import loop_tests, ptp_test
 from app.system.confidence import (
     DURATIONS,
@@ -18,6 +20,8 @@ from app.system.confidence import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 
 def _offered(request: Request) -> None:
@@ -73,6 +77,9 @@ async def get_confidence(request: Request) -> dict:
     return {
         **runner.view(),
         "leader": leader,
+        "output_check": watch.view(),
+        "output_stop": cfg.output_check.stop_unsafe,
+        "output_problem": watch.problem(cfg, state.pipeline.camilla.template_path),
         "followers": [
             {"uuid": f.uuid, "name": f.name or f.ip, "online": f.status == "online"}
             for f in (cfg.cluster.known_followers if leader else [])
@@ -110,6 +117,32 @@ async def scan_ptp(request: Request) -> dict:
     units = await ptp_test.scan(await _other_units(state, search=True))
     state.ptp_scan = units
     return {"this_unit": {"running": here["running"], "state": here.get("port_state", "")}, "units": units}
+
+
+class OutputCheckRequest(BaseModel):
+    stop: bool
+
+
+@router.put("/output-check")
+async def set_output_check(body: OutputCheckRequest, request: Request) -> dict:
+    """Turn "stop unsafe setups" on or off."""
+    state = request.app.state
+    camilla = state.pipeline.camilla
+    refused = ""
+    async with state.volume_controller._lock:
+        cfg = state.config_store.get()
+        if body.stop and not cfg.output_check.stop_unsafe:
+            new = cfg.model_copy(deep=True)
+            new.output_check.stop_unsafe = True
+            refused = await asyncio.to_thread(camilla.look_again, new)  # the stamp first, then the switch
+        cfg.output_check.stop_unsafe = body.stop
+        state.config_store.save(cfg)
+        if not body.stop:
+            await camilla.release_main()
+            if cfg.volume.mode != "hardware":
+                await state.volume_controller._apply_locked(cfg.audio, cfg.volume)  # the refused stream began muted
+    logger.info("[output check] stop unsafe setups: %s", "on" if body.stop else "off, report only")
+    return {"ok": True, "stop": body.stop, "refused": refused}
 
 
 @peer_router.get("/ptp")

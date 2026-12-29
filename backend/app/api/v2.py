@@ -135,6 +135,7 @@ class FocusriteControlRequest(BaseModel):
     card: int
     control: str
     value: str
+    confirmed: bool = False  # the user has seen the warning
 
 
 class FocusritePassthroughRequest(BaseModel):
@@ -270,11 +271,12 @@ async def update_focusrite_control(payload: FocusriteControlRequest) -> dict:
     """Set a single Focusrite Scarlett ALSA control (clock source, phantom, Air, Pad, etc.)."""
     import asyncio
 
-    from app.audio.focusrite import set_focusrite_control
+    from app.output import scarlett
 
-    res = await asyncio.to_thread(
-        set_focusrite_control, payload.card, payload.control, payload.value
-    )
+    try:
+        res = await asyncio.to_thread(scarlett.by_hand, payload.card, payload.control, payload.value, payload.confirmed)
+    except scarlett.Doubt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=str(res.get("error") or "Control update failed"))
     return res

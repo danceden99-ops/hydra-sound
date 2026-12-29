@@ -19,6 +19,7 @@ import pytest
 from app.audio import camilladsp as cdsp
 from app.audio import native
 from app.config import DBAConfig, HydraConfig, PTPConfig
+from app.output import engine
 from app.renderers import aes67_tx, rear_engine, rear_receiver
 from app.renderers.aes67 import AES67Renderer
 from app.renderers.rear_engine import (
@@ -334,7 +335,7 @@ def test_unchanged_settings_do_not_rewrite_files(tmp_path, monkeypatch) -> None:
     cfg = _slave_cfg()
     monkeypatch.setattr(cdsp, "_config_provider", lambda: cfg)
     monkeypatch.setattr(cdsp, "CAMILLA_WS_PORT", 1)
-    mgr = cdsp.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
+    mgr = engine.CamillaDSPManager(config_path=tmp_path / "camilladsp.yml")
     writes: list[int] = []
 
     def configure(audio, volume, **_k) -> None:
@@ -457,7 +458,7 @@ def test_sub_receiver_gives_up_without_play_time_reports() -> None:
     assert not said
     eng.wrong_clock = 40.0  # PTP has not set the clock yet: wait, do not give up
     eng._check_reports(6.0)
-    assert said[-1]["ev"] == "note" and "40 s" in said[-1]["text"]
+    assert not said  # the warning about the clocks has its own place, see test_clock_step.py
     eng.wrong_clock = None
     eng._check_reports(12.0)
     assert said[-1]["ev"] == "no_reports"

@@ -30,8 +30,8 @@ from app.config import (
     OutputBusConfig,
     SpeakerEQ,
 )
-from app.volume import controller as volume_mod
-from app.volume.controller import VolumeController
+from app.output import volume as volume_mod
+from app.output.volume import VolumeController
 
 BIN = os.environ.get("CAMILLADSP_BIN", "")
 needs_bin = pytest.mark.skipif(not BIN or not shutil.which(BIN), reason="set CAMILLADSP_BIN to run audio through camilladsp")
