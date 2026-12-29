@@ -22,6 +22,17 @@ RATE = 96000
 HOP = 8192
 DEV = "hw:4,0"
 CAMILLA = shutil.which("camilladsp")
+_running: list[tuple] = []  # what the launchers started: (player, recorder)
+
+
+def stop_all() -> None:
+    """End the players a test left behind. They run as fast as they can and would slow down every later test."""
+    while _running:
+        player, recorder = _running.pop()
+        recorder.kill()
+        if player.poll() is None:
+            player.kill()
+            player.wait()
 
 
 def settings(**over) -> HydraConfig:
@@ -175,6 +186,7 @@ def launcher(room: Room):
                     pass
 
         threading.Thread(target=work, daemon=True).start()
+        _running.append((player, recorder))
         return player, recorder
 
     return launch
