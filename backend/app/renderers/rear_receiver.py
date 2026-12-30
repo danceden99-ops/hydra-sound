@@ -200,6 +200,7 @@ class RearReceiver:
                 self._proc = subprocess.Popen(
                     [sys.executable, "-m", "app.renderers.rear_engine", self._args()],
                     cwd=str(BACKEND),
+                    env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},  # it gives numpy's math library no work
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,

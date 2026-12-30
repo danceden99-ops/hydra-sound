@@ -34,7 +34,7 @@ Standard and Lite are new in v7.4 and have not been tried on hardware yet.
 | Full | about 540 MB | 2 GB or more | Measured on a Raspberry Pi 5 8 GB: all sources except Google Cast, squeezelite debug logging on |
 | Standard | about 540 MB | 2 GB or more | Estimate: same services as Full |
 | Lite | about 370 MB | 1 GB | Estimate from the Full measurement |
-| DBA Slave | about 400 MB | 1 GB | Rough: an ODROID-C2 used about 20% of 2 GB |
+| DBA Slave | about 400 MB | 1 GB | Estimate: a Raspberry Pi 5 1 GB used 695 MB with v9.1.0, about 330 MB of it held by the receiver without being used (fixed in v9.2.1) |
 | AES67 Bridge | about 290 MB | 1 GB | Estimate from the Full measurement |
 
 The status screen on HDMI adds about 60 MB, only while a display is plugged in. If a box runs out of memory, Linux ends the status screen first, not the music.

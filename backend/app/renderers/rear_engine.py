@@ -296,6 +296,7 @@ class SampleRing:
 
     def __init__(self) -> None:
         self.buf = np.zeros((RING, 2), dtype=np.int32)
+        self.buf.fill(0)  # takes the memory now: only memory that was touched is locked (see _lock_memory)
         self.end = 0  # first timestamp not yet received
         self.done = 0  # everything before this was played (and cleared)
 
@@ -379,10 +380,29 @@ def unwrap(value: int, near: int) -> int:
     return near + (d - (1 << 32) if d >= 1 << 31 else d)
 
 
+def _lock_memory() -> None:
+    """Keep in memory what this program uses, and nothing that is only reserved.
+
+    numpy's math library reserves about 320 MB on a Raspberry Pi 5 for work this program never gives it (192 MB fixed,
+    32 MB for each core). Locking everything that is reserved, as ``mlockall(MCL_CURRENT)`` does, loads all of it. So
+    memory is locked as it is touched, and the program code, which would have to be read from the SD card when it first
+    runs, is loaded now.
+    """
+    libc = ctypes.CDLL(None)
+    if libc.mlockall(1 | 4):  # MCL_CURRENT | MCL_ONFAULT
+        return
+    with open("/proc/self/maps") as maps:
+        for line in maps.read().splitlines():
+            part = line.split(maxsplit=5)
+            if len(part) == 6 and part[1].startswith("r") and part[5].startswith("/") and not part[5].startswith("/dev/"):
+                low, high = (int(x, 16) for x in part[0].split("-"))
+                libc.mlock(ctypes.c_void_p(low), ctypes.c_size_t(high - low))
+
+
 def _stay_ready() -> None:
     """Nothing may hold this program up for long: keep it in memory, and no clean-up rounds of Python's."""
     try:
-        ctypes.CDLL(None).mlockall(1)  # MCL_CURRENT
+        _lock_memory()
     except (OSError, AttributeError):
         pass
     gc.collect()

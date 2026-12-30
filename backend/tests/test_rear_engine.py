@@ -712,3 +712,41 @@ def test_stall_line_in_the_log(caplog) -> None:
         receiver._handle({"ev": "stall", "why": "the system woke the receiver too late", "gap_ms": 24.0, "limit_ms": 21.3, "cpu_ms": 1.4, "queued_ms": 0.1, "core": 0, "parts": parts})
     assert "rear stall: 24.0 ms between two blocks of audio (two blocks are 21.3 ms); the system woke" in caplog.text
     assert "[ms: planned wait 10.6, woken late by 12.1, audio 0.9; computing 1.4, waiting for a core 0.1; on core 0]" in caplog.text
+
+
+_MEMORY_PROBE = """
+import json, mmap, re
+from app.renderers import rear_engine as r
+
+unused = mmap.mmap(-1, 300 << 20)  # stands for the work areas numpy's math library reserves on ARM64
+ring = r.SampleRing()
+r._stay_ready()
+status = dict(line.split(":", 1) for line in open("/proc/self/status"))
+code = []  # (size, in memory) of every mapped program file
+for block in re.split(r"(?m)^(?=[0-9a-f]+-[0-9a-f]+ )", open("/proc/self/smaps").read())[1:]:
+    head = block.split("\\n", 1)[0].split(maxsplit=5)
+    if len(head) == 6 and head[1] == "r-xp" and head[5].startswith("/"):
+        kb = {k: int(v) for k, v in re.findall(r"(?m)^(Size|Rss):\\s+(\\d+)", block)}
+        code.append((kb["Size"], kb["Rss"]))
+start = ring.buf.ctypes.data
+pages = open("/proc/self/pagemap", "rb")
+pages.seek(start // mmap.PAGESIZE * 8)
+table = pages.read(ring.buf.nbytes // mmap.PAGESIZE * 8)
+present = [table[i + 7] >> 7 for i in range(0, len(table), 8)]
+print(json.dumps({"locked": int(status["VmLck"].split()[0]), "rss": int(status["VmRSS"].split()[0]),
+                  "code": code, "ring": min(present)}))
+"""
+
+
+def test_only_memory_in_use_is_locked() -> None:
+    env = {**os.environ, "OPENBLAS_NUM_THREADS": "1"}
+    out = subprocess.run(
+        [sys.executable, "-c", _MEMORY_PROBE], cwd=Path(__file__).parents[1], env=env, capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    if not got["locked"]:
+        pytest.skip("this user may not lock memory")
+    assert got["rss"] < 200_000, got["rss"]  # the 300 MB nothing uses stayed out
+    assert got["ring"] == 1  # the audio ring is there before the music
+    assert got["code"] and all(size == rss for size, rss in got["code"])  # no code left on the card
