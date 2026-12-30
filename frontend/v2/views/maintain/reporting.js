@@ -52,6 +52,19 @@ export function mount(el) {
     }
   }
 
+  async function runSendNow() {
+    try {
+      toast("Generating and sending report...");
+      const res = await post("/api/v2/reporting/send-now", {});
+      toast(res.status || "Report sent.");
+      await load();
+      await loadPreview();
+    } catch (err) {
+      toast(err.message || String(err), "error");
+      await load();
+    }
+  }
+
   async function runTest() {
     try {
       const res = await post("/api/v2/reporting/test", {});
@@ -59,6 +72,7 @@ export function mount(el) {
       await load();
     } catch (err) {
       toast(err.message || String(err), "error");
+      await load();
     }
   }
 
@@ -229,6 +243,7 @@ export function mount(el) {
             "div",
             { class: "btnrow" },
             h("button", { class: "btn btn-primary", type: "button", onclick: onSave }, "Save settings"),
+            h("button", { class: "btn", type: "button", onclick: runSendNow }, "Send Email Report Now"),
             h("button", { class: "btn", type: "button", onclick: runGenerate }, "Generate preview"),
             h("button", { class: "btn", type: "button", onclick: runTest }, "Send Test Digest Now"),
             h("button", { class: "btn", type: "button", onclick: loadPreview }, "View Last Generated Digest")

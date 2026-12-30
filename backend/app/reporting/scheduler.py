@@ -128,6 +128,7 @@ class ReportingScheduler:
         *,
         run_auto_tests: bool = False,
         deliver_now: bool = False,
+        kind: str = "manual",
     ) -> dict[str, Any]:
         if self._running_digest:
             raise RuntimeError("A digest run is already in progress.")
@@ -135,6 +136,7 @@ class ReportingScheduler:
         try:
             cfg: HydraConfig = self.state.config_store.get()
             config_dir: Path = self.state.config_store.path.parent
+            logger.info("[reporting] Generating %s digest (auto_tests=%s, deliver=%s)", kind, run_auto_tests, deliver_now)
             auto_notes: list[str] = []
             if run_auto_tests and self._is_idle():
                 auto_notes = await self._run_due_confidence_tests(cfg, config_dir)
@@ -157,11 +159,13 @@ class ReportingScheduler:
             )
             save_cached_digest(config_dir, built)
             if deliver_now:
-                self.last_delivery_status = await deliver(cfg, config_dir, built)
+                self.last_delivery_status = await deliver(cfg, config_dir, built, kind=kind)
                 self.last_error = ""
+                logger.info("[reporting] %s digest completed: %s", kind, self.last_delivery_status)
             return built
         except Exception as exc:
             self.last_error = str(exc)
+            logger.warning("[reporting] %s digest failed: %s", kind, exc)
             raise
         finally:
             self._running_digest = False
@@ -220,10 +224,16 @@ class ReportingScheduler:
                 if not due:
                     continue
                 if rc.defer_while_playing and not self._is_idle():
+                    if not self.deferred:
+                        logger.info("[reporting] Weekly digest deferred until playback stops")
                     self.deferred = True
                     continue
                 self.deferred = False
-                await self.generate_and_cache(run_auto_tests=rc.auto_confidence_tests, deliver_now=True)
+                await self.generate_and_cache(
+                    run_auto_tests=rc.auto_confidence_tests,
+                    deliver_now=True,
+                    kind="weekly",
+                )
                 self.last_run_week = week_key
                 self.collector.reset_period()
             except asyncio.CancelledError:

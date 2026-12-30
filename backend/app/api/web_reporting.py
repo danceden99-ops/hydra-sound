@@ -107,13 +107,37 @@ async def generate_digest(request: Request) -> dict:
     return {"ok": True, "subject": built["subject"], "payload": built["payload"]}
 
 
+@router.post("/send-now")
+async def send_report_now(request: Request) -> dict:
+    sched = getattr(request.app.state, "reporting_scheduler", None)
+    if sched is None:
+        raise HTTPException(status_code=503, detail="Reporting scheduler is not running.")
+    cfg: HydraConfig = request.app.state.config_store.get()
+    try:
+        built = await sched.generate_and_cache(
+            run_auto_tests=cfg.reporting.auto_confidence_tests,
+            deliver_now=True,
+            kind="immediate",
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "status": sched.last_delivery_status,
+        "subject": built["subject"],
+        "payload": built["payload"],
+    }
+
+
 @router.post("/test")
 async def send_test_digest(request: Request) -> dict:
     sched = getattr(request.app.state, "reporting_scheduler", None)
     if sched is None:
         raise HTTPException(status_code=503, detail="Reporting scheduler is not running.")
     try:
-        built = await sched.generate_and_cache(run_auto_tests=False, deliver_now=True)
+        built = await sched.generate_and_cache(run_auto_tests=False, deliver_now=True, kind="test")
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
