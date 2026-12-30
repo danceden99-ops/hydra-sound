@@ -77,7 +77,7 @@ def _connack_error(code: int) -> str:
     return f"MQTT CONNACK rejected: {label} (code={code})"
 
 
-def test_mqtt_connection(
+def probe_mqtt_connection(
     host: str,
     port: int,
     *,

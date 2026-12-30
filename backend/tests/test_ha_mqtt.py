@@ -14,8 +14,8 @@ from app.network.ha_mqtt import (
     _publish_packet,
     build_discovery_messages,
     build_state_messages,
+    probe_mqtt_connection,
     publish_batch,
-    test_mqtt_connection,
 )
 
 
@@ -135,7 +135,7 @@ def test_publish_batch_rejected_connack() -> None:
 
 
 def test_mqtt_connection_status() -> None:
-    assert test_mqtt_connection("", 1883)["ok"] is False
+    assert probe_mqtt_connection("", 1883)["ok"] is False
 
     # Loopback broker accepting connection
     ready = threading.Event()
@@ -158,7 +158,7 @@ def test_mqtt_connection_status() -> None:
     t = threading.Thread(target=serve_ok, daemon=True)
     t.start()
     ready.wait(timeout=2)
-    res = test_mqtt_connection("127.0.0.1", port, username="u", password="p")
+    res = probe_mqtt_connection("127.0.0.1", port, username="u", password="p")
     t.join(timeout=2)
     assert res["ok"] is True
     assert f"127.0.0.1:{port}" in res["message"]
@@ -183,7 +183,7 @@ def test_mqtt_connection_status() -> None:
     t2 = threading.Thread(target=serve_fail, daemon=True)
     t2.start()
     ready2.wait(timeout=2)
-    fail = test_mqtt_connection("127.0.0.1", port2)
+    fail = probe_mqtt_connection("127.0.0.1", port2)
     t2.join(timeout=2)
     assert fail["ok"] is False
     assert "not authorized" in fail["error"]

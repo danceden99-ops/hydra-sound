@@ -467,7 +467,7 @@ async def update_home_assistant_mqtt_password(payload: MqttPasswordRequest, requ
 async def test_home_assistant_push(request: Request) -> dict:
     import asyncio
 
-    from app.network.ha_mqtt import MQTT_PASSWORD_KEY, test_mqtt_connection
+    from app.network.ha_mqtt import MQTT_PASSWORD_KEY, probe_mqtt_connection
     from app.network.home_assistant import (
         sanitize_entity_prefix,
         test_home_assistant_connection,
@@ -488,7 +488,7 @@ async def test_home_assistant_push(request: Request) -> dict:
         pw = get_secret(state.config_store.path.parent, MQTT_PASSWORD_KEY)
         prefix = sanitize_entity_prefix(ha.entity_prefix, cfg.system.node_role)
         mqtt = await asyncio.to_thread(
-            test_mqtt_connection,
+            probe_mqtt_connection,
             ha.mqtt_host.strip(),
             ha.mqtt_port,
             username=ha.mqtt_user,
