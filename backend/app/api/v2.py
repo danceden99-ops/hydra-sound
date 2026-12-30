@@ -19,7 +19,7 @@ from app.audio import profiles as dsp_profiles
 from app.audio.alsa import probe_playback_device
 from app.audio.bus import bus_mode, bus_view, get_bus, render_bus_camilladsp_yaml
 from app.audio.camilladsp import enforce_software_volume
-from app.audio.hotplug import remember_identity
+from app.audio.hotplug import describe_output, remember_identity
 from app.audio.interfaces import set_up_if_new
 from app.config import (
     CrossoverFilter,
@@ -476,9 +476,12 @@ async def update_multichannel_config(body: MultichannelUpdateRequest, request: R
     gone = {b.id for b in cfg.outputs} - {b.id for b in new.outputs}
     for bus_id in _role_changes(cfg, body) | gone:
         dsp_profiles.forget_bus(cfg, bus_id)  # stored for another driver; it could also unmute this one
+    previous, previous_id = describe_output(cfg.multichannel), cfg.multichannel.device_id
     cfg.outputs = new.outputs
     cfg.multichannel = new.multichannel
     remember_identity(cfg.multichannel)
+    if wants_on and (not was_on or cfg.multichannel.device_id != previous_id):
+        logger.info("Multichannel output changed from %s to %s", previous, describe_output(cfg.multichannel))
     enforce_software_volume(cfg)
     state.config_store.save(cfg)
     logger.info(

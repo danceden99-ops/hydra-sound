@@ -6,7 +6,7 @@
 // (section "multichannel" of POST /api/v2/apply); the draft is checked as you edit.
 
 import { get, post, put } from "../../core/api.js";
-import { cachedDevices, loadDevices } from "../../core/audio-info.js";
+import { cachedDevices, loadDevices, resetAudioInfo } from "../../core/audio-info.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { help } from "../../core/forms.js";
 import { setValue } from "../../core/pending.js";
@@ -584,6 +584,7 @@ export function mountMultichannel(host, { only = "" } = {}) {
     check(d);
   }
 
+  resetAudioInfo(); // card numbers change at a restart: never offer a list read earlier
   loadDevices().then(render).catch(() => {});
   render();
   if (!only && featureAvailable("multichannel")) loadSetupPage();

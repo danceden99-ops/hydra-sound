@@ -182,11 +182,13 @@ def get_usb_device_identity(card: str | int) -> tuple[str, str]:
     try:
         resolved = sys_card.resolve()
         for parent in [resolved, *resolved.parents]:
+            # A root hub (usb1, usb2...) is the computer's own USB socket, not the DAC: its
+            # "serial" is the controller's name, shared by everything plugged into it.
+            if re.fullmatch(r"usb\d*", parent.name) or parent == Path("/sys"):
+                break
             serial_path = parent / "serial"
             if serial_path.is_file():
                 usb_serial = serial_path.read_text(encoding="utf-8").strip()
-                break
-            if parent.name == "usb" or parent == Path("/sys"):
                 break
     except Exception:
         pass

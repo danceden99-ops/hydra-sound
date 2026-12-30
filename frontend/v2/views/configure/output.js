@@ -304,6 +304,7 @@ export function mount(el) {
   }
 
   let lastCap = `${state.status?.hard_max_volume ?? ""}/${state.status?.effective_max_volume ?? ""}`;
+  resetAudioInfo(); // card numbers change at a restart: never offer a list read earlier
   loadDevices().then(renderBlocks);
   renderBlocks();
   renderSummary();

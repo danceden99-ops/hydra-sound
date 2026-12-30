@@ -13,7 +13,6 @@ from typing import Literal
 from app.api.web_common import _background_tasks, _mark_log
 from app.audio.alsa import (
     get_device_capabilities,
-    get_usb_device_identity,
     invalidate_usb_cache,
     list_audio_devices,
     list_capture_devices,
@@ -25,6 +24,7 @@ from app.audio.camilladsp import (
     get_hard_max_volume,
     safe_max_volume,
 )
+from app.audio.hotplug import describe_output, forget_identity, remember_identity
 from app.audio.interfaces import set_up_if_new
 from app.audio.pipeline import has_alsa_cdsp
 from app.audio.profiles import status as dsp_profile_status
@@ -494,6 +494,22 @@ async def update_audio_config(payload: AudioOutputConfig, request: Request) -> d
             cfg.audio.device_id != payload.device_id
             or cfg.audio.device_name != payload.device_name
         )
+        if device_changed:
+            listed = await asyncio.to_thread(list_audio_devices)
+            here = next((d.name for d in listed if d.id == payload.device_id), "")
+            if here and payload.device_name != here and any(d.name == payload.device_name for d in listed):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"The list of outputs is out of date: {payload.device_id} is now {here}. "
+                    "Press 'Scan devices & capabilities' and choose the output again.",
+                )
+        # Which box this is comes from the box itself, never from the page: it may still hold
+        # what it read about the DAC chosen before.
+        previous = describe_output(cfg.audio)
+        if device_changed:
+            forget_identity(payload)
+        else:
+            payload.alsa_card_id, payload.usb_serial = cfg.audio.alsa_card_id, cfg.audio.usb_serial
         cfg.audio = payload
         if payload.device_id.startswith("hw:"):
             try:
@@ -501,14 +517,12 @@ async def update_audio_config(payload: AudioOutputConfig, request: Request) -> d
 
                 card_idx = payload.device_id.split(":", 1)[1].split(",", 1)[0]
                 await asyncio.to_thread(disable_usb_audio_autosuspend, int(card_idx))
-                card_id, serial = get_usb_device_identity(card_idx)
-                if card_id and not cfg.audio.alsa_card_id:
-                    cfg.audio.alsa_card_id = card_id
-                if serial and not cfg.audio.usb_serial:
-                    cfg.audio.usb_serial = serial
+                if device_changed or not cfg.audio.alsa_card_id:
+                    remember_identity(cfg.audio)
             except Exception:
                 pass
         if device_changed:
+            logger.info("Output changed from %s to %s", previous, describe_output(cfg.audio))
             invalidate_usb_cache()
             await asyncio.to_thread(set_up_if_new, payload.device_id, state.config_store.path.parent / "focusrite_snapshots")
             cfg.volume.usb_disabled_confirmed = False

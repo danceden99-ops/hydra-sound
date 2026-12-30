@@ -14,6 +14,7 @@ from app.audio.alsa import (
     find_device_by_identity,
     get_usb_device_identity,
     invalidate_usb_cache,
+    list_audio_devices,
 )
 from app.config import HydraConfig
 
@@ -123,7 +124,8 @@ class USBHotplugMonitor:
                         device_name=out.device_name,
                         preferred_dev=pref_dev,
                     )
-                    if matched_id is None and _extract_card_index(out.device_id) == card_idx:
+                    known = out.alsa_card_id or out.usb_serial  # then only that DAC may come back
+                    if matched_id is None and not known and _extract_card_index(out.device_id) == card_idx:
                         matched_id = out.device_id
 
                     if matched_id and (self.usb_disconnected or matched_id != out.device_id):
@@ -161,13 +163,26 @@ def remember_identity(dev) -> bool:
     card_idx = _extract_card_index(dev.device_id)
     if card_idx is not None:
         card_id, serial = get_usb_device_identity(card_idx)
-        if card_id and card_id != dev.alsa_card_id:
-            dev.alsa_card_id = card_id
-            changed = True
-        if serial and serial != dev.usb_serial:
-            dev.usb_serial = serial
+        # Both together: keeping one DAC's serial beside another's card name would send the
+        # output back to the old DAC at the next start.
+        if card_id and (card_id, serial) != (dev.alsa_card_id, dev.usb_serial):
+            dev.alsa_card_id, dev.usb_serial = card_id, serial
             changed = True
     return changed
+
+
+def forget_identity(dev) -> None:
+    """Drop what is stored about the old box before another one is chosen."""
+    dev.alsa_card_id = ""
+    dev.usb_serial = ""
+
+
+def describe_output(dev) -> str:
+    """One output for the log: name, card number and what it is recognised by."""
+    return (
+        f"{dev.device_name or 'unnamed'} ({dev.device_id}, card id {dev.alsa_card_id or 'none'}, "
+        f"serial {dev.usb_serial or 'none'})"
+    )
 
 
 def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
@@ -186,7 +201,8 @@ def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
             )
             if resolved and resolved != dev.device_id:
                 logger.info(
-                    "Reconciled shifted audio device %s -> %s (card_id=%s, serial=%s)",
+                    "Reconciled shifted audio device %s: %s -> %s (card_id=%s, serial=%s)",
+                    dev.device_name,
                     dev.device_id,
                     resolved,
                     dev.alsa_card_id,
@@ -194,7 +210,20 @@ def reconcile_audio_device_identity(cfg: HydraConfig) -> bool:
                 )
                 dev.device_id = resolved
                 changed = True
+            if not resolved:
+                now = next((d.name for d in list_audio_devices() if d.id == dev.device_id), "")
+                logger.warning(
+                    "Chosen output is not there: %s. %s",
+                    describe_output(dev),
+                    f"Its card number now belongs to {now}." if now else "Nothing has its card number.",
+                )
+                continue  # switched off: whatever has its card number now is not this DAC
+            name = next((d.name for d in list_audio_devices() if d.id == resolved), "")
+            if name and name != dev.device_name:
+                dev.device_name = name
+                changed = True
         changed = remember_identity(dev) or changed
+    logger.info("Output in use: %s", describe_output(active_output(cfg)))
     return changed
 
 
