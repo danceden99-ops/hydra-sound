@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+
 from app.config import HydraConfig
 from app.system.secrets import get_secret
 

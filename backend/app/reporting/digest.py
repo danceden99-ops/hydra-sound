@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from app.config import HydraConfig
-from app.reporting.probes import maintenance_reminders, probe_flash_wear, probe_partitions
+from app.reporting.probes import (
+    maintenance_reminders,
+    probe_flash_wear,
+    probe_partitions,
+)
 from app.system.confidence import load_results
 
 RUN_DIR = Path("/run/hydrasound")

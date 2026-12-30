@@ -74,7 +74,7 @@ def maintenance_reminders(conf_results: list[dict], *, max_days: int = 180) -> l
                 continue
             raw = str(r.get("when") or "")
             try:
-                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+                ts = datetime.fromisoformat(raw).timestamp()
             except ValueError:
                 continue
             if newest is None or ts > newest:

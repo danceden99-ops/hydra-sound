@@ -37,7 +37,7 @@ def _last_test_age_days(results: list[dict], test: str, follower: str) -> float 
             continue
         raw = str(r.get("when") or "")
         try:
-            ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+            ts = datetime.fromisoformat(raw).timestamp()
         except ValueError:
             continue
         if newest is None or ts > newest:
@@ -94,7 +94,7 @@ class ReportingScheduler:
         secs = int(cfg.reporting.confidence_test_seconds)
         for test, follower in due:
             if not self._is_idle():
-                notes.append(f"Deferred remaining auto confidence tests (playback started).")
+                notes.append("Deferred remaining auto confidence tests (playback started).")
                 break
             try:
                 runner.start(test, follower, secs)
@@ -210,7 +210,7 @@ class ReportingScheduler:
                 if not rc.enabled:
                     self.deferred = False
                     continue
-                now = datetime.now()
+                now = datetime.now().astimezone()
                 week_key = now.strftime("%G-W%V")
                 due = (
                     now.weekday() == rc.day_of_week

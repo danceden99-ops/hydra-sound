@@ -23,9 +23,9 @@ from app.api.confidence import router as confidence_router
 from app.api.kiosk import router as kiosk_router
 from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
-from app.api.web_reporting import router as reporting_router
 from app.api.rew_link import router as rew_link_router
 from app.api.room_plan import router as room_plan_router
+from app.api.web_reporting import router as reporting_router
 from app.api.routes import (
     camilladsp_log_lines,
     get_active_test_tone_file,

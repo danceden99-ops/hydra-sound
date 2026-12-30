@@ -8,7 +8,13 @@ from app.config import ClusterFollowerRecord, ConfigStore
 from app.reporting.alerts import AlertManager
 from app.reporting.collector import UsageCollector
 from app.reporting.delivery import SMTP_PASSWORD_KEY, send_smtp
-from app.reporting.digest import _deduplicate_warnings, build_digest, evaluate_status, load_cached_digest, save_cached_digest
+from app.reporting.digest import (
+    _deduplicate_warnings,
+    build_digest,
+    evaluate_status,
+    load_cached_digest,
+    save_cached_digest,
+)
 from app.reporting.probes import maintenance_reminders, probe_partitions
 from app.reporting.scheduler import SAFE_AUTO_TESTS, stale_safe_tests
 from app.system.secrets import get_secret, set_secret
@@ -66,6 +72,7 @@ def test_evaluate_status_rollup() -> None:
 
 def test_collector_tick_flush_and_reload(tmp_path) -> None:
     col = UsageCollector(tmp_path)
+    col._last_tick_mono = 0.0
     col.tick(playing=True, source="qobuz", profile="music", sample_rate=96000, volume_pct=45, max_volume_pct=50, now_mono=10.0)
     col.tick(playing=True, source="qobuz", profile="music", sample_rate=96000, volume_pct=40, max_volume_pct=50, now_mono=40.0)
     col.record_xrun("alsa", 2)

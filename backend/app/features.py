@@ -68,7 +68,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
     "lite": ProfileRule(
         label="Lite",
         hidden=frozenset(
-            {*_NO_INTERFACE, *_LITE_OFF_RENDERERS, *_CALIBRATE_GUIDED, "dba", "cluster", "confidence"}
+            {*_NO_INTERFACE, *_LITE_OFF_RENDERERS, *_CALIBRATE_GUIDED, "dba", "cluster", "confidence", "reporting"}
         ),
         forced_node_role="standalone",
         node_role_locked_message="DBA Master and Slave modes are disabled in the lite profile.",
@@ -94,6 +94,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
                 "home_assistant",
                 "audio_setup",
                 "multichannel",
+                "reporting",
                 *_CALIBRATE_GUIDED,
             }
         ),
@@ -103,7 +104,7 @@ PROFILE_RULES: dict[str, ProfileRule] = {
     ),
     "aes67_bridge": ProfileRule(
         label="AES67 bridge",
-        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", "audio_setup", "multichannel", *_CALIBRATE_GUIDED, "test_signals"}),
+        hidden=frozenset({*_STREAMING_RENDERERS, "room_eq", "dba", "audio_setup", "multichannel", "reporting", *_CALIBRATE_GUIDED, "test_signals"}),
         forced_node_role="standalone",
         node_role_locked_message="DBA Master and Slave modes are disabled in the aes67_bridge profile.",
         disables_room_eq=True,
