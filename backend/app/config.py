@@ -462,6 +462,31 @@ class HomeAssistantConfig(BaseModel):
     verify_ssl: bool = True
 
 
+class ReportingConfig(BaseModel):
+    """Weekly Health & Utilization Digest + optional IDLE confidence test runner."""
+
+    enabled: bool = False
+    day_of_week: int = Field(default=6, ge=0, le=6)  # 0=Mon .. 6=Sun
+    hour: int = Field(default=8, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    defer_while_playing: bool = True
+    delivery: Literal["smtp", "home_assistant", "preview_only"] = "smtp"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_tls: Literal["none", "starttls", "ssl"] = "starttls"
+    smtp_user: str = ""
+    smtp_from: str = ""
+    smtp_to: str = ""
+    backup_stale_days: int = Field(default=14, ge=1, le=365)
+    auto_confidence_tests: bool = True
+    confidence_max_age_days: int = Field(default=7, ge=1, le=90)
+    confidence_test_seconds: int = Field(default=30, ge=10, le=300)
+    alert_follower_offline: bool = False
+    alert_undervoltage: bool = False
+    alert_output_check_stop: bool = False
+    alert_xrun_storm: bool = False
+
+
 CONFIG_VERSION = 2
 # Classic (v1) top-level sections that now live on Bus 1 / the shared preset library.
 LEGACY_BUS_KEYS = ("audio", "volume", "eq")
@@ -580,6 +605,7 @@ class HydraConfig(BaseModel):
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     avr: AvrConfig = Field(default_factory=AvrConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
+    reporting: ReportingConfig = Field(default_factory=ReportingConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)
     mimo: MimoConfig = Field(default_factory=MimoConfig)
 

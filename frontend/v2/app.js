@@ -40,6 +40,7 @@ const VIEWS = {
   "maintain/backup": () => import("./views/maintain/backup.js"),
   "maintain/logs": () => import("./views/maintain/logs.js"),
   "maintain/confidence": () => import("./views/maintain/confidence.js"),
+  "maintain/reporting": () => import("./views/maintain/reporting.js"),
   "maintain/system": () => import("./views/maintain/system.js"),
 };
 

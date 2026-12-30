@@ -23,6 +23,7 @@ from app.api.confidence import router as confidence_router
 from app.api.kiosk import router as kiosk_router
 from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
+from app.api.web_reporting import router as reporting_router
 from app.api.rew_link import router as rew_link_router
 from app.api.room_plan import router as room_plan_router
 from app.api.routes import (
@@ -290,6 +291,16 @@ async def lifespan(app: FastAPI):
     ha_pusher = HomeAssistantPusher(app.state)
     app.state.ha_pusher = ha_pusher
     ha_pusher.start()
+
+    from app.reporting.collector import UsageCollector
+    from app.reporting.scheduler import ReportingScheduler
+
+    app.state.app = app
+    reporting_collector = UsageCollector(config_store.path.parent)
+    reporting_scheduler = ReportingScheduler(app.state, reporting_collector)
+    app.state.reporting_collector = reporting_collector
+    app.state.reporting_scheduler = reporting_scheduler
+    reporting_task = asyncio.create_task(reporting_scheduler.run())
 
     # Probe hardware PTP capabilities & start PTP/mDNS discovery if configured
     if cfg.system.node_role == "standalone":  # AES67 subwoofer receiver, or Multichannel feeding one
@@ -703,6 +714,8 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "confidence_echo", None) is not None:
         app.state.confidence_echo.stop()
     await ha_pusher.stop()
+    reporting_task.cancel()
+    reporting_collector.flush()
     hotplug_monitor.stop()
     ir_manager.stop_listener()
     aes67_tx.stop()
@@ -786,6 +799,7 @@ app.include_router(layouts_router)
 app.include_router(audio_path_router)
 app.include_router(confidence_router)
 app.include_router(measure_router)
+app.include_router(reporting_router)
 app.include_router(rew_link_router)
 app.include_router(room_plan_router)
 app.include_router(confidence_peer_router)

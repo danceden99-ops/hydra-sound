@@ -226,6 +226,7 @@ NAVIGATION: tuple[NavMode, ...] = (
             NavPage("maintain/backup", "Backup"),
             NavPage("maintain/logs", "Logs & Health"),
             NavPage("maintain/confidence", "Confidence Tests"),
+            NavPage("maintain/reporting", "Reporting"),
             NavPage("maintain/system", "System"),
         ),
     ),
@@ -271,6 +272,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature("backup", "Backup", "maintain/backup"),
     Feature("logs", "Logs & Health", "maintain/logs"),
     Feature("confidence", "Confidence Tests", "maintain/confidence"),
+    Feature("reporting", "Reporting", "maintain/reporting"),
     Feature("system", "System", "maintain/system"),
     # DBA roles, PTP and AES67 links live under Network & sync; the wizard above is its calibration UI.
     Feature("dba", "Dynamic bass array", "configure/network", enabled_path="dba.enabled"),
