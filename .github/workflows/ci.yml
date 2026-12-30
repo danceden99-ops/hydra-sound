@@ -31,7 +31,7 @@ jobs:
     # their own, so that they do not disturb the other tests that measure time.
     runs-on: ubuntu-latest
     needs: lint
-    if: always()
+    if: ${{ !cancelled() }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
