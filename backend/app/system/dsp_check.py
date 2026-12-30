@@ -369,10 +369,19 @@ class DspCheck:
         spread = np.average((w - base) ** 2, weights=weight)
         ms -= float(np.average((w - base) * phase, weights=weight) / spread) if spread > 0 else 0.0
         gain = float(np.sum(np.abs(h[use]) * size[use]) / np.sum(size[use] ** 2))
-        use &= size > 100 * floor / gain  # with 16 bits, or a very low maximum volume, the output's own noise shows
-        if not use.any():
-            use = size == size.max()
-        off = 20 * np.log10(np.abs(h[use]) / size[use] / gain + 1e-12)
+        # With 16 bits, or a very low maximum volume, the output's own noise shows. Where each frequency stands far
+        # above it, each is compared by itself. Where hardly any does, they are compared as averages over their
+        # neighbours, which the noise does not move: down to one frequency there would be nothing left to check.
+        clear = use & (size > 100 * floor / gain)
+        if clear.sum() >= 8:
+            use = clear
+            off = 20 * np.log10(np.abs(h[use]) / size[use] / gain + 1e-12)
+        else:
+            heard = use & (size > 10 * floor / gain)
+            use = heard if heard.sum() >= 8 else use & (size > size[use].max() / 2)
+            mean = np.ones(33) / 33
+            got, wanted = (np.convolve(v**2, mean, "same")[use] for v in (np.abs(h), size * gain))
+            off = 10 * np.log10(got / wanted + 1e-24)
         worst = int(np.argmax(np.abs(off)))
         # Where nothing should come through, little may: 3 dB over the prediction, or far down.
         stop = (g.f >= 10) & (size < size.max() * 10 ** (-30 / 20))

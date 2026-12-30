@@ -18,6 +18,7 @@ from app.audio import multichannel as mc
 from app.config import ConfigStore
 from app.measure import mic as mics
 from app.measure import optimizer as opt
+from app.measure import rig as rigs
 from app.measure import session as sessions
 from app.measure import sweep as sw
 
@@ -89,6 +90,9 @@ class World:
 
 @pytest.fixture
 def world(tmp_path, monkeypatch) -> World:
+    # A busy test machine can hold the simulated recording up for longer than the real limit (0.5 s), which stops the
+    # sound. That the limit works is tested in test_audit_v80.py (a frozen recording), not here.
+    monkeypatch.setattr(rigs, "STALL_S", 3.0)
     return World(tmp_path, monkeypatch)
 
 

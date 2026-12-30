@@ -68,7 +68,8 @@ async def test_stop_while_the_setup_is_opened_again(world, monkeypatch, job, del
     await s.stop()
     assert time.monotonic() - began < 2 and s.stage == "stopped" and s.rig is None and s._rigs == []
     await asyncio.sleep(0.3)
-    assert not s._busy() and all(r._player.poll() is not None for r in opened)
+    # A STOP that came before the programs were started leaves nothing to look at: none may be running.
+    assert not s._busy() and all(r._player is None or r._player.poll() is not None for r in opened)
     await s.end()
     assert s.stage == "idle" and world.controls == world.before
 

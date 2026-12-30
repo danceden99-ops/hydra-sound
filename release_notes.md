@@ -16,7 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
-| **9.x** | `v9.0.0` | 2026-12-29 | `v9.2.1` | Audio Path Check, 16i16 loop tests and the output checker: proof that the sound comes out as set |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.2.2` | Audio Path Check, 16i16 loop tests and the output checker: proof that the sound comes out as set |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -158,7 +158,7 @@ Each section lists the date of the first tagged release in that major series, th
 ## 9.x — Audio Path Check, Loop Tests & Output Safety
 
 - **First release:** `v9.0.0` — **2026-12-29**
-- **Range:** `v9.0.0` – `v9.2.1` (2026-12-29)
+- **Range:** `v9.0.0` – `v9.2.2` (2026-12-29)
 
 ### Major Features
 - **Audio Path Check (`v9.0.0`):** Maintain → Confidence Tests plays test signals through the box's own settings, start script and CamillaDSP into memory and compares the result with a separate calculation from the settings: routing, response, level, polarity, delay, bass at the tweeters, noise and distortion, clipping at the maximum volume, sample rate conversion, and the volume a stream starts with. No sound reaches a speaker and music keeps playing. It also runs on a rear DBA box or a follower, and the result is in the log.
@@ -179,3 +179,5 @@ Each section lists the date of the first tagged release in that major series, th
 - **The rear box plays on when its clock is set (`v9.2.0`):** before, its receiver stopped watching its own DAC after its clock was set back, or restarted after it was set forward. Now a clock jump is not heard, also while music plays.
 - **A wrong rear clock is reported (`v9.2.0`):** the rear box logs a warning with the number of seconds, and its timing line no longer says that "the Master sends no DAC timing" in that case. The Master shows it in its health status (red), on the status screen, in Home Assistant and in the "Rear slave" line.
 - **Less memory on a rear or sub box (`v9.2.1`):** on a Raspberry Pi 5 the low-delay receiver held about 420 MB, most of it memory that numpy's math library only reserves and the receiver never uses. It now keeps in memory what it uses, and its program code, so it does not wait for the SD card while playing.
+- **Audio Path Check at a very low maximum volume (`v9.2.2`):** at a few percent, the response of each output was judged on one single frequency (for a subwoofer 0 Hz), so a fault could pass, and now and then it warned for nothing. It now compares averages over neighbouring frequencies there.
+- **Memory measured (`v9.2.2`):** the low-delay receiver on a Raspberry Pi 5 1 GB takes 76 MB with `v9.2.1` (417 MB before); the box uses about 380 MB.

@@ -176,6 +176,15 @@ def test_a_fault_is_found(bench, tmp_path, name) -> None:
         assert report.get(check).grade == grade, _lines(report)
 
 
+def test_a_fault_is_found_at_a_very_low_maximum_volume(bench, tmp_path) -> None:
+    """The output's own noise is close there; the response is still compared, not one single frequency of it."""
+    cfg = systems.two_16i16(tmp_path)
+    cfg.volume.max_volume = cfg.volume.current_volume = 3
+    bump = _add([0, 1], type="Biquad", parameters={"type": "Peaking", "freq": 150.0, "gain": 4.0, "q": 2.0})
+    report = bench.run(cfg, rates=(96000,), change=bump)
+    assert report.get("response").grade == "fail", _lines(report)
+
+
 def test_a_risky_setting_fails_although_camilladsp_does_as_told(bench, tmp_path) -> None:
     cfg = systems.two_16i16(tmp_path, room=False)
     hp = cfg.outputs[2].xo_highpass
