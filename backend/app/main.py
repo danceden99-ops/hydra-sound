@@ -25,7 +25,6 @@ from app.api.layouts import router as layouts_router
 from app.api.measure import router as measure_router
 from app.api.rew_link import router as rew_link_router
 from app.api.room_plan import router as room_plan_router
-from app.api.web_reporting import router as reporting_router
 from app.api.routes import (
     camilladsp_log_lines,
     get_active_test_tone_file,
@@ -34,6 +33,7 @@ from app.api.routes import (
 )
 from app.api.setup import router as setup_router
 from app.api.v2 import router as v2_router
+from app.api.web_reporting import router as reporting_router
 from app.audio import dac_watch, equipment, interface_watch, rew_guide, rew_link
 from app.audio.camilladsp import (
     check_dba_tee_runtime,
