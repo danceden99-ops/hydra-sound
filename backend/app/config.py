@@ -452,7 +452,7 @@ class ClusterConfig(BaseModel):
 
 
 class HomeAssistantConfig(BaseModel):
-    """Home Assistant REST API push integration."""
+    """Home Assistant REST API push & optional MQTT Auto-Discovery integration."""
 
     enabled: bool = False
     url: str = ""
@@ -460,6 +460,13 @@ class HomeAssistantConfig(BaseModel):
     entity_prefix: str = "hydrasound"
     push_interval_s: int = Field(default=10, ge=2, le=300)
     verify_ssl: bool = True
+    # Optional MQTT Auto-Discovery (creates a full Device entry in Home Assistant).
+    mqtt_enabled: bool = True
+    mqtt_host: str = ""
+    mqtt_port: int = Field(default=1883, ge=1, le=65535)
+    mqtt_user: str = ""
+    mqtt_tls: bool = False
+    mqtt_discovery_prefix: str = "homeassistant"
 
 
 class ReportingConfig(BaseModel):

@@ -101,6 +101,12 @@ function haBlock() {
       text("@home_assistant.entity_prefix", "Entity prefix", { advanced: true }),
       number("@home_assistant.push_interval_s", "Push every", { min: 2, max: 300, unit: "s", advanced: true }),
       toggle("@home_assistant.verify_ssl", "Verify the TLS certificate", { advanced: true }),
+      toggle("@home_assistant.mqtt_enabled", "MQTT Auto-Discovery (creates HA Device card)", { advanced: true }),
+      text("@home_assistant.mqtt_host", "MQTT broker host", { hint: "For example 192.168.121.122", advanced: true }),
+      number("@home_assistant.mqtt_port", "MQTT port", { min: 1, max: 65535, advanced: true }),
+      text("@home_assistant.mqtt_user", "MQTT username", { advanced: true }),
+      toggle("@home_assistant.mqtt_tls", "MQTT TLS", { advanced: true }),
+      text("@home_assistant.mqtt_discovery_prefix", "MQTT discovery prefix", { advanced: true }),
     ],
   });
 }

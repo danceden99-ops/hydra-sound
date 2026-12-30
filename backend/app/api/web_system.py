@@ -347,14 +347,25 @@ class HomeAssistantUpdateRequest(BaseModel):
     entity_prefix: str = "hydrasound"
     push_interval_s: int = Field(default=10, ge=2, le=300)
     verify_ssl: bool = True
+    mqtt_enabled: bool = True
+    mqtt_host: str = ""
+    mqtt_port: int = Field(default=1883, ge=1, le=65535)
+    mqtt_user: str = ""
+    mqtt_password: str = ""
+    mqtt_tls: bool = False
+    mqtt_discovery_prefix: str = "homeassistant"
 
 
 @router.get("/system/home-assistant")
 async def get_home_assistant_config(request: Request) -> dict:
+    from app.network.ha_mqtt import MQTT_PASSWORD_KEY
+    from app.system.secrets import get_secret
+
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     ha = cfg.home_assistant
     pusher = getattr(state, "ha_pusher", None)
+    mqtt_pusher = getattr(state, "ha_mqtt_pusher", None)
     return {
         "enabled": ha.enabled,
         "url": ha.url,
@@ -362,12 +373,23 @@ async def get_home_assistant_config(request: Request) -> dict:
         "entity_prefix": ha.entity_prefix,
         "push_interval_s": ha.push_interval_s,
         "verify_ssl": ha.verify_ssl,
+        "mqtt_enabled": ha.mqtt_enabled,
+        "mqtt_host": ha.mqtt_host,
+        "mqtt_port": ha.mqtt_port,
+        "mqtt_user": ha.mqtt_user,
+        "mqtt_password_set": bool(get_secret(state.config_store.path.parent, MQTT_PASSWORD_KEY)),
+        "mqtt_tls": ha.mqtt_tls,
+        "mqtt_discovery_prefix": ha.mqtt_discovery_prefix,
         "status": pusher.get_status() if pusher else {},
+        "mqtt_status": mqtt_pusher.get_status() if mqtt_pusher else {},
     }
 
 
 @router.put("/system/home-assistant")
 async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, request: Request) -> dict:
+    from app.network.ha_mqtt import MQTT_PASSWORD_KEY
+    from app.system.secrets import get_secret, set_secret
+
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     ha = cfg.home_assistant
@@ -378,16 +400,28 @@ async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, requ
     ha.entity_prefix = payload.entity_prefix.strip() or "hydrasound"
     ha.push_interval_s = payload.push_interval_s
     ha.verify_ssl = payload.verify_ssl
+    ha.mqtt_enabled = payload.mqtt_enabled
+    ha.mqtt_host = payload.mqtt_host.strip()
+    ha.mqtt_port = payload.mqtt_port
+    ha.mqtt_user = payload.mqtt_user.strip()
+    ha.mqtt_tls = payload.mqtt_tls
+    ha.mqtt_discovery_prefix = payload.mqtt_discovery_prefix.strip() or "homeassistant"
+    if payload.mqtt_password:
+        set_secret(state.config_store.path.parent, MQTT_PASSWORD_KEY, payload.mqtt_password)
     state.config_store.save(cfg)
 
     pusher = getattr(state, "ha_pusher", None)
     if pusher:
         pusher.trigger_now()
+    mqtt_pusher = getattr(state, "ha_mqtt_pusher", None)
+    if mqtt_pusher:
+        mqtt_pusher.reset_discovery()
     logger.info(
-        "Home Assistant config updated (enabled=%s, url=%s, prefix=%s).",
+        "Home Assistant config updated (enabled=%s, url=%s, prefix=%s, mqtt=%s).",
         ha.enabled,
         ha.url or "unset",
         ha.entity_prefix,
+        ha.mqtt_enabled,
     )
     return {
         "ok": True,
@@ -397,6 +431,13 @@ async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, requ
         "entity_prefix": ha.entity_prefix,
         "push_interval_s": ha.push_interval_s,
         "verify_ssl": ha.verify_ssl,
+        "mqtt_enabled": ha.mqtt_enabled,
+        "mqtt_host": ha.mqtt_host,
+        "mqtt_port": ha.mqtt_port,
+        "mqtt_user": ha.mqtt_user,
+        "mqtt_password_set": bool(get_secret(state.config_store.path.parent, MQTT_PASSWORD_KEY)),
+        "mqtt_tls": ha.mqtt_tls,
+        "mqtt_discovery_prefix": ha.mqtt_discovery_prefix,
     }
 
 

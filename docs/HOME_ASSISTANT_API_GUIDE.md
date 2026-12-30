@@ -390,3 +390,28 @@ cards:
       - entity: sensor.hydrasound_profile
         name: Active profile
 ```
+
+---
+
+## 7. MQTT Auto-Discovery (Device Card)
+
+Hydra Sound includes a zero-dependency **MQTT 3.1.1 Auto-Discovery** publisher (`backend/app/network/ha_mqtt.py`) so it appears as a full **Device card** under **Settings → Devices & Services → MQTT** (no custom component or HA YAML required).
+
+- **Default:** **Enabled** (`mqtt_enabled: true`). Toggle it off anytime under **Configure → Remote & HA → Home Assistant → Advanced**.
+- **No traffic until configured:** Nothing is sent until **MQTT broker host** is filled in (e.g., your Mosquitto broker IP such as `192.168.121.122`).
+- **Settings** (all under **Configure → Remote & HA → Home Assistant → Advanced**):
+  - **MQTT Auto-Discovery** toggle (`mqtt_enabled`, default `on`)
+  - **MQTT broker host** (`mqtt_host`), **port** (`1883`), **username** (`mqtt_user`), **TLS** (`mqtt_tls`), **discovery prefix** (`homeassistant`)
+  - **Password** (`ha_mqtt_password`): stored in mode-`0600` `secrets.json`, never in `config.json` and excluded from backups.
+- **Published Device & Entities** (availability topic `hydrasound/<prefix>/availability`, automatically publishes `offline` on clean shutdown):
+  - `sensor.<prefix>_state` (Playback State)
+  - `sensor.<prefix>_source` (Source)
+  - `sensor.<prefix>_profile` (Active Profile)
+  - `sensor.<prefix>_health` (Health)
+  - `sensor.<prefix>_volume` (Volume `%`)
+  - `sensor.<prefix>_sample_rate` (Sample Rate `Hz`)
+  - `binary_sensor.<prefix>_muted` (Muted)
+  - On a `slave_dba` node, `<prefix>` automatically defaults to `hydrasound_slave` so Master and Slave appear as two separate Devices in Home Assistant.
+
+### Weekly Health & Utilization Digest via Home Assistant
+When **Maintain → Reporting** has **Delivery Method** set to **Home Assistant notification**, Hydra posts the digest to `/api/services/persistent_notification/create` using your configured Home Assistant URL and token.

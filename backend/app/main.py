@@ -286,11 +286,16 @@ async def lifespan(app: FastAPI):
     app.state.rew_link = None  # one per event loop
     rew_task = asyncio.create_task(rew_link.get(app.state).run()) if feature_available(config_store.get(), "rew_link") else None
 
+    from app.network.ha_mqtt import HomeAssistantMqttPusher
     from app.network.home_assistant import HomeAssistantPusher
 
     ha_pusher = HomeAssistantPusher(app.state)
     app.state.ha_pusher = ha_pusher
     ha_pusher.start()
+
+    ha_mqtt_pusher = HomeAssistantMqttPusher(app.state)
+    app.state.ha_mqtt_pusher = ha_mqtt_pusher
+    ha_mqtt_pusher.start()
 
     from app.reporting.collector import UsageCollector
     from app.reporting.scheduler import ReportingScheduler
@@ -714,6 +719,7 @@ async def lifespan(app: FastAPI):
     if getattr(app.state, "confidence_echo", None) is not None:
         app.state.confidence_echo.stop()
     await ha_pusher.stop()
+    await ha_mqtt_pusher.stop()
     reporting_task.cancel()
     reporting_collector.flush()
     hotplug_monitor.stop()
