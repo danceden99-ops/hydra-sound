@@ -16,7 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
-| **9.x** | `v9.0.0` | 2026-12-29 | `v9.3.0` | Audio Path Check, 16i16 loop tests and the output checker: proof that the sound comes out as set |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.4.0` | Audio Path Check, 16i16 loop tests and the output checker: proof that the sound comes out as set |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -158,7 +158,7 @@ Each section lists the date of the first tagged release in that major series, th
 ## 9.x — Audio Path Check, Loop Tests & Output Safety
 
 - **First release:** `v9.0.0` — **2026-12-29**
-- **Range:** `v9.0.0` – `v9.3.0` (2026-12-29)
+- **Range:** `v9.0.0` – `v9.4.0` (2026-12-29)
 
 ### Major Features
 - **Audio Path Check (`v9.0.0`):** Maintain → Confidence Tests plays test signals through the box's own settings, start script and CamillaDSP into memory and compares the result with a separate calculation from the settings: routing, response, level, polarity, delay, bass at the tweeters, noise and distortion, clipping at the maximum volume, sample rate conversion, and the volume a stream starts with. No sound reaches a speaker and music keeps playing. It also runs on a rear DBA box or a follower, and the result is in the log.
@@ -183,3 +183,4 @@ Each section lists the date of the first tagged release in that major series, th
 - **Memory measured (`v9.2.2`):** the low-delay receiver on a Raspberry Pi 5 1 GB takes 76 MB with `v9.2.1` (417 MB before); the box uses about 380 MB.
 - **Network time follows the box's role (`v9.2.3`):** "Tune the OS for PTP" switched network time off on any box, and it stayed off. A Pi without a battery clock then fell further behind with every restart and could not update. Network time is now off only on a rear or sub box while PTP sets its clock, and only until the next boot. A box left that way is repaired when Hydra starts. A box whose clock stays unsynced for 5 minutes shows a yellow health warning.
 - **Smaller source files (`v9.3.0`):** nothing changes in use: the web addresses, the saved settings and the speaker setups for all example systems are the same as before. The web interface's server code is split by topic, and the settings that decide what the speakers get have their own file (step 5 of the output safety design).
+- **Fewer tests where no sound code changed (`v9.4.0`):** `tools/pick_tests.py` reads which files changed and says which tests to run before a push: all of them for sound code and for any file it does not know, otherwise the tests of the changed files and a safety set. GitHub still runs everything on every push (step 6 of the output safety design).

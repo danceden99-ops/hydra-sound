@@ -355,6 +355,8 @@ There is no password. Instead, the web interface and its API answer only devices
 
 ## Development & Testing
 
+`python3 tools/pick_tests.py` says which tests to run before a push, from the files you changed. Sound code, and any file it does not know, gets the full suite; pages, the status screen, logging, diagnostics, network discovery and documents get their own tests and a small safety set. Add `--major` for a new first version number. GitHub runs everything on every push; wait for it to pass before tagging.
+
 Run the unit test suite locally (Python 3.11+):
 
 ```bash
