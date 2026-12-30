@@ -107,7 +107,7 @@ export function mountPtpTuning(host) {
     const bt = h("input", { type: "checkbox", id: "ptp-os-wifibt", checked: Boolean(ptp.disable_wifi_bt_overlays) });
     const out = h("p", { class: "muted small", id: "ptp-os-out", "aria-live": "polite" });
     clear(host, card("ptp-os", "PTP operating-system tuning", "applies immediately",
-      h("p", { class: "muted small" }, "Kernel and network settings that keep PTP accurate (hardware timestamping, interrupt handling). Needs a reboot to take full effect."),
+      h("p", { class: "muted small" }, "Kernel and network settings that keep PTP accurate (hardware timestamping, interrupt handling). Needs a reboot to take full effect. Network time needs no setting: Hydra turns it off only on a rear or sub box while PTP sets its clock."),
       h("div", { class: "fields" },
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Tune the OS for PTP"), h("span", { class: "switch" }, on, h("span", { class: "slider" }))),
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Turn off Wi-Fi and Bluetooth overlays"), h("span", { class: "switch" }, bt, h("span", { class: "slider" })))),

@@ -298,6 +298,8 @@ async def lifespan(app: FastAPI):
     if cfg.system.node_role in ("master", "slave_dba"):
         if cfg.ptp.enabled:
             await asyncio.to_thread(ptp_manager.start, cfg.ptp, cfg.system.node_role)
+        else:
+            await asyncio.to_thread(ptp_manager.stop)  # network time back on
         ptp_state = ptp_manager.get_status_dict()["status"]
         await asyncio.to_thread(
             dba_discovery.start_advertising,

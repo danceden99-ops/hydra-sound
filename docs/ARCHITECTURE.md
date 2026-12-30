@@ -84,6 +84,7 @@ Features:
 ## 6. More than one box, and more than two channels
 
 - **Double Bass Array (DBA):** the Master sends its audio as PTP-synchronized AES67 (`renderers/aes67_tx.py`) to a rear node. The rear node runs `renderers/rear_engine.py`, a separate low-delay process: it picks each sample by time, from the Master's RTCP reports and both clocks, and feeds CamillaDSP with the rear sub's delay, polarity, trim, filters and EQ.
+- **Network time (`system/time_sync.py`):** `PTPManager` switches `systemd-timesyncd`/`chrony` off (a `--runtime` mask) only while this box is a PTP slave with PTP running, and on for every other box. The PTP OS tuning does not touch it.
 - **Clock jumps:** NTP sets the Master's system clock, `phc2sys -S 0.1` makes the NIC clock follow a jump (`network/ptp.py`, `phc2sys_command`), and `ptp4l` sets the rear. In `rear_engine.py`, `Engine.now()` never jumps: it compares the system clock with the monotonic one and moves its origin, so use it and never `time.time()` there. Reports more than 0.5 s off are refused (`clock_off` event). The Master compares both clocks every 10 s (`SlaveHealthMonitor._check_clock`). Tests: `tests/test_clock_step.py`.
 - **Multichannel:** up to 2 inputs and 6 output buses with crossovers and tweeter protection, on local channels or sent over AES67 ([MULTICHANNEL.md](MULTICHANNEL.md)).
 - **DSP profiles:** named sets such as Music and Home Theater, switched by the line input, the web page, a remote or Home Assistant ([PROFILES.md](PROFILES.md)).

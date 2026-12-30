@@ -190,15 +190,12 @@ def apply_ptp_os_tuning(
                 ["systemctl", "enable", "--now", "hydrasound-disable-eee.service"],
                 ["systemctl", "enable", "--now", "hydrasound-cpu-governor.service"],
                 ["sysctl", "-p", str(SYSCTL_AUDIO_PATH)],
-                ["systemctl", "mask", "--now", "systemd-timesyncd"],
-                ["systemctl", "mask", "--now", "chrony"],
             ):
                 subprocess.run(cmd, capture_output=True, timeout=10, check=False)
             changes.extend([
                 f"Disabled EEE on {interface}",
                 "Enabled performance CPU governor",
                 "Configured SCHED_FIFO RT limits and sysctl VM tuning",
-                "Masked systemd-timesyncd and chrony to prevent NTP/PTP clock fighting",
             ])
             if disable_wifi_bt:
                 if wlan_holds_default_route():
@@ -226,14 +223,8 @@ def apply_ptp_os_tuning(
             ):
                 if p.exists():
                     p.unlink()
-            for cmd in (
-                ["systemctl", "daemon-reload"],
-                ["systemctl", "unmask", "systemd-timesyncd"],
-                ["systemctl", "unmask", "chrony"],
-                ["systemctl", "start", "systemd-timesyncd"],
-            ):
-                subprocess.run(cmd, capture_output=True, timeout=10, check=False)
-            changes.append("Removed PTP OS tuning units and restored NTP time sync.")
+            subprocess.run(["systemctl", "daemon-reload"], capture_output=True, timeout=10, check=False)
+            changes.append("Removed PTP OS tuning units.")
     except OSError as exc:
         logger.warning("PTP OS tuning failed: %s", exc)
         warnings.append(str(exc))

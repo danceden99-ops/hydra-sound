@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.config import PTPConfig, is_sub_receiver
+from app.system import time_sync
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +238,7 @@ class PTPManager:
         self._ptp4l_proc: subprocess.Popen | None = None
         self._phc2sys_proc: subprocess.Popen | None = None
         self._role: str = "standalone"
+        self._ptp_sets_clock: bool | None = None  # None: not yet matched to network time
         self._interface: str = "eth0"
         self._domain: int = 0
         self._capabilities = PTPCapabilities(interface="eth0")
@@ -332,11 +334,26 @@ class PTPManager:
             logger.debug("ethtool --set-eee failed on %s: %s", interface, exc)
             return False
 
+    def _follow_clock(self, ptp_sets_clock: bool) -> None:
+        """Network time is off only while PTP sets this box's clock: on a slave with PTP running."""
+        if ptp_sets_clock != self._ptp_sets_clock:
+            time_sync.follow(ptp_sets_clock)
+            self._ptp_sets_clock = ptp_sets_clock
+
+    @property
+    def ptp_sets_clock(self) -> bool:
+        return bool(self._ptp_sets_clock)
+
     def start(self, cfg: PTPConfig, role: Literal["standalone", "master", "slave_dba"]) -> bool:
         """Start ``ptp4l`` and ``phc2sys`` if enabled and role is master/slave_dba."""
+        started = self._start(cfg, role)
+        self._follow_clock(started and role == "slave_dba")
+        return started
+
+    def _start(self, cfg: PTPConfig, role: Literal["standalone", "master", "slave_dba"]) -> bool:
         global _started_manager
         _started_manager = self
-        self.stop()
+        self._stop_processes()
         iface = resolve_ptp_interface(cfg.interface)
         with self._lock:
             self._role = role
@@ -391,7 +408,7 @@ class PTPManager:
                 except Exception:
                     pass
                 logger.warning("ptp4l exited immediately (rc=%s): %s", self._ptp4l_proc.returncode, err_txt)
-                self.stop()
+                self._stop_processes()
                 with self._lock:
                     self._status.lock_state = "FALLBACK"
                     self._status.timing_mode = "Jitter Buffer Fallback"
@@ -420,7 +437,7 @@ class PTPManager:
             return True
         except Exception as exc:
             logger.warning("Failed to start linuxptp: %s", exc)
-            self.stop()
+            self._stop_processes()
             with self._lock:
                 self._status.lock_state = "FALLBACK"
                 self._status.timing_mode = "Jitter Buffer Fallback"
@@ -434,12 +451,16 @@ class PTPManager:
             running = self._ptp4l_proc is not None and self._ptp4l_proc.poll() is None
             same = (self._role, self._interface, self._domain) == (role, resolve_ptp_interface(cfg.ptp.interface), cfg.ptp.domain)
         if role == "standalone":
-            if running:
-                self.stop()
+            self.stop()
         elif not (running and same):
             self.start(cfg.ptp.model_copy(update={"enabled": True}), role)
 
     def stop(self) -> None:
+        """Stop PTP and give the clock back to network time."""
+        self._stop_processes()
+        self._follow_clock(False)
+
+    def _stop_processes(self) -> None:
         for proc_attr in ("_phc2sys_proc", "_ptp4l_proc"):
             proc = getattr(self, proc_attr, None)
             if proc is not None and proc.poll() is None:

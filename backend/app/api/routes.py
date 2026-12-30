@@ -79,6 +79,7 @@ from app.features import (
 from app.output import test_signal
 from app.output import watch as output_check
 from app.renderers.aes67_tx import TEE_SOURCE
+from app.system import time_sync
 from app.system.backup import (
     create_backup_bytes,
     list_server_backups,
@@ -308,8 +309,14 @@ async def get_audio_health(state=None, cfg: HydraConfig | None = None) -> dict:
             loopback_fallback=_dsp_uses_loopback(state, cfg),
             rear_clock_off_s=state.slave_health.get_status().get("clock_off_s") if hasattr(state, "slave_health") else None,
             output_stopped=output_check.problem(cfg, state.pipeline.camilla.template_path),
+            clock_unsynced=await asyncio.to_thread(_clock_unsynced, state),
         )
     return health
+
+
+def _clock_unsynced(state) -> bool:
+    """A rear or sub box gets its time from PTP, so network time says nothing there."""
+    return not getattr(getattr(state, "ptp_manager", None), "ptp_sets_clock", False) and time_sync.unsynced()
 
 
 def _dsp_uses_loopback(state, cfg: HydraConfig) -> bool:

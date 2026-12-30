@@ -105,6 +105,7 @@ def evaluate_health(
     loopback_fallback: bool = False,
     rear_clock_off_s: float | None = None,
     output_stopped: str = "",
+    clock_unsynced: bool = False,
 ) -> dict[str, object]:
     """Grade every readout; overall level is the worst one."""
     now = time.time() if now is None else now
@@ -188,6 +189,17 @@ def evaluate_health(
 
     if output_stopped:
         issues.append(_issue("output_check", "dsp", "red", f"The speakers are muted by the output checker. {output_stopped}. See Maintain, Confidence Tests."))
+
+    if clock_unsynced:
+        issues.append(
+            _issue(
+                "clock_sync",
+                "system",
+                "yellow",
+                "This box's clock is not synced with network time, so log times are wrong and updates can fail. "
+                "Check that it can reach the internet.",
+            )
+        )
 
     if rear_clock_off_s is not None:
         issues.append(
