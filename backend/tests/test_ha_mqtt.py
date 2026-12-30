@@ -8,7 +8,6 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-
 from app.config import ConfigStore
 from app.network.ha_mqtt import (
     _connect_packet,
@@ -59,7 +58,7 @@ def test_discovery_and_state_messages(tmp_path) -> None:
     assert data["device"]["sw_version"] == "9.5.1"
     assert data["availability_topic"] == "hydrasound/hydrasound/availability"
 
-    states = dict((t, p) for t, p, _ in build_state_messages(state))
+    states = {t: p for t, p, _ in build_state_messages(state)}
     assert states["hydrasound/hydrasound/state"] == "playing"
     assert states["hydrasound/hydrasound/source"] == "qobuz"
     assert states["hydrasound/hydrasound/sample_rate"] == "96000"

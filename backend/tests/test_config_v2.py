@@ -54,6 +54,9 @@ ADDED_KEYS = {
     "audio": {"latency_mode"},
     "dba": {"rear_output_enabled", "rear_limiter_enabled", "rear_limiter_db", "rear_muted"},
     "network": {"extra_networks"},
+    "home_assistant": {
+        "mqtt_enabled", "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_tls", "mqtt_discovery_prefix",
+    },
     "ir": {
         "flirc_key_profile_cycle", "custom_profile_id", "flirc_key_mute_off", "flirc_key_mute_on",
         "flirc_key_profile_custom", "flirc_key_profile_home_theater", "flirc_key_profile_music",

@@ -16,7 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
-| **9.x** | `v9.0.0` | 2026-12-29 | `v9.5.0` (2026-12-30) | Audio Path Check, 16i16 loop tests, output checker, and Weekly Health & Utilization Digest |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.5.1` (2026-12-30) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, and HA MQTT Discovery |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -158,7 +158,7 @@ Each section lists the date of the first tagged release in that major series, th
 ## 9.x — Audio Path Check, Loop Tests & Output Safety
 
 - **First release:** `v9.0.0` — **2026-12-29**
-- **Range:** `v9.0.0` – `v9.5.0` (2026-12-30)
+- **Range:** `v9.0.0` – `v9.5.1` (2026-12-30; `v9.6.0` on `main` pending CI)
 
 ### Major Features
 - **Audio Path Check (`v9.0.0`):** Maintain → Confidence Tests plays test signals through the box's own settings, start script and CamillaDSP into memory and compares the result with a separate calculation from the settings: routing, response, level, polarity, delay, bass at the tweeters, noise and distortion, clipping at the maximum volume, sample rate conversion, and the volume a stream starts with. No sound reaches a speaker and music keeps playing. It also runs on a rear DBA box or a follower, and the result is in the log.
@@ -185,3 +185,5 @@ Each section lists the date of the first tagged release in that major series, th
 - **Smaller source files (`v9.3.0`):** nothing changes in use: the web addresses, the saved settings and the speaker setups for all example systems are the same as before. The web interface's server code is split by topic, and the settings that decide what the speakers get have their own file (step 5 of the output safety design).
 - **Fewer tests where no sound code changed (`v9.4.0`):** `tools/pick_tests.py` reads which files changed and says which tests to run before a push: all of them for sound code and for any file it does not know, otherwise the tests of the changed files and a safety set. GitHub still runs everything on every push (step 6 of the output safety design).
 - **Weekly Health & Utilization Digest (`v9.5.0`):** `Maintain → Reporting` (Master/Standard/Full profiles only; hidden on `lite`, `dba_slave`, and `aes67_bridge`). RAM-first weekly telemetry accumulator (`app/reporting/collector.py`, flushed once/24 h and on shutdown), deterministic **GREEN / YELLOW / RED** HTML + plain-text + JSON digest (`digest.py`, cached in `/run/hydrasound`), preferred **Direct SMTP** delivery (`secrets.json`, mode `0600`, excluded from backups) plus Home Assistant notification bridge and local preview (`delivery.py`), IDLE-only scheduler that optionally auto-runs stale **safe network confidence tests (`ptp` and `aes67` only — never `adat`)** (`scheduler.py`), multi-node fleet health rollup (`fleet.py`), deduplicated warnings & dirty-config backup detection, opt-in rate-limited critical alerts with recovery follow-up (`alerts.py`), and best-effort `mmc-utils` flash wear probes & semi-annual maintenance reminders (`probes.py`).
+- **Send Email Report Now & SMTP logging (`v9.5.1`):** Adds **Send Email Report Now** (`POST /api/v2/reporting/send-now`) in **Maintain → Reporting** and `[reporting]` logs for SMTP connection attempts, STARTTLS/SSL success/failure, HA delivery, and weekly deferral (passwords never logged).
+- **Home Assistant MQTT Auto-Discovery (`main` `bec2d35`, upcoming `v9.6.0`):** Zero-dependency pure-Python MQTT 3.1.1 client (`app/network/ha_mqtt.py`) publishing retained HA discovery payloads under one shared Device card (`state`, `source`, `profile`, `health`, `volume`, `sample_rate`, `muted`, availability topic, `hydrasound_slave` auto-prefix). Enabled by default once **MQTT broker host** is set; password stored in mode-`0600` `secrets.json`. Documented in `docs/HOME_ASSISTANT_API_GUIDE.md` section 7.
