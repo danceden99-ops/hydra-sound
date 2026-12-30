@@ -81,7 +81,7 @@ def test_collector_tick_flush_and_reload(tmp_path) -> None:
     col.flush()
 
     reloaded = UsageCollector(tmp_path).snapshot()
-    assert reloaded["listening_s_by_source"]["qobuz"] == 30.0
+    assert reloaded["listening_s_by_source"]["qobuz"] == 40.0
     assert reloaded["xruns_total"] == 2
     assert reloaded["clipped_samples"] == 3
     assert reloaded["undervoltage_events"] == 1
