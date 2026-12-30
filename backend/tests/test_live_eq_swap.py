@@ -217,14 +217,14 @@ class _State:
 )
 @pytest.mark.asyncio
 async def test_route_uses_live_swap_and_falls_back(monkeypatch, result, restarts) -> None:
-    from app.api import routes
+    from app.api import web_eq
     from app.config import HydraConfig
 
-    monkeypatch.setattr(routes, "has_alsa_cdsp", lambda: True)
+    monkeypatch.setattr(web_eq, "has_alsa_cdsp", lambda: True)
     cfg = HydraConfig()
     cfg.volume.mode = "software"
     state = _State(result)
-    await routes._apply_eq_change_locked(state, cfg, True)
+    await web_eq._apply_eq_change_locked(state, cfg, True)
     assert state.pipeline.camilla.calls == 1
     assert state.restarts == restarts
     assert state.volume_applied == 1  # volume (un-mute) is always restored afterwards
@@ -232,12 +232,12 @@ async def test_route_uses_live_swap_and_falls_back(monkeypatch, result, restarts
 
 @pytest.mark.asyncio
 async def test_route_skips_live_swap_for_hardware_volume(monkeypatch) -> None:
-    from app.api import routes
+    from app.api import web_eq
     from app.config import HydraConfig
 
-    monkeypatch.setattr(routes, "has_alsa_cdsp", lambda: True)
+    monkeypatch.setattr(web_eq, "has_alsa_cdsp", lambda: True)
     cfg = HydraConfig()
     cfg.volume.mode = "hardware"
     state = _State(True)
-    await routes._apply_eq_change_locked(state, cfg, True)
+    await web_eq._apply_eq_change_locked(state, cfg, True)
     assert state.pipeline.camilla.calls == 0 and state.restarts == 1

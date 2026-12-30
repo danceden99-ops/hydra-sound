@@ -18,7 +18,7 @@ import dsp_systems as systems
 import numpy as np
 import pytest
 import yaml
-from app.api import routes
+from app.api import web_eq
 from app.audio import camilladsp as cdsp
 from app.audio import pipeline as pipe
 from app.config import ConfigStore, EQBand, EQPreset, RoomEQConfig
@@ -274,7 +274,7 @@ def test_an_unsafe_room_eq_is_not_taken_over(box, monkeypatch) -> None:
     )
     box.cfg.eq = _loud_eq()
     with pytest.raises(HTTPException) as err:
-        asyncio.run(routes._apply_eq_change_locked(state, box.cfg, True))
+        asyncio.run(web_eq._apply_eq_change_locked(state, box.cfg, True))
     assert err.value.status_code == 409 and "Main left is 9 dB over" in err.value.detail
     assert not box.store.get().eq.enabled and box.store.get().volume.current_volume == 33
     assert not json.loads(box.store.path.read_text())["outputs"][0]["eq_enabled"]

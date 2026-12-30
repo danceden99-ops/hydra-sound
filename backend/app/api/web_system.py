@@ -1,0 +1,417 @@
+"""Web addresses: version, updates, SSH, power, modules and the other box settings."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from app.api.layouts import hidden_features
+from app.api.web_common import _read_camilladsp_log_lines
+from app.audio.vban import REVIEWED_UPSTREAM_VERSION, UPSTREAM_REPO
+from app.config import (
+    HydraConfig,
+)
+from app.features import (
+    build_manifest,
+)
+from app.system.monitor import (
+    check_all_module_updates,
+    get_app_version_info,
+    get_module_update_status,
+    get_os_package_update_status,
+    get_pi_firmware_info,
+    get_pi_hardware_info,
+    get_ssh_status,
+    get_upstream_review_status,
+    install_github_release,
+    list_github_releases,
+    module_offered,
+    set_ssh_credentials,
+    set_ssh_enabled,
+    start_module_update,
+    start_os_package_update,
+    update_pi_firmware,
+)
+from app.system.speedtest import (
+    get_speed_test_status,
+    list_test_interfaces,
+    start_speed_test,
+)
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+router = APIRouter()
+logger = logging.getLogger("app.api.routes")
+
+
+class SystemPowerRequest(BaseModel):
+    action: str  # reboot | shutdown
+
+
+class InstallReleaseRequest(BaseModel):
+    tag: str
+
+
+@router.get("/ui/manifest")
+async def get_ui_manifest(request: Request) -> dict:
+    """Feature manifest: profile + hardware + enabled state, for the v2 navigation."""
+    return build_manifest(request.app.state.config_store.get(), hidden_features(request))
+
+
+@router.get("/system/version")
+async def get_system_version(request: Request) -> dict:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    return await get_app_version_info(
+        request.app.version, configured_repo=cfg.system.github_repo
+    )
+
+
+def camilladsp_log_lines() -> list[str]:
+    return _read_camilladsp_log_lines(limit=250)
+
+
+@router.get("/system/releases")
+async def get_system_releases(request: Request) -> list[dict]:
+    cfg: HydraConfig = request.app.state.config_store.get()
+    if not cfg.system.github_repo.strip():
+        return []
+    return await list_github_releases(cfg.system.github_repo)
+
+
+@router.post("/system/install-release")
+async def install_system_release(payload: InstallReleaseRequest, request: Request) -> dict:
+    import asyncio
+    import subprocess
+
+    cfg: HydraConfig = request.app.state.config_store.get()
+    repo = cfg.system.github_repo.strip()
+    if not repo:
+        raise HTTPException(status_code=400, detail="GitHub repository is not configured.")
+    # git fetch/checkout can take minutes (2 x 180 s timeout); run it off the event loop so the API,
+    # DBA heartbeat and WebSocket keep answering while a release installs.
+    res = await asyncio.to_thread(install_github_release, repo, payload.tag, cfg.system.install_profile)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Install failed"))
+
+    async def _delayed_restart() -> None:
+        await asyncio.sleep(0.5)
+        try:
+            await asyncio.to_thread(subprocess.Popen, ["systemctl", "restart", "hydrasound.service"])
+        except Exception:
+            pass
+
+    asyncio.create_task(_delayed_restart())
+    return res
+
+
+@router.get("/system/hardware")
+async def get_system_hardware() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_pi_hardware_info)
+
+
+@router.get("/system/firmware")
+async def get_system_firmware(refresh: bool = False) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_pi_firmware_info, refresh)
+
+
+@router.post("/system/firmware/update")
+async def update_system_firmware() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(update_pi_firmware)
+
+
+@router.post("/system/os-update")
+async def update_system_os() -> dict:
+    return start_os_package_update()
+
+
+@router.get("/system/os-update/status")
+async def get_system_os_update_status() -> dict:
+    return get_os_package_update_status()
+
+
+class SpeedTestRequest(BaseModel):
+    interface: str | None = None
+
+
+@router.get("/system/speedtest/interfaces")
+async def get_system_speedtest_interfaces() -> dict:
+    return list_test_interfaces()
+
+
+@router.post("/system/speedtest")
+async def run_system_speedtest(req: SpeedTestRequest | None = None) -> dict:
+    return await start_speed_test(req.interface if req else None)
+
+
+@router.get("/system/speedtest/status")
+async def get_system_speedtest_status() -> dict:
+    return get_speed_test_status()
+
+
+class SshToggleRequest(BaseModel):
+    enabled: bool
+
+
+class SshCredentialsRequest(BaseModel):
+    username: str
+    password: str
+
+
+@router.get("/system/ssh")
+async def get_system_ssh() -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(get_ssh_status)
+
+
+@router.post("/system/ssh/toggle")
+async def toggle_system_ssh(payload: SshToggleRequest) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(set_ssh_enabled, payload.enabled)
+
+
+@router.post("/system/ssh/credentials")
+async def set_system_ssh_credentials(payload: SshCredentialsRequest) -> dict:
+    import asyncio
+
+    return await asyncio.to_thread(set_ssh_credentials, payload.username, payload.password)
+
+
+@router.post("/system/power")
+async def system_power_action(payload: SystemPowerRequest, request: Request) -> dict:
+    import asyncio
+    import subprocess
+
+    if payload.action not in ("reboot", "shutdown"):
+        raise HTTPException(status_code=400, detail="Action must be 'reboot' or 'shutdown'")
+
+    cmd = ["systemctl", "reboot"] if payload.action == "reboot" else ["systemctl", "poweroff"]
+
+    # A log that is only in RAM goes to disk now, and once more when Hydra closes, with the last lines.
+    # A full or broken card must not stop the reboot: the user is told instead.
+    log_saved, handler = True, getattr(request.app.state, "log_handler", None)
+    logger.info("The user asked for a %s.", payload.action)
+    if handler is not None:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(handler.save_for_restart, camilladsp_log_lines()), timeout=10)
+        except (OSError, TimeoutError) as exc:
+            log_saved = False
+            logger.warning("The log could not be saved before the %s: %s", payload.action, exc)
+    request.app.state.powering_off = True
+
+    async def _delayed_power() -> None:
+        await asyncio.sleep(0.5)
+        try:
+            await asyncio.to_thread(subprocess.Popen, cmd)
+        except Exception:
+            request.app.state.powering_off = False
+
+    asyncio.create_task(_delayed_power())
+    return {"ok": True, "action": payload.action, "log_saved": log_saved}
+
+
+@router.get("/modules/updates")
+async def get_module_updates(request: Request) -> list[dict]:
+    state = request.app.state
+    return await check_all_module_updates(state.orchestrator.renderers, state.config_store.get())
+
+
+@router.get("/modules/vban-upstream")
+async def get_vban_upstream_status() -> dict:
+    """Is there a VBAN release newer than the one the built-in receiver was reviewed against?"""
+    return await get_upstream_review_status(UPSTREAM_REPO, REVIEWED_UPSTREAM_VERSION)
+
+
+@router.get("/modules/update/status")
+async def get_module_update_progress() -> dict:
+    return get_module_update_status()
+
+
+@router.post("/modules/{module_id}/update")
+async def trigger_module_update(module_id: str, request: Request) -> dict:
+    import asyncio
+
+    state = request.app.state
+    loop = asyncio.get_running_loop()
+
+    if not module_offered(state.config_store.get(), module_id):
+        raise HTTPException(status_code=404, detail="Not available in this install profile")
+    if module_id == "camilladsp":
+        state.pipeline.camilla.stop()
+
+        def _finish_camilla(_ok: bool) -> None:
+            async def _restore() -> None:
+                cur_cfg: HydraConfig = state.config_store.get()
+                state.orchestrator.start_enabled_renderers(cur_cfg)
+                await state.volume_controller.apply(cur_cfg.audio, cur_cfg.volume)
+
+            asyncio.run_coroutine_threadsafe(_restore(), loop)
+
+        return start_module_update(
+            "camilladsp",
+            "scripts/modules/update_camilladsp.sh",
+            display_name="CamillaDSP (64-bit DSP Engine)",
+            on_complete=_finish_camilla,
+        )
+
+    if module_id == "scarlett2":
+        return start_module_update(
+            "scarlett2",
+            "scripts/modules/update_scarlett2.sh",
+            display_name="Focusrite Scarlett2 CLI",
+        )
+
+    if module_id == "fcp":
+        return start_module_update(
+            "fcp",
+            "scripts/modules/update_fcp.sh",
+            display_name="Focusrite 4th Gen FCP (16i16 / 18i16 / 18i20)",
+        )
+
+    renderers = state.orchestrator.renderers
+    if module_id not in renderers:
+        raise HTTPException(status_code=404, detail="Unknown module")
+    adapter = renderers[module_id]
+    if adapter.meta.builtin:
+        raise HTTPException(
+            status_code=400, detail=f"{adapter.meta.display_name} is built in and has no separate update"
+        )
+    adapter.stop()
+
+    def _finish_renderer(_ok: bool) -> None:
+        cur_cfg: HydraConfig = state.config_store.get()
+        if adapter.is_enabled(cur_cfg) and not state.orchestrator.locked_by:
+            adapter.start(cur_cfg, state.orchestrator._current_alsa_device)
+
+    return start_module_update(
+        module_id,
+        adapter.meta.update_script,
+        display_name=adapter.meta.display_name,
+        on_complete=_finish_renderer,
+    )
+
+
+class OSOptimizationsRequest(BaseModel):
+    disable_wifi_bt: bool = False
+    zram_enabled: bool = False
+    headless_gpu_mem: bool = False
+
+
+@router.put("/system/os-optimizations")
+async def update_os_optimizations(payload: OSOptimizationsRequest, request: Request) -> dict:
+    from app.system.os_tuning import (
+        apply_headless_gpu_mem,
+        apply_wifi_bt_policy,
+        apply_zram_policy,
+        get_os_optimization_status,
+    )
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    wifi_res = await asyncio.to_thread(apply_wifi_bt_policy, payload.disable_wifi_bt)
+    zram_res = await asyncio.to_thread(apply_zram_policy, payload.zram_enabled)
+    gpu_res = await asyncio.to_thread(apply_headless_gpu_mem, payload.headless_gpu_mem)
+
+    if wifi_res.get("ok"):
+        cfg.system.disable_wifi_bt = payload.disable_wifi_bt
+    if zram_res.get("ok"):
+        cfg.system.zram_enabled = payload.zram_enabled
+    if gpu_res.get("ok"):
+        cfg.system.headless_gpu_mem = payload.headless_gpu_mem
+    state.config_store.save(cfg)
+
+    changes = (wifi_res.get("changes") or []) + (zram_res.get("changes") or []) + (gpu_res.get("changes") or [])
+    warnings = (wifi_res.get("warnings") or []) + (zram_res.get("warnings") or []) + (gpu_res.get("warnings") or [])
+    reboot_required = bool(gpu_res.get("reboot_required"))
+    logger.info("OS optimizations updated: %s (warnings=%s)", changes, warnings)
+    return {
+        "ok": wifi_res.get("ok", True) and zram_res.get("ok", True) and gpu_res.get("ok", True),
+        "os_optimizations": get_os_optimization_status(cfg),
+        "changes": changes,
+        "warnings": warnings,
+        "reboot_required": reboot_required,
+    }
+
+
+class HomeAssistantUpdateRequest(BaseModel):
+    enabled: bool = False
+    url: str = ""
+    token: str = ""
+    entity_prefix: str = "hydrasound"
+    push_interval_s: int = Field(default=10, ge=2, le=300)
+    verify_ssl: bool = True
+
+
+@router.get("/system/home-assistant")
+async def get_home_assistant_config(request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    pusher = getattr(state, "ha_pusher", None)
+    return {
+        "enabled": ha.enabled,
+        "url": ha.url,
+        "token_set": bool(ha.token),
+        "entity_prefix": ha.entity_prefix,
+        "push_interval_s": ha.push_interval_s,
+        "verify_ssl": ha.verify_ssl,
+        "status": pusher.get_status() if pusher else {},
+    }
+
+
+@router.put("/system/home-assistant")
+async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, request: Request) -> dict:
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    ha.enabled = payload.enabled
+    ha.url = payload.url.strip().rstrip("/")
+    if payload.token.strip():
+        ha.token = payload.token.strip()
+    ha.entity_prefix = payload.entity_prefix.strip() or "hydrasound"
+    ha.push_interval_s = payload.push_interval_s
+    ha.verify_ssl = payload.verify_ssl
+    state.config_store.save(cfg)
+
+    pusher = getattr(state, "ha_pusher", None)
+    if pusher:
+        pusher.trigger_now()
+    logger.info(
+        "Home Assistant config updated (enabled=%s, url=%s, prefix=%s).",
+        ha.enabled,
+        ha.url or "unset",
+        ha.entity_prefix,
+    )
+    return {
+        "ok": True,
+        "enabled": ha.enabled,
+        "url": ha.url,
+        "token_set": bool(ha.token),
+        "entity_prefix": ha.entity_prefix,
+        "push_interval_s": ha.push_interval_s,
+        "verify_ssl": ha.verify_ssl,
+    }
+
+
+@router.post("/system/home-assistant/test")
+async def test_home_assistant_push(request: Request) -> dict:
+    from app.network.home_assistant import test_home_assistant_connection
+
+    state = request.app.state
+    cfg: HydraConfig = state.config_store.get()
+    ha = cfg.home_assistant
+    conn = await test_home_assistant_connection(ha.url, ha.token, ha.verify_ssl)
+    if not conn.get("ok"):
+        return conn
+    pusher = getattr(state, "ha_pusher", None)
+    if pusher and ha.enabled:
+        push_res = await pusher.push_once(force=True)
+        return {**conn, "push": push_res}
+    return conn

@@ -279,17 +279,17 @@ def test_the_latency_test_runs_a_16i16_at_48_khz(wide) -> None:
 
 
 def test_a_line_input_that_loses_sound_is_reported(monkeypatch) -> None:
-    from app.api import routes
+    from app.api import web_sound
     from app.system.health import evaluate_health
 
     line = SimpleNamespace(active_mode="dsp_bridge", active_capture_rate=96000)
     state = SimpleNamespace(orchestrator=SimpleNamespace(renderers={"usb_input": line}))
     clock = [100.0]
-    monkeypatch.setattr(routes.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(routes, "_line_slow_since", None)
-    assert routes._line_rate(state, {"capture_rate": 47998}) is None  # may still be settling
+    monkeypatch.setattr(web_sound.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(web_sound, "_line_slow_since", None)
+    assert web_sound._line_rate(state, {"capture_rate": 47998}) is None  # may still be settling
     clock[0] += 6
-    slow = routes._line_rate(state, {"capture_rate": 47998})
+    slow = web_sound._line_rate(state, {"capture_rate": 47998})
     assert slow == {"is": 47998, "set": 96000}
     assert any("48.0 kHz instead of 96" in i["message"] for i in evaluate_health({"line_rate": slow}, {}, {})["issues"])
-    assert routes._line_rate(state, {"capture_rate": 96010}) is None
+    assert web_sound._line_rate(state, {"capture_rate": 96010}) is None

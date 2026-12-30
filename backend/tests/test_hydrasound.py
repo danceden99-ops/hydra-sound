@@ -624,8 +624,9 @@ def test_compute_max_boost_db_hits_high_q_center() -> None:
 def test_bit_depth_24_resolves_s24_4_rj_le_and_format_cache_clears(monkeypatch) -> None:
     from app.audio import alsa as alsa_mod
     from app.audio import camilladsp as cdsp_mod
+    from app.audio import camilladsp_levels as cdsp_levels
 
-    monkeypatch.setattr(cdsp_mod, "supported_camilla_formats", lambda dev: ("S24_4_RJ_LE", "S16_LE"))
+    monkeypatch.setattr(cdsp_levels, "supported_camilla_formats", lambda dev: ("S24_4_RJ_LE", "S16_LE"))
     assert cdsp_mod.bit_depth_to_alsa_format(24, "hw:1,0") == "S24_4_RJ_LE"
 
     alsa_mod._FORMAT_CACHE["hw:1,0"] = (999999999.0, "S32_LE")

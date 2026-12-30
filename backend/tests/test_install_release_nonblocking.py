@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
-from app.api import routes
+from app.api import web_system
 from app.main import app
 from fastapi.testclient import TestClient
 
@@ -19,7 +19,7 @@ def test_install_release_does_not_block_event_loop(monkeypatch):
         time.sleep(1.5)
         return {"ok": False, "error": "simulated"}
 
-    monkeypatch.setattr(routes, "install_github_release", slow_install)
+    monkeypatch.setattr(web_system, "install_github_release", slow_install)
     result = {}
 
     with TestClient(app) as client:

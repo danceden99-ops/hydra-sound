@@ -14,6 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from app.api import web_sound
 from app.audio.testtones import (
     MAX_TONE_FILES,
     ToneLibrary,
@@ -172,9 +173,8 @@ class FakeProc:
 def client(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.delenv("HYDRA_HARD_MAX_VOLUME", raising=False)
-    from app.api import routes
 
-    monkeypatch.setattr(routes, "_TONE_START_CHECK_S", 0)
+    monkeypatch.setattr(web_sound, "_TONE_START_CHECK_S", 0)
     with TestClient(app) as c:
         yield c
 

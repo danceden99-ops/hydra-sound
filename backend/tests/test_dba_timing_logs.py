@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
+from app.api import web_dba
 from app.audio.dba_pipeline import (
     build_rear_dba_camilladsp_config,
     rear_dsp_differences,
@@ -113,7 +114,6 @@ def test_mark_and_test_run_lines_reach_the_log(tmp_path, monkeypatch, caplog) ->
 
 def test_slave_profile_is_applied_to_running_audio(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("HYDRA_CONFIG_PATH", str(tmp_path / "config.json"))
-    from app.api import routes
     from app.main import app
     from fastapi.testclient import TestClient
 
@@ -127,7 +127,7 @@ def test_slave_profile_is_applied_to_running_audio(tmp_path, monkeypatch) -> Non
         cfg = client.app.state.config_store.get()
         cfg.system.node_role = "slave_dba"
         client.app.state.config_store.save(cfg)
-        monkeypatch.setattr(routes, "has_alsa_cdsp", lambda: True)
+        monkeypatch.setattr(web_dba, "has_alsa_cdsp", lambda: True)
         monkeypatch.setattr(client.app.state.pipeline.camilla, "apply_rear_dba_live", fake_apply)
         dba = cfg.dba.model_dump()
         dba["rear_delay_ms"] = 20.88

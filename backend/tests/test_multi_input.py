@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from app.api import routes
+from app.api import web_sound
 from app.audio import alsa, camilladsp, multichannel
 from app.config import AudioOutputConfig, HydraConfig, VolumeConfig
 from app.renderers.usb_input import first_channels
@@ -68,14 +68,14 @@ def test_cpu_reading_ignores_calls_milliseconds_apart(monkeypatch) -> None:
             return f"cpu  {total - idle} 0 0 {idle} 0\n"
 
     monkeypatch.setattr("builtins.open", lambda *_a, **_k: Stat())
-    monkeypatch.setattr(routes, "_proc_stat_prev", None)
-    monkeypatch.setattr(routes, "_cpu_last", None)
+    monkeypatch.setattr(web_sound, "_proc_stat_prev", None)
+    monkeypatch.setattr(web_sound, "_cpu_last", None)
     ticks.append((10_000, 9_000))
-    routes._read_private_cpu_percent()
+    web_sound._read_private_cpu_percent()
     ticks.append((20_000, 18_000))
-    assert routes._read_private_cpu_percent() == 10.0
+    assert web_sound._read_private_cpu_percent() == 10.0
     ticks.append((20_003, 18_000))  # three busy ticks right after: not "100 %"
-    assert routes._read_private_cpu_percent() == 10.0
+    assert web_sound._read_private_cpu_percent() == 10.0
 
 
 def test_latency_script_finds_the_delay() -> None:

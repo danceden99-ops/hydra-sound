@@ -5,7 +5,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import psutil
-from app.audio import camilladsp
+from app.audio import camilladsp_process as camilladsp
 
 
 def _proc(pid, name="camilladsp", cmdline=None, ppid=1):

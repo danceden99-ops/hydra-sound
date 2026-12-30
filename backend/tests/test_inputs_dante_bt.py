@@ -246,7 +246,7 @@ async def test_usb_input_priority_lock_blocks_streaming_sources(tmp_path: Path) 
 def test_api_capture_and_input_endpoints() -> None:
     with TestClient(app) as client:
         with patch(
-            "app.api.routes.list_capture_devices",
+            "app.api.web_sound.list_capture_devices",
             return_value=[
                 {
                     "alsa_device": "hw:CARD=AVIOUSB,DEV=0",

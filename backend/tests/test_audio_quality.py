@@ -17,6 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.audio import alsa as alsa_mod
 from app.audio import camilladsp as cdsp_mod
+from app.audio import camilladsp_levels as cdsp_levels
 from app.audio.camilladsp import (
     build_camilladsp_config,
     compute_dsp_headroom_gain_db,
@@ -65,8 +66,8 @@ Playback:
 def po100(monkeypatch):
     """Pretend hw:1,0 is a PO100 (S32_LE only)."""
     formats = alsa_mod.parse_camilla_formats(PO100_STREAM0)
-    monkeypatch.setattr(cdsp_mod, "supported_camilla_formats", lambda dev: formats)
-    monkeypatch.setattr(cdsp_mod, "select_best_pcm_format", lambda dev: formats[0])
+    monkeypatch.setattr(cdsp_levels, "supported_camilla_formats", lambda dev: formats)
+    monkeypatch.setattr(cdsp_levels, "select_best_pcm_format", lambda dev: formats[0])
     return formats
 
 
@@ -136,9 +137,9 @@ def test_stored_config_keeps_explicit_dither_off():
 
 
 def test_native_24bit_dac_still_gets_native_container(monkeypatch):
-    monkeypatch.setattr(cdsp_mod, "supported_camilla_formats", lambda dev: ("S24_3_LE", "S16_LE"))
+    monkeypatch.setattr(cdsp_levels, "supported_camilla_formats", lambda dev: ("S24_3_LE", "S16_LE"))
     assert cdsp_mod.bit_depth_to_alsa_format(24, "hw:2,0") == "S24_3_LE"
-    monkeypatch.setattr(cdsp_mod, "supported_camilla_formats", lambda dev: ("S32_LE", "S24_3_LE"))
+    monkeypatch.setattr(cdsp_levels, "supported_camilla_formats", lambda dev: ("S32_LE", "S24_3_LE"))
     assert cdsp_mod.bit_depth_to_alsa_format(24, "hw:2,0") == "S24_3_LE"
 
 
