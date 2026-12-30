@@ -272,6 +272,7 @@ class MonitorRequest(BaseModel):
     auto_restore: bool = True
     interval_s: int = Field(default=60, ge=10, le=3600)
     sample_rate: Literal[44100, 48000, 88200, 96000] = 96000
+    copy_to_1_2: bool | None = None  # None: leave as it is
 
 
 def _monitor_view(cfg: HydraConfig) -> dict:
@@ -297,8 +298,14 @@ async def put_equipment(body: MonitorRequest, request: Request) -> dict:
     cfg.equipment_monitor.auto_restore = body.auto_restore
     cfg.equipment_monitor.interval_s = body.interval_s
     cfg.equipment_monitor.sample_rate = body.sample_rate
+    was_copying = cfg.equipment_monitor.copy_to_1_2
+    if body.copy_to_1_2 is not None:
+        cfg.equipment_monitor.copy_to_1_2 = body.copy_to_1_2
     request.app.state.config_store.save(cfg)
     equipment.MONITOR.result = None
+    equipment.MONITOR.movie = equipment.master_in_movies(request.app.state)
+    if was_copying and not cfg.equipment_monitor.copy_to_1_2 and not equipment.test_running(request.app.state):
+        await equipment.MONITOR.copy_off()
     if body.enabled:
         await equipment.MONITOR.run_once(cfg, busy=equipment.test_running(request.app.state))
     return _monitor_view(cfg)

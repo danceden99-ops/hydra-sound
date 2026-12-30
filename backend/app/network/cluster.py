@@ -12,6 +12,7 @@ import time
 from typing import Any
 
 import httpx
+from app.audio.profiles import movie_profile
 from app.config import ClusterFollowerRecord, ConfigStore, HydraConfig
 from app.network.dba_discovery import get_node_uuid
 from app.network.output_status import describe_output, output_status
@@ -63,6 +64,7 @@ def build_self_summary(
         "available_profiles": profs,
         "active_profile_id": str(cfg.profiles.active_id or "") if cfg.profiles.enabled else "",
         "profiles_enabled": bool(cfg.profiles.enabled),
+        "movie_mode": movie_profile(cfg),  # the equipment-room box follows this
     }
 
 
@@ -337,6 +339,7 @@ class ClusterManager:
                             "ip": sender_ip,
                             "port": int(payload.get("port") or 8000),
                             "app_version": str(payload.get("app_version") or ""),
+                            "movie_mode": payload.get("movie_mode") is True,
                             "last_seen": now,
                         }
                     if is_new and self._store.get().cluster.role == "leader":

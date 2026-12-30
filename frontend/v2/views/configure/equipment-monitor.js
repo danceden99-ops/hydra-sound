@@ -35,6 +35,12 @@ export function mountMonitor(host) {
     const rate = h("select", { id: "monitor-rate", "aria-label": "Master's sample rate" }, [44100, 48000, 88200, 96000].map((r) => h("option", { value: r }, `${r / 1000} kHz`)));
     rate.value = cfg.sample_rate;
     rate.addEventListener("change", () => save({ ...cfg, sample_rate: Number(rate.value) }));
+    const copy = h("input", { type: "checkbox", id: "monitor-copy", checked: cfg.copy_to_1_2 });
+    copy.addEventListener("change", () => {
+      const sure = !copy.checked || window.confirm("Outputs 1 and 2 will play what outputs 3 and 4 play, in movie mode only. The front Output knob changes their level. Start with the amplifier on outputs 1 and 2 turned down. Continue?");
+      if (sure) save({ ...cfg, copy_to_1_2: copy.checked });
+      else copy.checked = false;
+    });
     const again = h("button", { class: "btn", type: "button", id: "monitor-check" }, "Check now");
     again.addEventListener("click", async () => {
       try {
@@ -67,6 +73,8 @@ export function mountMonitor(host) {
           h("div", {}, h("label", { class: "small" }, enabled, " Monitor the 16i16 on this box")),
           cfg.enabled ? h("div", {}, h("label", { class: "small" }, fix, " Put wrong settings back (outputs are off while it does)")) : null,
           cfg.enabled ? h("div", {}, h("label", { class: "small" }, "Master's sample rate ", rate)) : null,
+          cfg.enabled ? h("div", {}, h("label", { class: "small" }, copy, " Outputs 1 and 2 copy outputs 3 and 4 in movie mode (bass shakers); silent for music")) : null,
+          cfg.enabled && cfg.copy_to_1_2 && st ? h("p", { class: "muted small", id: "monitor-mode" }, st.movie ? "The Master is in movie mode: outputs 1 and 2 play." : "The Master is not in movie mode: outputs 1 and 2 are off.") : null,
           ...(cfg.enabled && st ? watchRows(st, levels) : []),
           cfg.enabled ? h("div", { class: "btnrow" }, again) : null
         )

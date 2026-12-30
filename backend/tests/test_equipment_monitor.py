@@ -142,3 +142,73 @@ def test_api(monkeypatch, tmp_path, profile, code):
         assert client.get("/api/v2/equipment").status_code == code
         ready = client.get("/api/confidence/follower/ready")
         assert ready.status_code == (404 if profile == "lite" else 200)
+
+
+def _ones(unit):
+    return [unit.c[f"Analogue {n} Playback Enum"] for n in (1, 2)]
+
+
+def test_outputs_1_and_2_copy_3_and_4_in_movie_mode_only(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    cfg = _cfg(copy_to_1_2=True)
+    assert equipment.check(cfg, fix=True)["ok"]
+    assert _ones(unit) == ["Off", "Off"]
+    unit.writes.clear()
+    res = equipment.check(cfg, fix=True, movie=True)
+    assert res["ok"] and res["restored"] == []
+    assert _ones(unit) == ["ADAT 1", "ADAT 2"]
+    assert unit.c["Main Group Output 1 Source Playback Enum"] == unit.c["Alt Group Output 1 Source Playback Enum"] == "ADAT 1"
+    assert all(n in equipment.copy_outputs(unit.c) for n, _ in unit.writes)  # 3 and 4 are not touched
+    assert equipment.check(cfg, fix=False)["ok"]  # back to music, also with auto restore off
+    assert _ones(unit) == ["Off", "Off"]
+
+
+def test_no_copy_unless_asked_for(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    assert equipment.check(_cfg(), fix=True, movie=True)["ok"]
+    assert _ones(unit) == ["Off", "Off"]
+
+
+def test_no_copy_while_another_setting_is_wrong_and_not_put_back(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    assert not equipment.check(_cfg(copy_to_1_2=True), fix=False, movie=True)["ok"]
+    assert not unit.writes
+
+
+def test_movie_mode_is_what_the_master_said_lately():
+    class Cluster:
+        found = None
+
+        def current_leader(self):
+            return self.found
+
+    state = type("S", (), {"cluster_manager": Cluster()})()
+    assert not equipment.master_in_movies(state, now=100)
+    state.cluster_manager.found = {"movie_mode": True, "last_seen": 90}
+    assert equipment.master_in_movies(state, now=100)
+    assert not equipment.master_in_movies(state, now=106)
+
+
+def test_the_master_says_when_it_is_in_movie_mode():
+    from app.network.cluster import build_self_summary
+
+    cfg = HydraConfig()
+    cfg.profiles.enabled, cfg.profiles.active_id = True, "home_theater"
+    assert build_self_summary(cfg)["movie_mode"] is True
+    cfg.profiles.active_id = cfg.profiles.default_id
+    assert build_self_summary(cfg)["movie_mode"] is False
+
+
+def test_switching_the_copy_off_silences_1_and_2_without_auto_restore(monkeypatch, tmp_path):
+    unit = Unit(monkeypatch, tmp_path)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"system": {"install_profile": "full"}}))
+    monkeypatch.setenv("HYDRA_CONFIG_PATH", str(path))
+    monkeypatch.setattr(equipment, "MONITOR", equipment.Monitor())
+    monkeypatch.setattr(equipment, "master_in_movies", lambda state: True)
+    body = {"enabled": True, "auto_restore": True, "copy_to_1_2": True}
+    with TestClient(app) as client:
+        assert client.put("/api/v2/equipment", json=body).json()["config"]["copy_to_1_2"]
+        assert _ones(unit) == ["ADAT 1", "ADAT 2"]
+        client.put("/api/v2/equipment", json={**body, "auto_restore": False, "copy_to_1_2": False})
+        assert _ones(unit) == ["Off", "Off"]

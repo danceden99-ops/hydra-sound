@@ -234,6 +234,12 @@ def _eq_label(cfg: HydraConfig, enabled: bool, preset_id: str | None) -> str:
     return f"'{p.name}'{fir}"
 
 
+def movie_profile(cfg: HydraConfig) -> bool:
+    pc = cfg.profiles
+    movies = (set(pc.input_map.values()) | {"home_theater"}) - {pc.default_id}
+    return pc.enabled and pc.active_id in movies
+
+
 def fixed_level(cfg: HydraConfig) -> int | None:
     """The volume (percent) in force now because the active profile fixes it, else None."""
     pc = cfg.profiles

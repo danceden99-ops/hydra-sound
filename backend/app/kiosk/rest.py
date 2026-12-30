@@ -23,6 +23,7 @@ import logging
 import time
 from datetime import datetime
 
+from app.audio.profiles import movie_profile
 from app.config import HydraConfig
 from app.kiosk import source, status
 from app.kiosk.supervisor import _hdmi_audio_plays
@@ -36,12 +37,6 @@ FOLLOWER_IDLE_S = 60.0
 BROWSING_S = 60.0  # the web page reports use at most every 30 seconds
 LONG_AGO = 10**9
 SETTINGS = ("status_display", "screen_sleep", "screen_dim_look", "screen_dim_backlight", "screen_backlight")
-
-
-def movie_profile(cfg: HydraConfig) -> bool:
-    pc = cfg.profiles
-    movies = (set(pc.input_map.values()) | {"home_theater"}) - {pc.default_id}
-    return pc.enabled and pc.active_id in movies
 
 
 def settings_mark(cfg: HydraConfig) -> str:

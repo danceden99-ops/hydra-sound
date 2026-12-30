@@ -579,6 +579,9 @@ class EquipmentMonitorConfig(BaseModel):
     interval_s: int = Field(default=60, ge=10, le=3600)
     # The Master's output rate: what ADAT carries depends on it, so the unit is kept at the same one.
     sample_rate: Literal[44100, 48000, 88200, 96000] = 96000
+    # Play what outputs 3 and 4 play on outputs 1 and 2 too (bass shakers), only while the Master is
+    # in a movie profile.
+    copy_to_1_2: bool = False
     # Input gains and output levels the user pressed "Remember" for: ALSA control -> value.
     levels: dict[str, str] = Field(default_factory=dict, max_length=32)
 
