@@ -1,7 +1,7 @@
 // Configure -> Remote & HA: the IR remote and the Home Assistant push. Settings go through
 // the Apply bar; learning keys and the connection test are live actions.
 
-import { get, post } from "../../core/api.js";
+import { get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { block, number, secret, select, text, toggle } from "../../core/forms.js";
 import { value } from "../../core/pending.js";
@@ -95,7 +95,7 @@ function haBlock() {
       toggle("@home_assistant.enabled", "Push status to Home Assistant"),
       text("@home_assistant.url", "URL", { hint: "For example http://homeassistant.local:8123" }),
       secret("@home_assistant.token", "Long-lived access token"),
-      h("div", { class: "field" }, h("button", { class: "btn", type: "button", id: "ha-test" }, "Test connection"), h("p", { class: "muted small", id: "ha-test-out", "aria-live": "polite" }, "Tests the saved settings."), h("p", { class: "muted small", id: "ha-status" })),
+      h("div", { class: "field" }, h("button", { class: "btn", type: "button", id: "ha-test" }, "Test connection"), h("div", { class: "small", id: "ha-test-out", "aria-live": "polite" }, h("span", { class: "muted" }, "Tests the saved REST and MQTT settings.")), h("p", { class: "muted small", id: "ha-status" })),
     ],
     advanced: [
       text("@home_assistant.entity_prefix", "Entity prefix", { advanced: true }),
@@ -105,6 +105,25 @@ function haBlock() {
       text("@home_assistant.mqtt_host", "MQTT broker host", { hint: "For example 192.168.121.122", advanced: true }),
       number("@home_assistant.mqtt_port", "MQTT port", { min: 1, max: 65535, advanced: true }),
       text("@home_assistant.mqtt_user", "MQTT username", { advanced: true }),
+      h(
+        "div",
+        { class: "field", dataset: { advanced: "1" } },
+        h("label", { class: "field-label", for: "ha-mqtt-pass" }, "MQTT password"),
+        h(
+          "div",
+          { class: "buttons", style: "margin-top:4px" },
+          h("input", {
+            type: "password",
+            id: "ha-mqtt-pass",
+            autocomplete: "new-password",
+            placeholder: "Saved in secrets.json (mode 0600)",
+            style: "flex:1;min-width:180px",
+          }),
+          h("button", { class: "btn", type: "button", id: "ha-mqtt-pass-save" }, "Save password"),
+          h("button", { class: "btn", type: "button", id: "ha-mqtt-pass-clear" }, "Clear")
+        ),
+        h("p", { class: "muted small", id: "ha-mqtt-pass-msg", "aria-live": "polite" }, "Stored in secrets.json (excluded from backups).")
+      ),
       toggle("@home_assistant.mqtt_tls", "MQTT TLS", { advanced: true }),
       text("@home_assistant.mqtt_discovery_prefix", "MQTT discovery prefix", { advanced: true }),
     ],
@@ -121,21 +140,92 @@ export function mount(el) {
   function build(target = blocks) {
     clear(target, featureAvailable("ir") ? irBlock() : null, featureAvailable("home_assistant") ? haBlock() : null);
     if (!target.children.length) clear(target, h("p", { class: "note" }, "Nothing here is available in this install profile."));
+    target.querySelector("#ha-mqtt-pass-save")?.addEventListener("click", async () => {
+      const inp = blocks.querySelector("#ha-mqtt-pass");
+      const msg = blocks.querySelector("#ha-mqtt-pass-msg");
+      const pw = inp?.value || "";
+      if (!pw) {
+        if (msg) msg.textContent = "Enter a password first (or click Clear to remove).";
+        return;
+      }
+      try {
+        await put("/api/system/home-assistant/mqtt-password", { mqtt_password: pw });
+        inp.value = "";
+        if (msg) msg.textContent = "MQTT password saved in secrets.json.";
+        toast("MQTT password saved.", "ok");
+        await loadHa();
+      } catch (err) {
+        if (msg) msg.textContent = `Failed to save password: ${err.message}`;
+        toast(err.message, "error");
+      }
+    });
+    target.querySelector("#ha-mqtt-pass-clear")?.addEventListener("click", async () => {
+      const inp = blocks.querySelector("#ha-mqtt-pass");
+      const msg = blocks.querySelector("#ha-mqtt-pass-msg");
+      try {
+        await put("/api/system/home-assistant/mqtt-password", { mqtt_password: "" });
+        if (inp) inp.value = "";
+        if (msg) msg.textContent = "MQTT password cleared.";
+        toast("MQTT password cleared.", "ok");
+        await loadHa();
+      } catch (err) {
+        if (msg) msg.textContent = `Failed to clear password: ${err.message}`;
+        toast(err.message, "error");
+      }
+    });
     target.querySelector("#ha-test")?.addEventListener("click", async () => {
       const out = blocks.querySelector("#ha-test-out");
-      out.textContent = "Testing\u2026";
+      clear(out, h("span", { class: "muted" }, "Testing\u2026"));
+      const row = (label, r) => {
+        if (!r) return null;
+        if (r.skipped) {
+          return h("div", { style: "margin-top:4px" }, h("span", { class: "badge" }, `${label}: Skipped`), " ", h("span", { class: "muted" }, r.message || ""));
+        }
+        const ok = Boolean(r.ok);
+        return h(
+          "div",
+          { style: "margin-top:4px" },
+          h("span", { class: `badge ${ok ? "good" : "bad"}` }, `${label}: ${ok ? "Good" : "Fail"}`),
+          " ",
+          r.message || r.error || (ok ? "Connected" : "No answer")
+        );
+      };
       try {
         const res = await post("/api/system/home-assistant/test");
-        out.textContent = res.ok ? `Connected${res.message ? `: ${res.message}` : ""}${res.push ? " and pushed." : "."}` : `Failed: ${res.error || res.message || "no answer"}`;
+        if (res.rest || res.mqtt) {
+          clear(out, row("REST", res.rest), row("MQTT", res.mqtt));
+        } else {
+          clear(
+            out,
+            h("span", { class: `badge ${res.ok ? "good" : "bad"}` }, res.ok ? "Good" : "Fail"),
+            " ",
+            res.ok ? `${res.message || "Connected"}${res.push ? " and pushed." : "."}` : (res.error || res.message || "no answer")
+          );
+        }
+        await loadHa();
       } catch (err) {
-        out.textContent = `Failed: ${err.message}`;
+        clear(out, h("span", { class: "badge bad" }, "Fail"), " ", err.message);
       }
     });
   }
 
   function paintHa() {
+    const inp = blocks.querySelector("#ha-mqtt-pass");
+    if (inp && haStatus) {
+      inp.placeholder = haStatus.mqtt_password_set ? "Saved (enter new to replace)" : "Enter MQTT password";
+    }
     const out = blocks.querySelector("#ha-status");
-    if (out) out.textContent = kv(haStatus?.status);
+    if (!out) return;
+    const parts = [];
+    const restText = kv(haStatus?.status);
+    if (restText) parts.push(`REST: ${restText}`);
+    const mq = haStatus?.mqtt_status;
+    if (mq && (haStatus?.mqtt_host || mq.last_push_ok || mq.last_error)) {
+      if (mq.last_push_ok) parts.push("MQTT: Good (connected)");
+      else if (mq.last_error) parts.push(`MQTT: Fail (${mq.last_error})`);
+      else if (haStatus?.mqtt_enabled) parts.push("MQTT: Waiting for first push");
+    }
+    out.textContent = parts.join(" \u00b7 ");
   }
 
   function buildLearn(target = learn) {

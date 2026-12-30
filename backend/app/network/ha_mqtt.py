@@ -65,6 +65,63 @@ def _disconnect_packet() -> bytes:
     return b"\xe0\x00"
 
 
+def _connack_error(code: int) -> str:
+    reasons = {
+        1: "unacceptable MQTT protocol version",
+        2: "client identifier rejected",
+        3: "MQTT server unavailable",
+        4: "bad username or password",
+        5: "not authorized",
+    }
+    label = reasons.get(code, "broker rejected connection")
+    return f"MQTT CONNACK rejected: {label} (code={code})"
+
+
+def test_mqtt_connection(
+    host: str,
+    port: int,
+    *,
+    username: str = "",
+    password: str = "",
+    use_tls: bool = False,
+    client_id: str = "hydrasound-test",
+    timeout: float = 5.0,
+) -> dict[str, Any]:
+    """Perform a real MQTT 3.1.1 CONNECT/CONNACK handshake and return a good/fail dict."""
+    target = (host or "").strip()
+    if not target:
+        return {"ok": False, "error": "MQTT broker host is not set."}
+    raw_sock: socket.socket | None = None
+    sock: socket.socket | None = None
+    try:
+        raw_sock = socket.create_connection((target, int(port)), timeout=timeout)
+        sock = raw_sock
+        if use_tls:
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(raw_sock, server_hostname=target)
+        sock.sendall(_connect_packet(client_id, username=username, password=password))
+        connack = sock.recv(4)
+        if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0x00:
+            code = connack[3] if len(connack) >= 4 else -1
+            return {"ok": False, "error": _connack_error(code)}
+        sock.sendall(_disconnect_packet())
+        tls_note = " (TLS)" if use_tls else ""
+        return {"ok": True, "message": f"Connected to {target}:{int(port)}{tls_note}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        elif raw_sock is not None:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+
+
 def publish_batch(
     host: str,
     port: int,
@@ -90,7 +147,7 @@ def publish_batch(
         connack = sock.recv(4)
         if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0x00:
             code = connack[3] if len(connack) >= 4 else -1
-            raise OSError(f"MQTT CONNACK rejected (code={code})")
+            raise OSError(_connack_error(code))
         for topic, payload, retain in messages:
             sock.sendall(_publish_packet(topic, payload, retain=retain))
         sock.sendall(_disconnect_packet())

@@ -15,6 +15,7 @@ from app.network.ha_mqtt import (
     build_discovery_messages,
     build_state_messages,
     publish_batch,
+    test_mqtt_connection,
 )
 
 
@@ -131,3 +132,59 @@ def test_publish_batch_rejected_connack() -> None:
     with pytest.raises(OSError, match="code=5"):
         publish_batch("127.0.0.1", port, [("t", "v", False)])
     t.join(timeout=2)
+
+
+def test_mqtt_connection_status() -> None:
+    assert test_mqtt_connection("", 1883)["ok"] is False
+
+    # Loopback broker accepting connection
+    ready = threading.Event()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    server.listen(1)
+
+    def serve_ok() -> None:
+        ready.set()
+        conn, _ = server.accept()
+        try:
+            conn.recv(1024)
+            conn.sendall(b"\x20\x02\x00\x00")
+            conn.recv(16)
+        finally:
+            conn.close()
+            server.close()
+
+    t = threading.Thread(target=serve_ok, daemon=True)
+    t.start()
+    ready.wait(timeout=2)
+    res = test_mqtt_connection("127.0.0.1", port, username="u", password="p")
+    t.join(timeout=2)
+    assert res["ok"] is True
+    assert f"127.0.0.1:{port}" in res["message"]
+
+    # Loopback broker rejecting connection (code=5: not authorized)
+    ready2 = threading.Event()
+    server2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server2.bind(("127.0.0.1", 0))
+    port2 = server2.getsockname()[1]
+    server2.listen(1)
+
+    def serve_fail() -> None:
+        ready2.set()
+        conn, _ = server2.accept()
+        try:
+            conn.recv(1024)
+            conn.sendall(b"\x20\x02\x00\x05")
+        finally:
+            conn.close()
+            server2.close()
+
+    t2 = threading.Thread(target=serve_fail, daemon=True)
+    t2.start()
+    ready2.wait(timeout=2)
+    fail = test_mqtt_connection("127.0.0.1", port2)
+    t2.join(timeout=2)
+    assert fail["ok"] is False
+    assert "not authorized" in fail["error"]
+    assert "code=5" in fail["error"]

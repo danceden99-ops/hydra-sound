@@ -41,8 +41,11 @@ export function mount(el) {
   let last = null;
   let loop = null; // what loop tests are possible, looked up before each run
   const loopBox = h("div", {});
+  const dspMsg = h("div", { id: "dsp-inline-result", "aria-live": "polite" });
   let looked = false;
   let stepDrawn = "";
+  let wasRunningDsp = false;
+  let dspStartError = "";
   const picked = new Set(["live", "rates"]);
 
   async function findLoop() {
@@ -119,6 +122,62 @@ export function mount(el) {
     );
   }
 
+  function drawDspMsg(data) {
+    if (dspStartError) {
+      clear(dspMsg, h("p", { class: "note bad", style: "margin-top:8px" }, `Audio Path Check failed to start: ${dspStartError}`));
+      return;
+    }
+    if (data.running && data.test === "dsp") {
+      clear(dspMsg, h("p", { class: "note", style: "margin-top:8px" }, `Running Audio Path Check\u2026 ${data.message || ""}`));
+      return;
+    }
+    const r = data.result;
+    if (!r || r.test !== "dsp") {
+      clear(dspMsg);
+      return;
+    }
+    const bad = (r.checks || []).filter((c) => c.grade === "fail");
+    const warns = (r.checks || []).filter((c) => c.grade === "warn");
+    if (r.grade === "fail" || !r.ok) {
+      const reasons = bad.length
+        ? bad.slice(0, 5).map((c) => `${c.name}: ${c.text}`)
+        : [];
+      clear(
+        dspMsg,
+        h(
+          "div",
+          { class: "note bad", style: "margin-top:8px" },
+          h("strong", {}, "Audio Path Check failed: "),
+          r.summary || "One or more checks failed. See the details below.",
+          reasons.length ? h("ul", { style: "margin:4px 0 0 18px;padding:0" }, reasons.map((t) => h("li", {}, t))) : null,
+          bad.length > 5 ? h("div", { class: "small" }, `...and ${bad.length - 5} more failed check(s) in Last result below.`) : null
+        )
+      );
+    } else if (r.grade === "warn") {
+      const reasons = warns.slice(0, 5).map((c) => `${c.name}: ${c.text}`);
+      clear(
+        dspMsg,
+        h(
+          "div",
+          { class: "note warn", style: "margin-top:8px" },
+          h("strong", {}, "Audio Path Check passed with warnings: "),
+          r.summary || "Review the warnings below.",
+          reasons.length ? h("ul", { style: "margin:4px 0 0 18px;padding:0" }, reasons.map((t) => h("li", {}, t))) : null
+        )
+      );
+    } else {
+      clear(
+        dspMsg,
+        h(
+          "div",
+          { class: "note good", style: "margin-top:8px" },
+          h("strong", {}, "Audio Path Check succeeded: "),
+          r.summary || `All ${(r.checks || []).length} checks passed.`
+        )
+      );
+    }
+  }
+
   function dspBlock(data) {
     const t = TESTS.dsp;
     const unit = h("select", { "aria-label": "Unit to check", id: "dsp-unit" }, h("option", { value: "" }, "This unit"), data.units.map((u) => h("option", { value: u.ip }, `${u.name} (${u.ip})`)));
@@ -129,9 +188,17 @@ export function mount(el) {
         type: "button",
         id: "start-dsp",
         disabled: data.running,
-        onclick: () => {
+        onclick: async () => {
           start.disabled = true;
-          call("/api/confidence/start", { test: "dsp", address: unit.value });
+          dspStartError = "";
+          clear(dspMsg, h("p", { class: "note", style: "margin-top:8px" }, "Starting Audio Path Check\u2026"));
+          try {
+            await post("/api/confidence/start", { test: "dsp", address: unit.value });
+          } catch (err) {
+            dspStartError = err.message;
+            toast(`Audio Path Check failed to start: ${err.message}`, "error");
+          }
+          await load();
         },
       },
       "Run check"
@@ -140,7 +207,7 @@ export function mount(el) {
       "section",
       { class: "block", id: "block-confidence-dsp" },
       h("header", {}, h("h3", {}, t.title)),
-      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), h("div", { class: "buttons" }, data.units.length ? unit : null, start))
+      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), h("div", { class: "buttons" }, data.units.length ? unit : null, start), dspMsg)
     );
   }
 
@@ -280,6 +347,15 @@ export function mount(el) {
     if (data.running) looked = false; // a run can change what is possible
     else if (!looked) findLoop();
     const r = data.result;
+    if (data.running && data.test === "dsp") {
+      wasRunningDsp = true;
+    } else if (wasRunningDsp && !data.running && r && r.test === "dsp") {
+      wasRunningDsp = false;
+      if (r.grade === "fail" || !r.ok) toast(`Audio Path Check failed: ${r.summary || "see details"}`, "error");
+      else if (r.grade === "warn") toast(`Audio Path Check warning: ${r.summary || "see details"}`, "warn");
+      else toast(`Audio Path Check succeeded: ${r.summary || "all checks passed."}`, "ok");
+    }
+    drawDspMsg(data);
     const done = Math.floor(data.elapsed / 60);
     const timed = data.seconds > 0;
     const [tone, word] = (r && GRADES[r.grade]) || (r && r.ok ? ["good", "Passed"] : ["bad", "Failed"]);

@@ -71,6 +71,28 @@ async def set_link(body: LinkRequest, request: Request) -> dict:
     return _do(request, "configure", enabled=body.enabled, url=body.url)
 
 
+@router.post("/check")
+async def check_link(body: LinkRequest) -> dict:
+    """Probe the given REW API address (read-only) and return whether REW responded."""
+    from app.audio.rew_client import REWClient, normalize_rew_base_url
+
+    raw = (body.url or "").strip()
+    if not raw:
+        return {"ok": False, "url": "", "error": "Enter the IP address of the PC running REW."}
+    try:
+        base = normalize_rew_base_url(raw)
+    except ValueError as exc:
+        return {"ok": False, "url": raw, "error": str(exc)}
+    alive = await REWClient(base, timeout=3.0).is_alive()
+    if alive:
+        return {"ok": True, "url": base, "message": f"Connected to REW API at {base}."}
+    return {
+        "ok": False,
+        "url": base,
+        "error": f"No REW server responded at {base}. Check the IP address, confirm REW is open with its API started (-api -host 0.0.0.0), and check the firewall for port 4735.",
+    }
+
+
 @router.put("/next")
 async def set_next(body: LabelRequest, request: Request) -> dict:
     """What the next sweep will measure, and where the microphone is."""

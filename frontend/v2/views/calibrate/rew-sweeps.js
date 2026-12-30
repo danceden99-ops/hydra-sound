@@ -27,6 +27,8 @@ export function mount(el) {
   const nextMap = roomPicker({ id: "rl-next-map", onChange: (change) => saveNext(change) });
 
   const top = h("div", { id: "rl-top" });
+  const checkNote = h("div", { id: "rl-check", "aria-live": "polite" });
+  let checkSeq = 0;
   const guide = h("div", { id: "rl-guide" });
   const next = h("div", { id: "rl-next" });
   const align = h("div", { id: "rl-align" });
@@ -134,21 +136,54 @@ export function mount(el) {
 
   // ------------------------------------------------------------------ on, off and the address
 
+  async function checkRewUrl(raw, { quietOk = false } = {}) {
+    const addr = (raw || "").trim();
+    const mySeq = ++checkSeq;
+    if (!addr) {
+      clear(checkNote);
+      return;
+    }
+    clear(checkNote, h("p", { class: "note small" }, `Checking REW at ${addr}\u2026`));
+    try {
+      const res = await post(`${LINK}/check`, { url: addr });
+      if (!alive || mySeq !== checkSeq) return;
+      if (res.ok) {
+        clear(checkNote, h("p", { class: "note small good" }, res.message || `Connected to REW at ${res.url || addr}.`));
+        if (!quietOk) toast(res.message || "Connected to REW.", "ok");
+      } else {
+        const msg = res.error || `No REW server responded at ${res.url || addr}.`;
+        clear(checkNote, h("p", { class: "note small bad" }, msg));
+        toast(msg, "error");
+      }
+    } catch (err) {
+      if (!alive || mySeq !== checkSeq) return;
+      const msg = errText(err);
+      clear(checkNote, h("p", { class: "note small bad" }, `Could not check REW: ${msg}`));
+      toast(`Could not check REW: ${msg}`, "error");
+    }
+  }
+
   function drawTop() {
     const url = h("input", { type: "text", id: "rl-url", value: view.url || loadRewUrl(), placeholder: "e.g. 192.168.1.50", "aria-label": "Address of the PC that runs REW" });
+    const testBtn = h("button", { class: "btn", type: "button", id: "rl-test", onclick: () => checkRewUrl(url.value) }, "Test REW");
     const box = h("input", {
       type: "checkbox",
       id: "rl-on",
       checked: view.enabled,
       onchange: (e) => {
-        saveRewUrl(url.value.trim());
-        send(() => put(LINK, { enabled: e.target.checked, url: url.value.trim() }));
+        const addr = url.value.trim();
+        saveRewUrl(addr);
+        send(() => put(LINK, { enabled: e.target.checked, url: addr }));
+        if (e.target.checked && addr) checkRewUrl(addr, { quietOk: true });
       },
     });
     const status = { off: "Off. Hydra leaves REW alone.", connecting: "Connecting\u2026", connected: "Connected to REW.", lost: view.error }[view.state];
     url.onchange = () => {
-      saveRewUrl(url.value.trim());
-      if (view.enabled || view.url) send(() => put(LINK, { url: url.value.trim() }));
+      const addr = url.value.trim();
+      saveRewUrl(addr);
+      if (view.enabled || view.url) send(() => put(LINK, { url: addr }));
+      if (addr) checkRewUrl(addr, { quietOk: true });
+      else clear(checkNote);
     };
     return h(
       "section",
@@ -157,8 +192,9 @@ export function mount(el) {
         "div",
         { class: "fields" },
         h("label", { class: "field" }, h("span", { class: "field-label" }, "Follow REW"), h("span", { class: "switch" }, box, h("span", { class: "slider" })), h("small", { class: "muted" }, "Switch it off when you use REW for something else.")),
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "Address of the REW PC"), url)
+        h("div", { class: "field" }, h("label", { class: "field-label", for: "rl-url" }, "Address of the REW PC"), h("div", { class: "buttons", style: "margin-top:0" }, url, testBtn))
       ),
+      checkNote,
       h("p", { class: `note small ${view.state === "connected" ? "good" : view.state === "lost" ? "warn" : ""}`, id: "rl-status", role: "status" }, status),
       view.state === "lost" || view.state === "off"
         ? h("details", { id: "rl-help" }, h("summary", {}, "How to open REW for Hydra"), h("p", {}, "Close REW, then start it on its PC like this, so that other devices on your network can reach it:"), h("pre", { class: "code" }, "\"C:\\Program Files\\REW\\roomeqwizard.exe\" -api -host \"0.0.0.0\""), h("p", { class: "muted small" }, "REW\u2019s API has no password. In the Windows firewall, allow port 4735 for this box only."))

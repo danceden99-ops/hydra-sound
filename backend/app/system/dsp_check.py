@@ -363,12 +363,17 @@ class DspCheck:
         ms = (at if at < n // 2 else at - n) * step
         ratio = left * np.exp(2j * np.pi * g.f * ms / 1000) * sign
         weight = np.abs(left[near])
-        phase = np.angle(ratio[near] / np.sum(ratio[near]) * abs(np.sum(ratio[near])))
-        w = 2 * np.pi * g.f[near] / 1000
-        base = np.average(w, weights=weight)
-        spread = np.average((w - base) ** 2, weights=weight)
-        ms -= float(np.average((w - base) * phase, weights=weight) / spread) if spread > 0 else 0.0
-        gain = float(np.sum(np.abs(h[use]) * size[use]) / np.sum(size[use] ** 2))
+        total = np.sum(ratio[near])
+        if abs(total) > 0 and float(np.sum(weight)) > 0:
+            phase = np.angle(ratio[near] / total * abs(total))
+            w = 2 * np.pi * g.f[near] / 1000
+            base = np.average(w, weights=weight)
+            spread = np.average((w - base) ** 2, weights=weight)
+            ms -= float(np.average((w - base) * phase, weights=weight) / spread) if spread > 0 else 0.0
+        denom = float(np.sum(size[use] ** 2))
+        gain = float(np.sum(np.abs(h[use]) * size[use]) / denom) if denom > 0 else 0.0
+        if gain <= 0:
+            return {"out": o, "side": side, "gain_db": -200.0, "sign": sign, "ms": float(ms), "off_db": 0.0, "off_hz": 0.0, "over_db": 0.0, "over_hz": 0.0}
         # With 16 bits, or a very low maximum volume, the output's own noise shows. Where each frequency stands far
         # above it, each is compared by itself. Where hardly any does, they are compared as averages over their
         # neighbours, which the noise does not move: down to one frequency there would be nothing left to check.

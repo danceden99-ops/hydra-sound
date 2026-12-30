@@ -441,18 +441,95 @@ async def update_home_assistant_config(payload: HomeAssistantUpdateRequest, requ
     }
 
 
+class MqttPasswordRequest(BaseModel):
+    mqtt_password: str = ""
+
+
+@router.put("/system/home-assistant/mqtt-password")
+async def update_home_assistant_mqtt_password(payload: MqttPasswordRequest, request: Request) -> dict:
+    from app.network.ha_mqtt import MQTT_PASSWORD_KEY
+    from app.system.secrets import get_secret, set_secret
+
+    state = request.app.state
+    config_dir = state.config_store.path.parent
+    set_secret(config_dir, MQTT_PASSWORD_KEY, payload.mqtt_password)
+    if payload.mqtt_password:
+        logger.info("[ha_mqtt] MQTT password updated in secrets.json.")
+    else:
+        logger.info("[ha_mqtt] MQTT password cleared from secrets.json.")
+    mqtt_pusher = getattr(state, "ha_mqtt_pusher", None)
+    if mqtt_pusher:
+        mqtt_pusher.reset_discovery()
+    return {"ok": True, "mqtt_password_set": bool(get_secret(config_dir, MQTT_PASSWORD_KEY))}
+
+
 @router.post("/system/home-assistant/test")
 async def test_home_assistant_push(request: Request) -> dict:
-    from app.network.home_assistant import test_home_assistant_connection
+    import asyncio
+
+    from app.network.ha_mqtt import MQTT_PASSWORD_KEY, test_mqtt_connection
+    from app.network.home_assistant import (
+        sanitize_entity_prefix,
+        test_home_assistant_connection,
+    )
+    from app.system.secrets import get_secret
 
     state = request.app.state
     cfg: HydraConfig = state.config_store.get()
     ha = cfg.home_assistant
-    conn = await test_home_assistant_connection(ha.url, ha.token, ha.verify_ssl)
-    if not conn.get("ok"):
-        return conn
+
+    if ha.url.strip():
+        rest = await test_home_assistant_connection(ha.url, ha.token, ha.verify_ssl)
+    else:
+        rest = {"ok": False, "skipped": True, "message": "REST push URL not configured."}
+
+    mqtt_pusher = getattr(state, "ha_mqtt_pusher", None)
+    if ha.mqtt_enabled and ha.mqtt_host.strip():
+        pw = get_secret(state.config_store.path.parent, MQTT_PASSWORD_KEY)
+        prefix = sanitize_entity_prefix(ha.entity_prefix, cfg.system.node_role)
+        mqtt = await asyncio.to_thread(
+            test_mqtt_connection,
+            ha.mqtt_host.strip(),
+            ha.mqtt_port,
+            username=ha.mqtt_user,
+            password=pw,
+            use_tls=ha.mqtt_tls,
+            client_id=f"hydrasound-test-{prefix}",
+        )
+        if mqtt_pusher is not None:
+            mqtt_pusher.last_push_ok = bool(mqtt.get("ok"))
+            mqtt_pusher.last_error = "" if mqtt.get("ok") else str(mqtt.get("error") or "connection failed")
+    elif not ha.mqtt_enabled:
+        mqtt = {"ok": False, "skipped": True, "message": "MQTT Auto-Discovery is disabled."}
+    else:
+        mqtt = {"ok": False, "skipped": True, "message": "MQTT broker host not configured."}
+
     pusher = getattr(state, "ha_pusher", None)
-    if pusher and ha.enabled:
+    push_res = None
+    if rest.get("ok") and pusher and ha.enabled:
         push_res = await pusher.push_once(force=True)
-        return {**conn, "push": push_res}
-    return conn
+
+    checked = [r for r in (rest, mqtt) if not r.get("skipped")]
+    overall_ok = bool(checked) and all(r.get("ok") for r in checked)
+    summary_parts = []
+    if not rest.get("skipped"):
+        summary_parts.append(f"REST: {'Good' if rest.get('ok') else 'Fail'} ({rest.get('message') or rest.get('error') or ''})")
+    if not mqtt.get("skipped"):
+        summary_parts.append(f"MQTT: {'Good' if mqtt.get('ok') else 'Fail'} ({mqtt.get('message') or mqtt.get('error') or ''})")
+
+    out: dict = {
+        "ok": overall_ok,
+        "message": " | ".join(summary_parts) if summary_parts else "Nothing configured to test.",
+        "rest": rest,
+        "mqtt": mqtt,
+    }
+    if not overall_ok:
+        errs = [
+            f"{name}: {r.get('error') or r.get('message') or 'failed'}"
+            for name, r in (("REST", rest), ("MQTT", mqtt))
+            if not r.get("skipped") and not r.get("ok")
+        ]
+        out["error"] = "; ".join(errs) if errs else "No Home Assistant REST URL or MQTT broker configured."
+    if push_res is not None:
+        out["push"] = push_res
+    return out
