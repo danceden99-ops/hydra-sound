@@ -34,11 +34,17 @@ def truncate_log_line(line: str, limit: int = MAX_LOG_LINE) -> str:
 _CHILD_INFO_RE = re.compile(
     r"^\d{4}-\d\d-\d\d[ T][\d:.]+(?:Z|[+-]\d\d:?\d\d)?\s+(?:TRACE|DEBUG|INFO)\s|\blevel=(?:trace|debug|info)\b"
 )
+# Harmless Rust mdns_sd shutdown race when stopping pibuz (Qobuz Connect).
+_BENIGN_CHILD_RE = re.compile(
+    r"mdns_sd::service_daemon\s+(?:exit|unregister):.*sending on a closed channel"
+)
 
 
 def child_log_level(line: str) -> int:
     """The level a renderer's output line is logged at: WARNING unless the line says it is less."""
-    return logging.INFO if _CHILD_INFO_RE.search(line) else logging.WARNING
+    if _CHILD_INFO_RE.search(line) or _BENIGN_CHILD_RE.search(line):
+        return logging.INFO
+    return logging.WARNING
 
 
 @dataclass
