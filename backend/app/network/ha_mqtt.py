@@ -16,7 +16,7 @@ import struct
 from pathlib import Path
 from typing import Any
 
-from app.network.home_assistant import sanitize_entity_prefix
+from app.network.home_assistant import _HEALTH_STATES, sanitize_entity_prefix
 from app.system.secrets import get_secret
 
 logger = logging.getLogger(__name__)
@@ -226,7 +226,8 @@ def build_state_messages(app_state: Any) -> list[tuple[str, str, bool]]:
     profile_val = profile.id if profile else "off"
     snap = getattr(app_state, "last_audio_health", None)
     ov = snap.get("overall") if isinstance(snap, dict) else None
-    health_val = ov.get("status") if isinstance(ov, dict) else (ov or "ok")
+    raw_health = (ov.get("level") or ov.get("status")) if isinstance(ov, dict) else ov
+    health_val = _HEALTH_STATES.get(str(raw_health or "").lower(), str(raw_health or "good"))
     return [
         (f"{base}/availability", "online", True),
         (f"{base}/state", str(play_state), True),
@@ -299,7 +300,13 @@ class HomeAssistantMqttPusher:
         config_dir: Path = self.state.config_store.path.parent
         pw = get_secret(config_dir, MQTT_PASSWORD_KEY)
         prefix = sanitize_entity_prefix(ha.entity_prefix, cfg.system.node_role)
-        sw_ver = getattr(getattr(self.state, "app", None), "version", "") or "unknown"
+        ver_info = getattr(self.state, "cluster_version_info", None) or {}
+        sw_ver = (
+            ver_info.get("app_version")
+            or ver_info.get("git_tag")
+            or getattr(getattr(self.state, "app", None), "version", "")
+            or "unknown"
+        )
         msgs: list[tuple[str, str, bool]] = []
         if include_discovery or not self._discovery_sent:
             msgs += build_discovery_messages(self.state, sw_version=sw_ver)

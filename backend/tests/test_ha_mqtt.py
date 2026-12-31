@@ -65,6 +65,12 @@ def test_discovery_and_state_messages(tmp_path) -> None:
     assert states["hydrasound/hydrasound/sample_rate"] == "96000"
     assert states["hydrasound/hydrasound/muted"] == "ON"
     assert states["hydrasound/hydrasound/availability"] == "online"
+    assert states["hydrasound/hydrasound/health"] == "good"
+
+    # Real runtime shape uses overall.level = "green"/"yellow"/"red"
+    state.last_audio_health = {"overall": {"level": "yellow"}}
+    yellow_states = {t: p for t, p, _ in build_state_messages(state)}
+    assert yellow_states["hydrasound/hydrasound/health"] == "degraded"
 
     slave_state = _fake_state(tmp_path / "slave", role="slave_dba")
     slave_disc = build_discovery_messages(slave_state, sw_version="9.5.1")
