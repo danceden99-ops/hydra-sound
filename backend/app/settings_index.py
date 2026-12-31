@@ -150,6 +150,7 @@ LABELS: dict[str, tuple[str, str]] = {
     "outputs.bus1.volume.step_size": ("Volume step size", ""),
     "outputs.bus1.volume.hardware_mixer_name": ("Hardware mixer name", ""),
     "ptp.enabled": ("Run PTP", ""),
+    "ptp.follow_grandmaster": ("Follow grandmaster clock (standalone)", "Keeps this standalone box's system clock locked to the PTP grandmaster without enabling DBA slave mode or changing audio routing."),
     "ptp.interface": ("PTP network interface", ""),
     "ptp.domain": ("PTP domain", ""),
     "ptp.priority1": ("PTP priority 1", ""),

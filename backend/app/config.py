@@ -385,6 +385,7 @@ class PTPConfig(BaseModel):
     """IEEE 1588v2 Precision Time Protocol (linuxptp) configuration."""
 
     enabled: bool = False
+    follow_grandmaster: bool = False
     interface: str = "eth0"
     domain: int = Field(default=0, ge=0, le=127)
     priority1: int = Field(default=120, ge=0, le=255)

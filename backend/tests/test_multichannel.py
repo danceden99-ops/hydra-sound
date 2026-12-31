@@ -820,6 +820,11 @@ def test_ptp_role_follows_what_the_box_does() -> None:
     assert wanted_role(dba) == "standalone"  # a DBA box follows its PTP switch
     dba.ptp.enabled = True
     assert wanted_role(dba) == "master"
+    standalone = HydraConfig()
+    standalone.ptp.follow_grandmaster = True
+    assert wanted_role(standalone) == "standalone"  # needs PTP enabled
+    standalone.ptp.enabled = True
+    assert wanted_role(standalone) == "slave_dba"
 
 
 def test_a_boosting_preset_does_not_change_the_balance_between_buses(monkeypatch) -> None:

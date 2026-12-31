@@ -210,7 +210,8 @@ def wanted_role(cfg) -> str:
     """The PTP role this box needs: "master", "slave_dba" (a slave clock) or "standalone" (no PTP).
 
     DBA boxes follow their DBA role and the PTP switch. Otherwise a subwoofer receiver needs the
-    sender's clock, and a box whose Multichannel outputs feed such receivers has to provide it.
+    sender's clock, a box whose Multichannel outputs feed such receivers has to provide it, and a
+    standalone box can opt into slaving its clock only to the grandmaster.
     """
     role = cfg.system.node_role
     if role in ("master", "slave_dba"):
@@ -219,6 +220,8 @@ def wanted_role(cfg) -> str:
         return "slave_dba"
     if cfg.multichannel.enabled and any(b.transport == "aes67" for b in cfg.outputs):
         return "master"
+    if cfg.ptp.enabled and getattr(cfg.ptp, "follow_grandmaster", False):
+        return "slave_dba"
     return "standalone"
 
 

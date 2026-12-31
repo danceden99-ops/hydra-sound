@@ -53,6 +53,7 @@ ADDED_KEYS = {
     # v6.6.0 DSP profiles
     "audio": {"latency_mode"},
     "dba": {"rear_output_enabled", "rear_limiter_enabled", "rear_limiter_db", "rear_muted"},
+    "ptp": {"follow_grandmaster"},
     "network": {"extra_networks"},
     "home_assistant": {
         "mqtt_enabled", "mqtt_host", "mqtt_port", "mqtt_user", "mqtt_tls", "mqtt_discovery_prefix",

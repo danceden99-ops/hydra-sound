@@ -37,13 +37,19 @@ function roleBlock() {
 
 function ptpBlock() {
   const enabled = value("ptp.enabled");
+  const standalone = roleNow() === "standalone";
   return block({
     sections: ["ptp"],
     id: "net-ptp",
     title: "PTP clock (IEEE 1588)",
-    summary: enabled ? `On, ${value("ptp.interface")}, domain ${value("ptp.domain")}` : "Off",
+    summary: enabled ? `On, ${value("ptp.interface")}, domain ${value("ptp.domain")}${standalone && value("ptp.follow_grandmaster") ? ", slave clock" : ""}` : "Off",
     basic: [
       toggle("@ptp.enabled", "Run PTP", { hint: "Keeps this box's clock in step with the rest of the AES67 / DBA system." }),
+      standalone
+        ? toggle("@ptp.follow_grandmaster", "Follow grandmaster clock", {
+            hint: "Slaves this box's clock to the PTP grandmaster without enabling DBA slave mode or changing audio routing.",
+          })
+        : null,
       text("@ptp.interface", "Network interface"),
       number("@ptp.domain", "PTP domain", { min: 0, max: 127 }),
       h("div", { class: "field", id: "ptp-live" }, h("span", { class: "field-label" }, "Status"), h("span", { id: "ptp-live-text", class: "info-value" }, "\u2026")),
