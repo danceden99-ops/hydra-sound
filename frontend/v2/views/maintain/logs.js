@@ -27,9 +27,20 @@ export function mount(el) {
     } catch (err) {
       return clear(hw, card("hw", "This box", "unavailable", h("p", { class: "note warn" }, errText(err))));
     }
+    const fmtFan = (f) => {
+      if (!f || (f.rpm == null && f.power == null && f.level == null)) return "No fan reading";
+      const parts = [];
+      if (f.rpm != null) parts.push(`${Math.round(f.rpm)} rpm`);
+      if (f.power != null) parts.push(`${Math.round(f.power)}%`);
+      if (f.level != null && f.levels != null) parts.push(`level ${Math.round(f.level)}/${Math.round(f.levels)}`);
+      return parts.join(" \u00b7 ") || "No fan reading";
+    };
     clear(hw, card("hw", "This box", info.model,
       facts([
         ["Model", info.model], ["OS", info.os], ["Kernel", info.kernel], ["CPU cores", info.cpu_cores],
+        ["CPU temp", info.cpu_temp_f != null ? `${info.cpu_temp_f} \u00b0F` : "\u2014"],
+        ["RP1 temp", info.rp1_temp_f != null ? `${info.rp1_temp_f} \u00b0F` : "\u2014"],
+        ["Fan speed", fmtFan(info.fan)],
         ["Memory", `${info.ram_total_gb} GB, ${info.ram_used_percent}% used`],
         ["Storage", `${info.storage_used_gb} of ${info.storage_total_gb} GB used, ${info.storage_free_gb} GB free`],
         ["Up for", fmtUptime(info.uptime_seconds)],

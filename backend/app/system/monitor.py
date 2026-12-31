@@ -1019,11 +1019,19 @@ def get_pi_hardware_info() -> dict[str, object]:
         except Exception:
             pass
 
+    from app.system import cooling
+
     uptime_s = None
     try:
         uptime_s = max(0, int(time.time() - psutil.boot_time()))
     except Exception:
         pass
+
+    cpu_temp_c = get_cpu_temperature_c()
+    cpu_temp_f = round(cpu_temp_c * 9 / 5 + 32, 1) if cpu_temp_c is not None else None
+    rp1_temp_c = cooling.read_board_c()
+    rp1_temp_f = round(rp1_temp_c * 9 / 5 + 32, 1) if rp1_temp_c is not None else None
+    fan = cooling.read_fan()
 
     return {
         "model": model,
@@ -1040,6 +1048,11 @@ def get_pi_hardware_info() -> dict[str, object]:
         "os": os_pretty,
         "kernel": platform.release(),
         "uptime_seconds": uptime_s,
+        "cpu_temp_c": cpu_temp_c,
+        "cpu_temp_f": cpu_temp_f,
+        "rp1_temp_c": rp1_temp_c,
+        "rp1_temp_f": rp1_temp_f,
+        "fan": fan,
     }
 
 
