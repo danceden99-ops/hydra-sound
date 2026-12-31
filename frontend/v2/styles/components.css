@@ -296,6 +296,7 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 .ap-detail { flex: 3 1 380px; } .ap-check { flex: 2 1 300px; } .ap-detail .as-card { gap: 0; padding-top: 4px; padding-bottom: 4px; }
 .ap-detail .btn, .ap-check .btn { align-self: flex-start; } .note.good { border-color: var(--good); background: rgba(63, 185, 80, 0.1); }
 .ap-wiring { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; } .ap-wiring input { width: 20px; height: 20px; vertical-align: middle; accent-color: var(--accent); } .as-intro { flex: 1 1 300px; }
+.block.flash, section.flash, details.flash, h3.flash { animation: flash 2.4s ease-out; border-radius: 6px; scroll-margin-top: 70px; }
 [data-bus].flash { animation: flash 2.4s ease-out; border-radius: 6px; } [data-bus] { scroll-margin-top: 70px; }
 @media (max-width: 900px) {
   .ap-picture { grid-template-columns: minmax(0, 1fr); gap: 14px; } .ap-wires, .ap-heads { display: none; }

@@ -106,7 +106,7 @@ async function focusAndClean(path) {
   const found = entry && entry.form === false ? false : await focusField(path, viewEl);
   history.replaceState(null, "", `#/${current}`); // drop ?focus so Back/refresh do not re-trigger it
   if (!found) {
-    const label = entry ? entry.label : path.startsWith("bus:") ? "That output" : path;
+    const label = entry ? entry.label : path.startsWith("panel:") ? path.slice(6) : path.startsWith("bus:") ? "That output" : path;
     viewEl.querySelector("#route-note")?.remove();
     viewEl.prepend(
       h("p", { class: "note", id: "route-note" }, entry && entry.form === false ? `${label} is on this page, in its own panel.` : `${label} is not shown right now: its source may be off, or another option hides it.`)

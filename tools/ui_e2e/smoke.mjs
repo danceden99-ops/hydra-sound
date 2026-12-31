@@ -38,6 +38,13 @@ if (manifest.profile !== PROFILE) fail(`manifest profile is ${manifest.profile},
       await page.waitForTimeout(400); // let the page's first data requests land
       const text = (await page.textContent("#view")) || "";
       if (/Could not load/.test(text)) fail(`v2 ${p.id}: shows a load error`);
+      // Every panel heading must be findable by the settings search (backend/app/settings_index.py, PANELS).
+      const unfindable = await page.evaluate(async (id) => {
+        const { search } = await import("/v2/core/search.js");
+        const titles = [...document.querySelectorAll("#view .block > header h3")].map((e) => e.textContent.trim()).filter(Boolean);
+        return titles.filter((t) => !search(t.replace(/\(.*?\)/g, " ").trim().split(/\s+/).slice(0, 3).join(" "), 50).some((e) => e.page === id));
+      }, p.id);
+      if (unfindable.length) fail(`v2 ${p.id}: search does not find ${unfindable.join(", ")}`);
     } catch {
       fail(`v2 ${p.id}: did not render (hash is ${await page.evaluate(() => location.hash)})`);
     }

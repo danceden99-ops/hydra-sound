@@ -26,6 +26,7 @@ export function search(query, limit = 12) {
   const pageLabel = Object.fromEntries(idx.pages.map((p) => [p.id, p.label]));
   const entries = [
     ...idx.pages.map((p) => ({ type: "page", label: p.label, group: p.mode, page: p.id })),
+    ...(idx.panels || []).map((p) => ({ type: "panel", label: p.label, group: pageLabel[p.page], page: p.page, path: `panel:${p.label}`, help: p.keywords })),
     ...idx.fields.map((f) => ({ type: "setting", label: f.label, group: f.group, page: f.page, path: f.path, help: f.help, mode: pageLabel[f.page] })),
   ];
   return entries
@@ -57,7 +58,7 @@ export function mountSearch(button) {
               "li",
               { role: "option", "aria-selected": String(i === sel), class: i === sel ? "sel" : "", dataset: { href: hrefFor(e) }, onmousedown: (ev) => { ev.preventDefault(); go(e); } },
               h("strong", {}, e.label),
-              h("small", { class: "muted" }, e.type === "page" ? ` \u2014 page in ${e.group}` : ` \u2014 ${e.group}${e.mode ? `, ${e.mode}` : ""}`)
+              h("small", { class: "muted" }, e.type === "page" ? ` \u2014 page in ${e.group}` : e.type === "panel" ? ` \u2014 on ${e.group}` : ` \u2014 ${e.group}${e.mode ? `, ${e.mode}` : ""}`)
             )
           )
         : input.value.trim()
@@ -103,6 +104,7 @@ export function mountSearch(button) {
 /** After a page renders: scroll to the field for `path`, open its Advanced section, flash it. */
 export async function focusField(path, root, { wait = 1500 } = {}) {
   let el = null;
+  if (path.startsWith("panel:")) return focusPanel(path.slice(6), root, wait);
   // "bus:bus2" is an output's whole panel (from the Audio Path picture).
   const target = path.startsWith("bus:") ? `[data-bus="${CSS.escape(path.slice(4))}"]` : `.field[data-path="${CSS.escape(path)}"]`;
   for (let i = 0; i <= wait / 100 && !el; i++) {
@@ -128,5 +130,23 @@ export async function focusField(path, root, { wait = 1500 } = {}) {
     marked.classList.remove("flash");
   }, 2500);
   el.querySelector("input, select, textarea")?.focus({ preventScroll: true });
+  return true;
+}
+
+/** The same for a whole panel, found by the start of its heading. */
+async function focusPanel(title, root, wait) {
+  const find = () => [...root.querySelectorAll("h3, h4")].find((n) => n.textContent.trim().startsWith(title));
+  let head = null;
+  for (let i = 0; i <= wait / 100 && !head; i++) {
+    head = find();
+    if (!head) await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!head) return false;
+  const block = head.closest(".block, section, details") || head;
+  const details = head.closest("details");
+  if (details) details.open = true;
+  block.scrollIntoView({ block: "start" });
+  block.classList.add("flash");
+  setTimeout(() => block.classList.remove("flash"), 2500);
   return true;
 }

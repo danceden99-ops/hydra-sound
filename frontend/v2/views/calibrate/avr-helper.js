@@ -12,6 +12,7 @@ export function mountAvrHelper(host) {
   let lastResult = null;
   let lastError = "";
   let eqResult = null;
+  let current = null;
   let busy = false;
 
   async function load() {
@@ -57,6 +58,56 @@ export function mountAvrHelper(host) {
       busy = false;
       render();
     }
+  }
+
+  async function doCurrent() {
+    const ip = host.querySelector("#avr-ip")?.value?.trim() || "";
+    const brand = host.querySelector("#avr-brand")?.value || "yamaha";
+    const pattern = host.querySelector("#avr-pattern")?.value || "Pattern_2";
+    if (!ip) return toast("Enter your AVR IP address first.", "error");
+    busy = true;
+    lastError = "";
+    current = null;
+    render();
+    try {
+      current = (await post("/api/v2/avr/current", { brand, ip, pattern })).current;
+      Object.assign(avr, { brand, ip });
+    } catch (err) {
+      lastError = err.message || String(err);
+      toast("Could not read AVR — see details in AVR calibration helper.", "error");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  function renderCurrent() {
+    if (!current) return null;
+    const c = current;
+    const y = c.ypao;
+    const unknown = "not reported";
+    const table = (id, rows) => h("div", { class: "as-tablewrap" }, h("table", { class: "lt-results", id }, h("tbody", {}, rows.map(([k, v]) => h("tr", {}, h("th", {}, k), h("td", {}, v || unknown))))));
+    const name = (ch) => ch.replaceAll("_", " ");
+    return h("div", { id: "avr-current", style: "margin-top:14px;" },
+      h("h4", {}, `Receiver settings now (${c.captured_at || ""})`),
+      h("p", { class: "muted small" }, "For viewing only: nothing is saved and nothing on the receiver is changed."),
+      h("h4", {}, "Lip sync"),
+      table("avr-current-lipsync", [
+        ["Mode (Auto / Manual)", c.lipsync_mode],
+        ["Delay in effect", c.lipsync_ms === null || c.lipsync_ms === undefined ? "" : `${c.lipsync_ms} ms`],
+        ["Lip sync for the selected input", c.lipsync_enabled],
+        ["Delay follows", c.lipsync_source],
+      ]),
+      h("h4", {}, `Speakers${c.pattern ? ` (${c.pattern.replace("_", " ")})` : ""}`),
+      table("avr-current-speakers", [
+        ...Object.entries(c.distances_ft || {}).map(([ch, ft]) => [name(ch), `${ft} ft`]),
+        ...(y ? [["Front size", y.front_size], ["Subwoofer 1", y.subwoofer_1], ["Subwoofer 2", y.subwoofer_2]] : []),
+      ]),
+      h("h4", {}, "YPAO and sound settings"),
+      y
+        ? table("avr-current-ypao", [["EQ type", y.eq_type], ["YPAO Volume", y.ypao_volume], ["Adaptive DRC", y.adaptive_drc], ["Extra Bass", y.extra_bass]])
+        : h("p", { class: "note" }, c.ypao_error || "These settings can only be read from a Yamaha.")
+    );
   }
 
   async function runCompare(manualMs) {
@@ -224,11 +275,12 @@ export function mountAvrHelper(host) {
       style: "width:100px;",
     });
 
-    const baseBtn = h("button", { class: "btn btn-primary", type: "button", disabled: busy, onclick: () => doRead(true) }, "1. Read & save baseline (before Hydra)");
-    const afterBtn = h("button", { class: "btn", type: "button", disabled: busy || !avr.baseline, onclick: () => doRead(false) }, "2. Read after sweep & compare");
+    const currentBtn = h("button", { class: "btn btn-primary", type: "button", id: "avr-read-current", disabled: busy, onclick: doCurrent }, "1. Read current settings");
+    const baseBtn = h("button", { class: "btn", type: "button", disabled: busy, onclick: () => doRead(true) }, "2. Read & save baseline (before Hydra)");
+    const afterBtn = h("button", { class: "btn", type: "button", disabled: busy || !avr.baseline, onclick: () => doRead(false) }, "3. Read after sweep & compare");
     const previewBtn = h("button", { class: "btn", type: "button", disabled: busy || !avr.baseline, onclick: () => runCompare(manualInput.value) }, "Calculate table");
 
-    const eqBtn = h("button", { class: "btn", type: "button", id: "avr-read-eq", disabled: busy || avr.brand !== "yamaha", title: "Yamaha only", onclick: doEq }, "3. Read YPAO EQ & compare with Hydra");
+    const eqBtn = h("button", { class: "btn", type: "button", id: "avr-read-eq", disabled: busy || avr.brand !== "yamaha", title: "Yamaha only", onclick: doEq }, "4. Read YPAO EQ & compare with Hydra");
     brandSel.addEventListener("change", () => {
       eqBtn.disabled = brandSel.value !== "yamaha";
     });
@@ -261,9 +313,10 @@ export function mountAvrHelper(host) {
             h("div", { class: "field" }, h("span", { class: "field-label" }, "Pattern (Yamaha)"), patSel),
             h("div", { class: "field" }, h("span", { class: "field-label" }, "Optional manual Hydra delay (ms)"), h("div", { class: "buttons" }, manualInput, previewBtn))
           ),
-          h("div", { class: "buttons", style: "margin-top:8px;" }, baseBtn, afterBtn, eqBtn),
+          h("div", { class: "buttons", style: "margin-top:8px;" }, currentBtn, baseBtn, afterBtn, eqBtn),
           lastError ? h("p", { class: "note warn", role: "alert", style: "margin:10px 0 0;" }, lastError) : null,
           h("p", { class: "muted small", style: "margin:8px 0 0;" }, baseSummary),
+          renderCurrent(),
           renderTable(),
           renderEq()
         )

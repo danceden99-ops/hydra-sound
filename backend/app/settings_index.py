@@ -182,6 +182,77 @@ LABELS: dict[str, tuple[str, str]] = {
     "system.screen_backlight": ("Backlight of the bright screen", "Percent; 0 leaves it as set on the monitor."),
     "system.length_unit": ("Length unit (feet or meters)", "Used for the room dimensions in the DBA wizard. Feet is the default; values are stored in meters."),
 }
+# Panels and tools that are not settings, so that search finds them too:
+# (page, start of the panel's heading, other words people would type).
+# tools/ui_e2e/smoke.mjs fails when a heading on a page cannot be found.
+PANELS: tuple[tuple[str, str, str], ...] = (
+    ("configure/sources", "Network name and lock policy", "advertised device name priority pause"),
+    ("configure/output", "Room EQ / FIR", "filter impulse response rephase equalizer correction upload"),
+    ("configure/output", "DSP profiles", "music movie home theater low latency camilladsp crossover"),
+    ("configure/output", "Multichannel", "crossover subwoofer channels routing 16i16 6i6 lfe"),
+    ("configure/output", "Speaker on the output", "tweeter protection high pass crossover"),
+    ("configure/output", "Equipment-room 16i16 monitor", "scarlett focusrite mixer"),
+    ("configure/network", "PTP clock", "ieee 1588 sync grandmaster"),
+    ("configure/network", "Master / slave link", "rear box pair dba"),
+    ("configure/network", "PTP operating-system tuning", "timestamp"),
+    ("configure/cluster", "This unit", "cluster role master rear closet"),
+    ("configure/cluster", "Discovered followers", "cluster boxes find"),
+    ("configure/cluster", "Profile linkage", "cluster music movie follow"),
+    ("configure/network", "Link to the master", "rear box pair dba slave"),
+    ("configure/network", "Rear trim", "rear sub level gain delay dba"),
+    ("configure/network", "Slave rear trim", "rear sub level gain delay dba"),
+    ("configure/network", "Pairing", "rear box pair slave master"),
+    ("configure/network", "DBA actions", "mute rear test dba"),
+    ("configure/network", "Rear delay budget", "latency ms distance dba"),
+    ("configure/setup", "Where the sound comes from", "sources wizard"),
+    ("configure/setup", "Speakers", "wizard layout subwoofer"),
+    ("configure/setup", "Cables and ports", "wiring 16i16 6i6 scarlett inputs outputs"),
+    ("configure/remote", "Teach the remote", "ir infrared learn buttons"),
+    ("calibrate/plan", "Rear delay budget", "latency ms distance dba"),
+    ("maintain/reporting", "Last Generated Digest", "report weekly email"),
+    ("calibrate/plan", "1. Calibrate the rear DBA", "double bass array subwoofer"),
+    ("calibrate/plan", "2. Measure for the FIR", "room eq rew sweep"),
+    ("calibrate/plan", "3. Load the FIR and verify", "room eq filter"),
+    ("calibrate/plan", "4. Save a backup", "calibration"),
+    ("calibrate/plan", "Front delay budget", "latency ms distance"),
+    ("calibrate/plan", "AVR calibration helper", "yamaha denon marantz receiver ypao audyssey lip sync lipsync speaker distance"),
+    ("calibrate/sub-tuning", "1. Get ready", "subwoofer tuning"),
+    ("calibrate/sub-tuning", "2. Microphone", "mic calibration file umik"),
+    ("calibrate/sub-tuning", "3. Loudness", "level noise spl volume"),
+    ("calibrate/sub-tuning", "4. Match the sub levels", "subwoofer gain"),
+    ("calibrate/sub-tuning", "5. Sweeps", "measure subwoofer position"),
+    ("calibrate/sub-tuning", "6. Result", "apply optimize delay polarity undo"),
+    ("calibrate/sub-tuning", "8. MIMO-EQ for music", "mimo bass"),
+    ("calibrate/sub-tuning", "Places around the main seat", "room plan microphone position mlp"),
+    ("calibrate/test-signals", "Sine tone", "generator frequency"),
+    ("calibrate/test-signals", "Band-limited pink noise", "generator speaker level"),
+    ("calibrate/test-signals", "Your WAV files", "upload play"),
+    ("calibrate/test-signals", "Level", "test volume"),
+    ("calibrate/latency", "Before you start", "delay measure lip sync line input loopback"),
+    ("maintain/updates", "Hydra Sound", "software version upgrade release"),
+    ("maintain/updates", "Operating system packages", "apt upgrade linux"),
+    ("maintain/updates", "Raspberry Pi firmware", "eeprom bootloader"),
+    ("maintain/backup", "This box", "create backup restore settings"),
+    ("maintain/backup", "Saved backups", "restore download"),
+    ("maintain/logs", "This box", "health cpu temperature fan memory"),
+    ("maintain/logs", "Active DSP", "camilladsp yaml"),
+    ("maintain/logs", "Delay budget", "latency ms"),
+    ("maintain/logs", "Network test", "speed lan"),
+    ("maintain/logs", "Program log", "errors debug download"),
+    ("maintain/confidence", "Output checker", "safety test"),
+    ("maintain/confidence", "Audio Path Check", "signal test channels"),
+    ("maintain/confidence", "16i16 loop tests", "scarlett loopback cable"),
+    ("maintain/confidence", "PTP clock", "sync offset"),
+    ("maintain/confidence", "AES67 network loop", "test stream"),
+    ("maintain/confidence", "ADAT loop", "optical test"),
+    ("maintain/reporting", "Schedule & Idle Confidence Tests", "report automatic nightly"),
+    ("maintain/reporting", "Delivery", "report email send"),
+    ("maintain/system", "Software source and system", "github repository"),
+    ("maintain/system", "Operating-system tuning", "zram gpu wifi bluetooth"),
+    ("maintain/system", "SSH access", "remote login key"),
+    ("maintain/system", "Power", "reboot restart shutdown"),
+)
+
 SECRET = re.compile(r"(^|_)(password|token)$")
 
 LABEL_FIXES = {
@@ -277,4 +348,6 @@ def settings_index(cfg: HydraConfig, hidden: dict[str, str] | None = None) -> di
         for p in m["pages"]
         if p["available"]
     ]
-    return {"fields": fields, "pages": pages}
+    shown = {p["id"] for p in pages}
+    panels = [{"page": page, "label": label, "keywords": words} for page, label, words in PANELS if page in shown]
+    return {"fields": fields, "pages": pages, "panels": panels}

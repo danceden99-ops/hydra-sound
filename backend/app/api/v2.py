@@ -987,6 +987,25 @@ async def read_avr_endpoint(body: AvrReadRequest, request: Request) -> dict:
     return {"ok": True, "read_only": True, "snapshot": res, "avr": cfg.avr.model_dump()}
 
 
+@router.post("/avr/current")
+async def current_avr_endpoint(body: AvrReadRequest, request: Request) -> dict:
+    """What the receiver is set to now (read-only). Only its address is saved: baseline and last read stay."""
+    import asyncio
+
+    from app.audio.avr_reader import read_current_settings
+
+    try:
+        res = await asyncio.to_thread(read_current_settings, body.brand, body.ip, body.pattern)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    cfg: HydraConfig = request.app.state.config_store.get()
+    cfg.avr.brand = body.brand
+    cfg.avr.ip = body.ip.strip()
+    request.app.state.config_store.save(cfg)
+    logger.info("[avr] read-only current %s %s: lipsync=%s ms (%s)", body.brand, body.ip.strip(), res.get("lipsync_ms"), res.get("lipsync_mode") or "?")
+    return {"ok": True, "read_only": True, "current": res}
+
+
 class AvrEqRequest(BaseModel):
     ip: str
     pattern: Literal["Pattern_1", "Pattern_2"] = "Pattern_2"

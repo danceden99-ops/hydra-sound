@@ -183,3 +183,50 @@ def test_movie_eq_overlap(monkeypatch) -> None:
     assert found["Receiver front left"]["kind"] == "add" and found["Receiver front right"]["kind"] == "oppose"
     assert 25 < found["Receiver front left"]["from_hz"] < 50 < found["Receiver front left"]["to_hz"] < 90
     assert len(out["paths"]) == 1 and len(out["warnings"]) == 2 and any("line input is off" in n for n in out["notes"])
+
+
+def test_current_settings_uses_the_pattern_in_use_and_reports_lipsync(monkeypatch) -> None:
+    from app.audio import avr_reader
+
+    def fake(ip, body, timeout=4.0):
+        assert 'cmd="GET"' in body
+        if "Pattern_Sel" in body:
+            return '<YAMAHA_AV RC="0"><System><Speaker_Preout><Pattern_Sel>Pattern 2</Pattern_Sel></Speaker_Preout></System></YAMAHA_AV>'
+        if "<Distance>" in body:
+            return SAMPLE_RX_A3060_DIST
+        if "<Current>" in body:
+            return SAMPLE_RX_A3060_LIP_CUR
+        if "<Mode>" in body:
+            return SAMPLE_RX_A3060_LIP_MODE
+        raise OSError("not offered")
+
+    monkeypatch.setattr(avr_reader, "_yamaha_get_xml", fake)
+    res = avr_reader.read_current_settings("yamaha", "192.0.2.1", pattern="Pattern_1")
+    assert (res["pattern"], res["lipsync_mode"], res["lipsync_ms"], res["lipsync_enabled"]) == ("Pattern_2", "Auto", 90, "Enable")
+    assert res["distances_ft"]["Center"] == 12.8
+    assert res["ypao"] is None and res["ypao_error"]  # the EQ could not be read; the rest is still shown
+
+
+def test_current_endpoint_keeps_baseline_and_last_read(monkeypatch, tmp_path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.api import v2
+    from app.audio import avr_reader
+
+    cfg = HydraConfig()
+    cfg.avr.baseline, cfg.avr.last_read = {"a": 1}, {"b": 2}
+    saved = []
+    store = SimpleNamespace(get=lambda: cfg, save=saved.append)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config_store=store)))
+    monkeypatch.setattr(avr_reader, "read_current_settings", lambda *a: {"lipsync_ms": 90, "lipsync_mode": "Auto"})
+    out = asyncio.run(v2.current_avr_endpoint(v2.AvrReadRequest(ip="192.0.2.1"), request))
+    assert out["current"]["lipsync_ms"] == 90 and saved
+    assert (cfg.avr.baseline, cfg.avr.last_read, cfg.avr.ip) == ({"a": 1}, {"b": 2}, "192.0.2.1")
+
+
+def test_search_lists_the_avr_helper_panel() -> None:
+    from app.settings_index import settings_index
+
+    panels = {p["label"]: p["keywords"] for p in settings_index(HydraConfig())["panels"]}
+    assert {"avr", "yamaha", "lipsync"} <= set(f"{panels['AVR calibration helper']} avr".split())

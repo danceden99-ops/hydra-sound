@@ -84,6 +84,7 @@ def parse_yamaha_distance_xml(xml_text: str) -> dict[str, Any]:
 def parse_yamaha_lipsync_xml(current_xml: str, mode_xml: str = "") -> dict[str, Any]:
     """Parse Yamaha `Lipsync/Current` and optional `Lipsync/Mode` XML responses."""
     delay_ms: int | None = None
+    enabled = ""
     sel = ""
     mode = ""
 
@@ -97,6 +98,7 @@ def parse_yamaha_lipsync_xml(current_xml: str, mode_xml: str = "") -> dict[str, 
         sel_el = root.find(".//Sel")
         if sel_el is not None and sel_el.text:
             sel = sel_el.text.strip()
+        enabled = (root.findtext(".//Input_Enable") or "").strip()
 
     if mode_xml:
         try:
@@ -107,7 +109,7 @@ def parse_yamaha_lipsync_xml(current_xml: str, mode_xml: str = "") -> dict[str, 
         except ET.ParseError:
             pass
 
-    return {"lipsync_ms": delay_ms, "lipsync_mode": mode, "lipsync_source": sel}
+    return {"lipsync_ms": delay_ms, "lipsync_mode": mode, "lipsync_source": sel, "lipsync_enabled": enabled}
 
 
 def _yamaha_get_xml(ip: str, body: str, timeout: float = 4.0) -> str:
@@ -307,6 +309,30 @@ def read_yamaha_eq(ip: str, pattern: str = "Pattern_2", timeout: float = 4.0) ->
         "adaptive_drc": text("Main_Zone/Sound_Video/Adaptive_DRC", "Adaptive_DRC"),
         "captured_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+
+# Settings shown by "read current settings"; taken from the same read as the EQ comparison.
+_CURRENT_SETTINGS = ("eq_type", "ypao_volume", "adaptive_drc", "extra_bass", "front_size", "subwoofer_1", "subwoofer_2")
+
+
+def read_current_settings(brand: str, ip: str, pattern: str = "Pattern_2", timeout: float = 4.0) -> dict[str, Any]:
+    """What the receiver is set to now, for viewing only (read-only; the caller saves none of it).
+
+    A Yamaha is read from the speaker pattern in use, which may differ from ``pattern``.
+    ``ypao`` is None where it cannot be read (Denon/Marantz, or a model without it)."""
+    res = read_avr(brand, ip, pattern=pattern, timeout=timeout)
+    res["ypao"], res["ypao_error"] = None, ""
+    if res["brand"] != "yamaha":
+        return res
+    active = res.get("active_pattern", "").replace(" ", "_")
+    if active in ("Pattern_1", "Pattern_2") and active != res["pattern"]:
+        res = {**res, **read_avr(brand, ip, pattern=active, timeout=timeout), "ypao": None, "ypao_error": ""}
+    try:
+        eq = read_yamaha_eq(ip, res["pattern"], timeout=timeout)
+        res["ypao"] = {k: eq.get(k, "") for k in _CURRENT_SETTINGS}
+    except (RuntimeError, ValueError) as exc:
+        res["ypao_error"] = str(exc)
+    return res
 
 
 def parse_denon_distance_xml(xml_text: str) -> dict[str, Any]:
