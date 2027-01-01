@@ -52,6 +52,18 @@ await page.route("**/api/lipsync**", async (route) => {
     polls = 0;
     return json({ ...state, job });
   }
+  if (path === "/devices") state = { ...state, ...("mpv_check" in req.postDataJSON() ? req.postDataJSON() : {}), hdfury_ip: req.postDataJSON().hdfury_ip ?? state.hdfury_ip, jellyfin: { ...state.jellyfin, url: req.postDataJSON().jellyfin_url ?? state.jellyfin.url } };
+  if (path === "/jellyfin-key") state = { ...state, jellyfin: { ...state.jellyfin, key_set: true } };
+  if (path === "/hdfury") return json({ signal: "4K23.975 422 BT709 12b SDR" });
+  if (path === "/players") return json({ players: [{ id: "s2", device: "HTPC", app: "Jellyfin MPV Shim", player: "PC with mpv", own_delay: true, busy: false }, { id: "s1", device: "Roku Ultra", app: "JellyRock", player: "Roku", own_delay: false, busy: false }], clips: [clip.id] });
+  if (path === "/cast") {
+    polls = 0;
+    state = { ...state, cast: { ...state.cast, running: true, step: "playing", start: 1, starts: 3, clip: clip.id, device: "HTPC", player: "PC with mpv", own_delay: true, left_s: 30 }, watch: { ...state.watch, running: true } };
+  }
+  if (path === "/live") {
+    if (state.cast.running && ++polls >= 2) state = { ...state, cast: { ...state.cast, running: false, step: "done", start: 3 }, watch: { running: false, host: "", now: "", failed: 0, changes: [{ at: "18:20:01", signal: "4K23.975 422 BT709 12b SDR" }] }, asked: [{ at: "18:20:02", sound: "Dolby Digital", rate: "23.976 fps", delay_ms: -38, reason: "ok", clip: true }] };
+    return json({ cast: state.cast, watch: state.watch, asked: state.asked });
+  }
   if (path === "/avr") return json({ lipsync_ms: 0, lipsync_mode: "Manual" });
   return json({ ...state, job });
 });
@@ -75,9 +87,33 @@ await page.waitForSelector("#ls-working progress", { timeout: 5000 }).catch(() =
 await page.waitForSelector("#ls-table", { timeout: 10000 }).catch(() => problems.push("no result"));
 const sent = asked.find(([p]) => p === "/analyze")?.[1];
 check(sent?.upload === "t" && sent.taken.clip === clip.id && sent.taken.player === "Roku" && sent.taken.avr_ms === 0 && sent.taken.avr_read === true && sent.taken.phone_ms === 3, `wrong order: ${JSON.stringify(sent)}`);
-const text = (await page.textContent("#ls-result")) || "";
+const text = (await page.textContent("#ls-part-result")) || "";
 for (const part of ["No single value fits both", "114 ms late", "104 to 124 ms late", "audio-delay=-0.054", "only while this plays"]) check(text.includes(part), `the result does not say "${part}"`);
-check(/Starts: 104 ms late, 124 ms late/.test((await page.textContent("#ls-history")) || ""), "the measurement is not listed");
+check(/Starts: 104 ms late, 124 ms late/.test((await page.textContent("#ls-part-history")) || ""), "the measurement is not listed");
+
+// Jellyfin and HDFury, and mpv that asks by itself
+check(!(await page.$("#ls-find")), "players can be searched without an address");
+await page.click("#ls-devices summary");
+await page.fill("#ls-jf-url", "http://192.168.1.10:8096");
+await page.fill("#ls-jf-key", "abc");
+await page.click("#ls-jf-save");
+await page.waitForSelector("#ls-find", { timeout: 5000 }).catch(() => problems.push("no search for players after saving"));
+check((await page.inputValue("#ls-jf-key")) === "", "the API key is still on the page");
+await page.fill("#ls-hd-ip", "192.168.1.20");
+await page.click("#ls-hd-save");
+await page.waitForSelector("text=The HDFury sees: 4K23.975", { timeout: 5000 }).catch(() => problems.push("the HDFury's answer is not shown"));
+await page.click("#ls-find");
+await page.selectOption("#ls-target", "s2");
+await page.click("#ls-cast");
+await page.waitForSelector("#ls-casting", { timeout: 5000 }).catch(() => problems.push("nothing shows while a clip is cast"));
+await page.waitForSelector("#ls-cast-done", { timeout: 8000 }).catch(() => problems.push("the end of casting is not shown"));
+check(JSON.stringify(asked.find(([p]) => p === "/cast")?.[1]) === JSON.stringify({ session: "s2", clip: clip.id, starts: 3 }), "wrong order to cast");
+await page.waitForFunction(() => document.querySelector("#ls-player")?.value === "PC with mpv" && document.querySelector("#ls-player-ms")?.value === "-38", null, { timeout: 5000 }).catch(() => problems.push("the form was not filled in after casting"));
+check(/4K23\.975/.test((await page.textContent("#ls-hd-list")) || ""), "what the HDFury saw is not listed");
+check((await page.getAttribute("#ls-script", "href")) === "/api/lipsync/mpv/hydra_lipsync.lua", "no script to download");
+await page.check("#ls-mpv-check");
+await page.waitForTimeout(300);
+check(asked.some(([p, b]) => p === "/devices" && b.mpv_check === true), "check mode was not saved");
 if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/lipsync.png`, fullPage: true });
 
 await browser.close();

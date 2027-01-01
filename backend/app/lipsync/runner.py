@@ -15,7 +15,8 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 from app.config import HydraConfig
-from app.lipsync import clips, store
+from app.lipsync import clips, hdfury, jellyfin, mpv, store
+from app.system.secrets import get_secret
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,11 @@ class Runner:
         self._receiving = False
         self._task: asyncio.Task | None = None
         self.job: dict = {"what": "", "step": "", "done": 0.0, "error": "", "result": None}
+        self.cast = jellyfin.Cast()
+        self.watch = hdfury.Watch()
+        self.mpv = mpv.Service()
+        self.screens: dict[str, dict] = {}  # clip -> what the HDFury saw while it was cast
+        self._watch_used = True  # the watch the user started by hand belongs to the next recording
 
     @property
     def results_folder(self) -> Path:
@@ -72,6 +78,53 @@ class Runner:
             "upload": {k: v for k, v in self.upload.items() if k != "path"} if self.upload else None,
             "clips": clips.listed(self.folder),
         }
+
+    # ---------------------------------------------------------------------------- playing and watching
+
+    def jellyfin_access(self) -> tuple[str, str]:
+        url = self.state.config_store.get().lipsync.jellyfin_url
+        key = get_secret(self.results_folder, jellyfin.KEY)
+        if not (url and key):
+            raise Refused("Enter Jellyfin's address and an API key first.")
+        return url, key
+
+    def start_cast(self, session_id: str, clip_id: str, starts: int) -> None:
+        url, key = self.jellyfin_access()
+        about, _ = clips.get(self.folder, clip_id)
+        if self.cast.running:
+            raise Refused("A clip is being cast already.")
+        rate = clips.RATES[about["rate"]]
+        host = self.state.config_store.get().lipsync.hdfury_ip
+        self.screens.pop(clip_id, None)
+        if host:
+            self.watch.start(host)
+            self._watch_used = True
+
+        def ended() -> None:
+            if host:
+                self.watch.stop()
+                if (seen := self.watch.summary(about["rate"])) is not None and self.cast.status["step"] == "done":
+                    self.screens[clip_id] = seen
+
+        self.cast.start(url, key, session_id, about, rate.length_s, starts, ended)
+
+    def start_watch(self) -> None:
+        host = self.state.config_store.get().lipsync.hdfury_ip
+        if not host:
+            raise Refused("Enter the HDFury's IP address first.")
+        if self.cast.running:
+            raise Refused("The HDFury is being watched already.")
+        self.watch.start(host)
+        self._watch_used = False
+
+    def _screen(self, clip_id: str, rate: str) -> dict | None:
+        if clip_id in self.screens:
+            return self.screens.pop(clip_id)
+        if self._watch_used:
+            return None
+        self.watch.stop()
+        self._watch_used = True
+        return self.watch.summary(rate)
 
     def _other_test(self) -> str:
         for name in ("confidence_runner", "latency_test"):
@@ -207,6 +260,8 @@ class Runner:
             await asyncio.wait([task])
 
     async def shutdown(self) -> None:
+        self.watch.stop()
+        await self.cast.cancel()
         await self.cancel()
         self.forget_upload()
 
@@ -230,18 +285,19 @@ class Runner:
 
         def keep(res: dict) -> dict:
             starts = res["starts"]
+            screen = self._screen(taken.clip, about["rate"]) or {"picture": "", "warnings": []}
             sides = {k: [s[k] for s in starts if s[k] is not None] for k in ("front_ms", "center_ms")}
             record = store.Record(
                 **taken.model_dump(), id=store.new_id(), at=time.strftime("%Y-%m-%d %H:%M"), rate=about["rate"], sound=about["sound"], setup=setup,
-                starts=[round(s["ms"] - taken.phone_ms, 1) for s in starts], plus_minus_ms=res["plus_minus_ms"], warnings=res["warnings"][:10],
+                starts=[round(s["ms"] - taken.phone_ms, 1) for s in starts], plus_minus_ms=res["plus_minus_ms"], warnings=[*res["warnings"], *screen["warnings"]][:10], picture=screen["picture"][:120],
                 **{k: round(sum(v) / len(v) - taken.phone_ms, 1) if v else None for k, v in sides.items()},
             )  # fmt: skip
             store.add(self.results_folder, record)
             self.forget_upload()
             logger.info(
-                "[lipsync] %s, %s, %s: starts %s ms (+ = sound early), +/-%.1f ms, AVR %.0f ms (%s), player %.0f ms, %s; video %.2f fps, %d left out, exposure %.1f ms, spread in a start %s ms",
+                "[lipsync] %s, %s, %s: starts %s ms (+ = sound early), +/-%.1f ms, AVR %.0f ms (%s), player %.0f ms, %s; video %.2f fps, %d left out, exposure %.1f ms, spread in a start %s ms; screen %s",
                 record.player, record.sound, clips.RATES[record.rate].label, ", ".join(f"{s:+.0f}" for s in record.starts), record.plus_minus_ms, taken.avr_ms, "read" if taken.avr_read else "typed",
-                taken.player_ms, setup, res["fps"], res["dropped"], res["exposure_ms"], "/".join(f"{s['spread_ms']:.1f}" for s in starts),
+                taken.player_ms, setup, res["fps"], res["dropped"], res["exposure_ms"], "/".join(f"{s['spread_ms']:.1f}" for s in starts), record.picture or "not watched",
             )  # fmt: skip
             return {"record": record.id, **res}
 

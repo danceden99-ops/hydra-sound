@@ -17,7 +17,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
 | **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.4` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
-| **10.x** | `v10.0.0` | 2027-01-01 | `v10.0.0` (2027-01-01) | Lip sync measured at the seat with an iPhone |
+| **10.x** | `v10.0.0` | 2027-01-01 | `v10.1.0` (2027-01-01) | Lip sync measured at the seat with an iPhone, and served to mpv |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -220,3 +220,6 @@ Each section lists the date of the first tagged release in that major series, th
   - *AV receiver:* its Lip Sync value during the recording is read from a Yamaha or typed in. A value that cannot be read is never taken as 0.
   - *Needs ffmpeg:* part of new installs; on a box that is updated, install it once with a button on the page.
   - *Tested with* simulated phones and with real iPhone 17 recordings of a Roku Ultra, mpv, a Yamaha RX-A3060 and an Epson projector. Not yet run on a Raspberry Pi.
+- **mpv asks for its delay (`v10.1.0`):** Hydra serves the measured lip-sync delay as JSON (`/api/lipsync/mpv`), and a Lua script for mpv, downloaded from the page, asks for it with every film, also when Jellyfin MPV Shim starts it. Only the same sound format at the same frame rate counts; anything else, or a box that is off, gives 0 ms. The Yamaha's present Lip Sync value is taken into account. Test clips play without a delay, unless **Check mode** is on.
+- **Cast the test clips (`v10.1.0`):** with a Jellyfin server's address and API key, the page finds the players that can be controlled, starts a clip on one 3 times in a row, fills in the form afterwards, and warns when Jellyfin converts the sound. The key is kept in `secrets.json` only.
+- **Watch an HDFury (`v10.1.0`):** with its IP address, Hydra notes what goes to the screen while a clip plays (resolution, frame rate, HDR, Dolby Vision, lost signals), keeps it with the result, and warns when the screen did not run at the clip's frame rate. Read only.

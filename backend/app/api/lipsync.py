@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Literal
 
 from app.features import feature_available
-from app.lipsync import analyze, clips, store
+from app.lipsync import analyze, clips, hdfury, jellyfin, mpv, store
 from app.lipsync.runner import Refused, Runner, movie_latency, runner_for, setup_name
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from app.system.secrets import get_secret, set_secret
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 logger = logging.getLogger(__name__)
@@ -42,8 +44,16 @@ def _view(request: Request, avr_ms: float | None = None) -> dict:
         "phone_ms": store.PHONE_MS,
         "movie_latency": movie_latency(cfg),
         "setups": {"through": setup_name(cfg, True), "past": setup_name(cfg, False)},
+        **_live(run),
+        "jellyfin": {"url": cfg.lipsync.jellyfin_url, "key_set": bool(get_secret(run.results_folder, jellyfin.KEY))},
+        "hdfury_ip": cfg.lipsync.hdfury_ip,
+        "mpv_check": cfg.lipsync.mpv_check,
         **store.view(run.results_folder, avr_ms),
     }
+
+
+def _live(run: Runner) -> dict:
+    return {"cast": run.cast.view(), "watch": run.watch.view(), "asked": run.mpv.asked}
 
 
 @router.get("")
@@ -92,6 +102,135 @@ async def upload(kind: Literal["recording", "sound"], request: Request) -> dict:
         if kind == "sound" and run.upload is not None:
             run.forget_upload()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------------------------------ devices that Hydra may ask
+
+
+class Devices(BaseModel):
+    jellyfin_url: str | None = Field(default=None, max_length=200)
+    hdfury_ip: str | None = Field(default=None, max_length=80)
+    mpv_check: bool | None = None
+
+
+@router.put("/devices")
+def put_devices(body: Devices, request: Request) -> dict:
+    from app.config import LipSyncConfig
+
+    config = request.app.state.config_store
+    cfg = config.get()
+    try:
+        cfg.lipsync = LipSyncConfig(**{**cfg.lipsync.model_dump(), **body.model_dump(exclude_none=True)})
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
+    config.save(cfg)
+    return _view(request)
+
+
+class ApiKey(BaseModel):
+    key: str = Field(max_length=200)
+
+
+@router.put("/jellyfin-key")
+def put_jellyfin_key(body: ApiKey, request: Request) -> dict:
+    """Kept in secrets.json, never sent back and never in a backup. Empty: forget it."""
+    key = body.key.strip()
+    if key and not key.isalnum():
+        raise HTTPException(status_code=422, detail="This does not look like an API key from Jellyfin (letters and digits only).")
+    set_secret(_runner(request).results_folder, jellyfin.KEY, key)
+    return _view(request)
+
+
+@router.get("/live")
+async def get_live(request: Request) -> dict:
+    return _live(_runner(request))
+
+
+@router.post("/players")
+async def find_players(request: Request) -> dict:
+    """The Jellyfin players that can be controlled now, and which clips are in a library."""
+    run = _runner(request)
+    try:
+        url, key = run.jellyfin_access()
+        async with jellyfin.new_client(url, key) as client:
+            return {"players": await jellyfin.players(client), "clips": sorted(await jellyfin.find_clips(client, clips.listed(run.folder)))}
+    except Refused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except jellyfin.JellyfinError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class CastAsk(BaseModel):
+    session: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9-]+$")
+    clip: str = Field(max_length=60)
+    starts: int = Field(default=3, ge=1, le=10)
+
+
+@router.post("/cast")
+async def start_cast(body: CastAsk, request: Request) -> dict:
+    return _call(request, _runner(request).start_cast, body.session, body.clip, body.starts)
+
+
+@router.post("/cast/stop")
+async def stop_cast(request: Request) -> dict:
+    await _runner(request).cast.cancel()
+    return _view(request)
+
+
+@router.post("/hdfury")
+async def test_hdfury(request: Request) -> dict:
+    """What the HDFury sees now. Read only."""
+    host = request.app.state.config_store.get().lipsync.hdfury_ip
+    if not host:
+        raise HTTPException(status_code=409, detail="Enter the HDFury's IP address first.")
+    try:
+        async with hdfury.new_client() as client:
+            return {"signal": await hdfury.read(host, client)}
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except hdfury.httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"The HDFury does not answer at {host}.") from exc
+
+
+@router.post("/watch")
+async def start_watch(request: Request) -> dict:
+    return _call(request, _runner(request).start_watch)
+
+
+@router.post("/watch/stop")
+async def stop_watch(request: Request) -> dict:
+    _runner(request).watch.stop()
+    return _view(request)
+
+
+# ------------------------------------------------------------------------------------------- asked by mpv
+
+
+@router.get("/mpv")
+def ask_for_mpv(
+    request: Request, fps: float | None = Query(default=None, ge=0, le=1000, allow_inf_nan=False), codec: str = Query(default="", max_length=60), profile: str = Query(default="", max_length=120),
+    title: str = Query(default="", max_length=300), bitstream: str = Query(default="yes", max_length=5), name: str = Query(default="", max_length=400), media: str = Query(default="", max_length=400),
+) -> dict:  # fmt: skip
+    """The delay for what mpv is about to play. 0 for everything that was not measured."""
+    cfg = request.app.state.config_store.get()
+    run = _runner(request)
+    return run.mpv.answer(
+        run.results_folder, ip=cfg.avr.ip if cfg.avr.brand == "yamaha" else "", check=cfg.lipsync.mpv_check, fps=fps, codec=codec, profile=profile, title=title,
+        bitstream=bitstream.lower() not in ("no", "0", "false"), name=f"{name} {media}",
+    )  # fmt: skip
+
+
+@router.get("/mpv/table")
+def mpv_table(request: Request, avr_ms: float = Query(default=0, ge=0, le=500)) -> dict:
+    """Every measured delay at once, for other programs."""
+    return {"ok": True, "avr_ms": avr_ms, "delays": mpv.table(_runner(request).results_folder, avr_ms)}
+
+
+@router.get("/mpv/hydra_lipsync.lua")
+def mpv_script(request: Request) -> PlainTextResponse:
+    """The script with this box's address in it, as the browser reached it."""
+    host = re.sub(r"[^A-Za-z0-9.:\[\]-]", "", request.headers.get("host") or "hydrasound.local")
+    return PlainTextResponse(mpv.script(f"http://{host}"), headers={"Content-Disposition": 'attachment; filename="hydra_lipsync.lua"'})
 
 
 class ClipAsk(BaseModel):

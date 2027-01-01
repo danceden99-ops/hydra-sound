@@ -58,6 +58,7 @@ class Record(Taken):
     center_ms: Ms | None = None
     plus_minus_ms: float = Field(default=0.0, ge=0, le=100)
     warnings: list[Annotated[str, Field(max_length=300)]] = Field(default=[], max_length=10)
+    picture: str = Field(default="", max_length=120)  # what an HDFury saw on the way to the screen
 
     @field_validator("rate")
     @classmethod

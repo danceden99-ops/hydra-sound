@@ -2,7 +2,7 @@
 // works out how early or late the sound is (backend app/lipsync). Hydra only shows values: the user enters them
 // in the AV receiver or in the player.
 
-import { ApiError, api, get, post } from "../../core/api.js";
+import { ApiError, api, get, post, put } from "../../core/api.js";
 import { actionButton, card, errText, every, fmtBytes } from "../../core/actions.js";
 import { clear, h, toast } from "../../core/dom.js";
 
@@ -59,7 +59,9 @@ export function mount(el) {
   let sending = null;
   let stopPoll = null;
   let sound = null; // the user's own sound file, on the box
-  const say = { clip: "", player: "Roku", other: "", otherOwn: false, avr: "", avrRead: false, playerMs: "0", through: false, phone: "", rate: "24", kind: "dd", ...remembered() };
+  let found = null; // Jellyfin players and the clips in its library
+  let stopLive = null;
+  const say = { clip: "", player: "Roku", other: "", otherOwn: false, avr: "", avrRead: false, playerMs: "0", through: false, phone: "", rate: "24", kind: "dd", target: "", ...remembered() };
   const keep = () => {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({ ...say, avrRead: false, avr: "" }));
@@ -67,11 +69,11 @@ export function mount(el) {
       /* private window */
     }
   };
-  const slots = Object.fromEntries(["tools", "clips", "film", "send", "work", "result", "history"].map((k) => [k, h("div", { id: `ls-${k}`, class: "ls-slot" })]));
+  const slots = Object.fromEntries(["tools", "devices", "clips", "film", "cast", "send", "work", "result", "mpv", "history"].map((k) => [k, h("div", { id: `ls-part-${k}`, class: "ls-slot" })]));
   clear(
     el,
     h("h2", {}, "Lip Sync (iPhone)"),
-    h("p", { class: "muted" }, "Optional. Measures at your seat how early or late the sound is, with a phone video of a test clip. It covers everything in between: player, AV receiver, projector or TV, and Hydra. The other procedures on the Calibration Plan stay as they are. Hydra changes nothing by itself: you enter the values. ", h("a", { href: "/help/LIP-SYNC.md", target: "_blank", rel: "noopener" }, "Guide")),
+    h("p", { class: "muted" }, "Optional. Measures at your seat how early or late the sound is, with a phone video of a test clip. It covers everything in between: player, AV receiver, projector or TV, and Hydra. The other procedures on the Calibration Plan stay as they are. You enter the values yourself, or mpv asks for its own. ", h("a", { href: "/help/LIP-SYNC.md", target: "_blank", rel: "noopener" }, "Guide")),
     Object.values(slots)
   );
 
@@ -90,10 +92,14 @@ export function mount(el) {
     if (gone) return;
     drawAll();
     if (data.job.running) follow();
+    if (data.cast.running || data.watch.running) live();
   }
 
   function drawAll() {
     drawTools();
+    if (!slots.devices.childElementCount) drawDevices(); // not while something may be typed there
+    drawCast();
+    drawMpv();
     drawClips();
     drawFilm();
     drawSend();
@@ -124,6 +130,42 @@ export function mount(el) {
       toast(st.ok ? "ffmpeg is installed" : "The installation failed. See the log.", st.ok ? "info" : "error");
       refresh();
     }, 2000);
+  }
+
+  // ------------------------------------------------------------------ devices
+  let devicesOpen = false;
+  function drawDevices() {
+    const j = data.jellyfin;
+    const url = h("input", { type: "text", id: "ls-jf-url", value: j.url, placeholder: "http://192.168.x.x:8096" });
+    const key = h("input", { type: "password", id: "ls-jf-key", autocomplete: "off", value: "", placeholder: j.key_set ? "saved" : "API key" });
+    const hd = h("input", { type: "text", id: "ls-hd-ip", value: data.hdfury_ip, placeholder: "192.168.x.x" });
+    clear(
+      slots.devices,
+      card("ls-devices", "Connections (optional)", [j.url && j.key_set ? "Jellyfin" : "", data.hdfury_ip ? "HDFury" : ""].filter(Boolean).join(", ") || "none",
+        h("details", { class: "advanced", id: "ls-devices", open: devicesOpen, ontoggle: (e) => { devicesOpen = e.target.open; } },
+          h("summary", {}, "Jellyfin, to play the clips from here, and HDFury, to watch the picture"),
+          h("h4", {}, "Jellyfin"),
+          h("p", { class: "muted small" }, "Make the key in Jellyfin: Dashboard, API Keys, +. It is stored on this box only, not in backups, and is never shown again."),
+          h("div", { class: "fields" }, field("Address of the server", url), field("API key", key)),
+          h("div", { class: "btnrow" },
+            actionButton("Save", async () => {
+              take(await put("/api/lipsync/devices", { jellyfin_url: url.value }));
+              if (key.value.trim()) take(await put("/api/lipsync/jellyfin-key", { key: key.value }));
+              drawDevices();
+              toast("Saved");
+            }, { id: "ls-jf-save", kind: "btn-primary" }),
+            j.key_set ? actionButton("Forget the key", async () => { found = null; take(await put("/api/lipsync/jellyfin-key", { key: "" })); drawDevices(); }) : null),
+          h("h4", {}, "HDFury (Vertex2 and alike)"),
+          h("p", { class: "muted small" }, "While a clip plays, Hydra notes what goes to the screen: resolution, frame rate, HDR, and lost signals. It only reads."),
+          h("div", { class: "fields" }, field("IP address", hd)),
+          h("div", { class: "btnrow" }, actionButton("Save and test", async () => {
+            take(await put("/api/lipsync/devices", { hdfury_ip: hd.value }));
+            drawDevices();
+            if (!hd.value.trim()) return toast("The HDFury was removed");
+            const got = await post("/api/lipsync/hdfury");
+            toast(got.signal ? `The HDFury sees: ${got.signal}` : "The HDFury answers. It sees no picture now.");
+          }, { id: "ls-hd-save", kind: "btn-primary" }))))
+    );
   }
 
   // ------------------------------------------------------------------ 1. clips
@@ -211,6 +253,127 @@ export function mount(el) {
     );
   }
 
+  // ------------------------------------------------------------------ playing from here, watching the picture
+  const CAST = { countdown: "Start recording now. The clip starts in a moment", starting: "Waiting for the player", playing: "Playing", pause: "Next start in a moment" };
+
+  function drawCast() {
+    const c = data.cast;
+    const w = data.watch;
+    const ready = data.jellyfin.url && data.jellyfin.key_set;
+    if (!ready && !data.hdfury_ip) return clear(slots.cast);
+    const parts = [];
+    if (ready && c.running) {
+      parts.push(h("div", { class: "note", id: "ls-casting" },
+        h("p", { role: "status" }, h("strong", {}, `${CAST[c.step] || "Working"}\u2026`), c.start ? ` Start ${c.start} of ${c.starts}.` : "", c.left_s ? ` ${c.left_s} s` : ""),
+        h("p", { class: "muted small" }, "Lock the phone on the white picture. Keep recording until all starts are done."),
+        h("div", { class: "btnrow" }, actionButton("Stop", async () => take(await post("/api/lipsync/cast/stop")), { id: "ls-cast-stop" }))));
+    } else if (ready) {
+      if (found && !found.players.some((p) => p.id === say.target)) say.target = found.players[0]?.id || "";
+      const mine = data.clips.filter((x) => found?.clips.includes(x.id));
+      if (found && mine.length && !mine.some((x) => x.id === say.clip)) say.clip = mine[0].id;
+      const go = actionButton("Cast the clip 3 times", async () => {
+        take(await post("/api/lipsync/cast", { session: say.target, clip: say.clip, starts: 3 }));
+      }, { id: "ls-cast", kind: "btn-primary" });
+      go.disabled = !mine.length || !say.target;
+      parts.push(
+        h("p", {}, "Instead of starting the clip by hand, Hydra can start it on a Jellyfin player, 3 times in a row. Open the Jellyfin app there first."),
+        found
+          ? h("div", { class: "fields" },
+              field("Player", select("ls-target", say.target, found.players.length ? found.players.map((p) => [p.id, `${p.device} (${p.app})${p.busy ? ", playing now" : ""}`]) : [["", "None found"]], (v) => { say.target = v; })),
+              field("Clip", select("ls-cast-clip", say.clip, mine.length ? mine.map((x) => [x.id, `${x.sound}, ${label(x.rate)}`]) : [["", "None in Jellyfin"]], (v) => { say.clip = v; drawSend(); })))
+          : null,
+        found && !found.players.length ? h("p", { class: "note warn" }, "No player can be controlled now. Open the Jellyfin app on it and search again.") : null,
+        found && !mine.length ? h("p", { class: "note warn" }, "None of the clips on this page is in a Jellyfin library. Copy them there, let Jellyfin scan the library, and search again.") : null,
+        h("div", { class: "btnrow" }, actionButton(found ? "Search again" : "Find players", async () => { found = await post("/api/lipsync/players"); drawCast(); }, { id: "ls-find", kind: found ? "" : "btn-primary" }), found ? go : null),
+        c.error ? h("p", { class: "note bad", id: "ls-cast-error" }, c.error) : null,
+        c.step === "done" ? h("p", { class: "note good", id: "ls-cast-done" }, "Done. Stop recording and send the video below.") : null);
+    }
+    parts.push((c.warnings || []).map((t) => h("p", { class: "note warn" }, t)));
+    if (data.hdfury_ip) {
+      parts.push(
+        h("h4", {}, "HDFury"),
+        w.running || w.changes.length
+          ? h("ul", { class: "small", id: "ls-hd-list" }, w.changes.slice(-6).map((x) => h("li", {}, `${x.at}  ${x.signal || "no signal"}`)))
+          : null,
+        w.running && !w.changes.length && w.failed ? h("p", { class: "note warn" }, "The HDFury does not answer.") : null,
+        c.running ? null : h("div", { class: "btnrow" }, w.running
+          ? actionButton("Stop watching", async () => take(await post("/api/lipsync/watch/stop")), { id: "ls-watch-stop" })
+          : actionButton("Watch the picture while I film", async () => take(await post("/api/lipsync/watch")), { id: "ls-watch" })),
+        h("p", { class: "muted small" }, ready ? "Starts by itself when a clip is cast. For a clip that you start by hand, press the button first." : "Press the button before you film. What it sees is kept with the next result."));
+    }
+    clear(slots.cast, card("ls-cast", "Play and watch from here", "optional", parts));
+  }
+
+  function live() {
+    if (stopLive) return;
+    stopLive = every(async () => {
+      const now = await get("/api/lipsync/live");
+      if (gone) return;
+      const was = data.cast.running;
+      const same = JSON.stringify([now.cast, now.watch]) === JSON.stringify([data.cast, data.watch]);
+      Object.assign(data, now);
+      if (!same) drawCast();
+      if (was && !now.cast.running) await castEnded();
+      if (!now.cast.running && !now.watch.running) {
+        stopLive?.();
+        stopLive = null;
+      }
+    }, 1000);
+  }
+
+  /** The form below then only needs the video. */
+  async function castEnded() {
+    const c = data.cast;
+    if (c.step !== "done") return;
+    const known = PLAYERS.some(([v]) => v && v === c.player);
+    Object.assign(say, { clip: c.clip, player: known ? c.player : "", other: known ? say.other : c.player, otherOwn: known ? say.otherOwn : c.own_delay });
+    if (data.avr.ip && data.avr.brand === "yamaha") {
+      try {
+        Object.assign(say, { avr: String((await post("/api/lipsync/avr", { ip: data.avr.ip })).lipsync_ms), avrRead: true });
+      } catch {
+        /* then it has to be typed */
+      }
+    }
+    playerDelay();
+    keep();
+    drawSend();
+  }
+
+  /** What Hydra told mpv when it played this clip. */
+  function playerDelay() {
+    const c = data.clips.find((x) => x.id === say.clip);
+    const last = c && data.asked.find((a) => a.clip && a.sound === c.sound && a.rate === label(c.rate));
+    if (last && say.player === "PC with mpv") say.playerMs = String(last.delay_ms);
+  }
+
+  // ------------------------------------------------------------------ 5. mpv
+  function drawMpv() {
+    const asked = data.asked;
+    clear(
+      slots.mpv,
+      card("ls-mpv", "5. Let mpv ask for the delay", asked.length ? `last asked ${asked[0].at}` : "optional",
+        h("p", {}, "With a small script, mpv asks Hydra for the right delay each time it opens a film, also when Jellyfin MPV Shim starts it. Formats that you have not measured play without a delay (0 ms), and so does everything when Hydra is off."),
+        h("ol", {},
+          h("li", {}, "Download the script and save it in mpv's ", h("strong", {}, "scripts"), " folder. On Windows: ", h("code", {}, "%APPDATA%\\mpv\\scripts"), "."),
+          h("li", {}, "Remove any ", h("code", {}, "audio-delay="), " line from mpv.conf, so that only the script sets it."),
+          h("li", {}, "Start a film. mpv shows for a moment what it set.")),
+        h("div", { class: "btnrow" }, h("a", { class: "btn btn-primary", id: "ls-script", href: "/api/lipsync/mpv/hydra_lipsync.lua", download: "hydra_lipsync.lua" }, "Download hydra_lipsync.lua")),
+        h("p", {}, check("ls-mpv-check", data.mpv_check, "Check mode: play the test clips with their delay too", async (v) => {
+          try {
+            take(await put("/api/lipsync/devices", { mpv_check: v }));
+          } catch (err) {
+            toast(errText(err), "error");
+          }
+        })),
+        h("p", { class: "muted small" }, "Normally the clips play without a delay, so that they can be measured. Switch this on to film once more and see whether the delay is right, then switch it off."),
+        asked.length
+          ? h("div", { class: "as-tablewrap" }, h("table", { class: "lt-results", id: "ls-asked" },
+              h("thead", {}, h("tr", {}, ["Asked at", "Sound", "Frame rate", "Delay", ""].map((t) => h("th", {}, t)))),
+              h("tbody", {}, asked.map((a) => h("tr", {}, h("td", {}, a.at), h("td", {}, a.sound), h("td", {}, a.rate), h("td", {}, `${a.delay_ms} ms`), h("td", { class: "muted small" }, { ok: "", "not measured": "not measured", "test clip": "test clip, no delay" }[a.reason]))))))
+          : null)
+    );
+  }
+
   // ------------------------------------------------------------------ 3. send
   function drawSend() {
     const clips = data.clips;
@@ -239,10 +402,10 @@ export function mount(el) {
       slots.send,
       card("ls-send", "3. Send the recording", "",
         h("div", { class: "fields" },
-          field("Clip that was played", select("ls-clip", say.clip, clips.length ? clips.map((c) => [c.id, `${c.sound}, ${label(c.rate)}${c.own ? "" : " (own sound)"}`]) : [["", "Make a clip first"]], (v) => { say.clip = v; })),
-          field("Player", select("ls-player", say.player, PLAYERS, (v) => { say.player = v; drawSend(); })),
+          field("Clip that was played", select("ls-clip", say.clip, clips.length ? clips.map((c) => [c.id, `${c.sound}, ${label(c.rate)}${c.own ? "" : " (own sound)"}`]) : [["", "Make a clip first"]], (v) => { say.clip = v; playerDelay(); drawSend(); })),
+          field("Player", select("ls-player", say.player, PLAYERS, (v) => { say.player = v; playerDelay(); drawSend(); })),
           say.player === "" ? field("Its name", h("input", { type: "text", id: "ls-other", maxlength: 40, value: say.other, oninput: (e) => { say.other = e.target.value; keep(); } })) : null,
-          ownDelay() ? field("Its own sound delay during the recording (ms)", h("input", { type: "number", id: "ls-player-ms", step: 1, value: say.playerMs, oninput: (e) => { say.playerMs = e.target.value; keep(); } }), say.player === "PC with mpv" ? "0, unless mpv.conf sets audio-delay" : "+ = sound later") : null,
+          ownDelay() ? field("Its own sound delay during the recording (ms)", h("input", { type: "number", id: "ls-player-ms", step: 1, value: say.playerMs, oninput: (e) => { say.playerMs = e.target.value; keep(); } }), say.player === "PC with mpv" ? "0, unless mpv.conf or Hydra's script set one" : "+ = sound later") : null,
           field("Lip Sync of the AV receiver during the recording (ms)", ms, say.avrRead ? "Read from the receiver" : "0 if you have no AV receiver")),
         say.player === "" ? check("ls-other-own", say.otherOwn, "This player can delay its own sound", (v) => { say.otherOwn = v; drawSend(); }) : null,
         h("div", { class: "btnrow" }, field("Yamaha's IP address", ip), read),
@@ -301,6 +464,7 @@ export function mount(el) {
     data = { ...data, ...view };
     drawAll();
     if (data.job.running) follow();
+    if (data.cast.running || data.watch.running) live();
   }
 
   function follow() {
@@ -385,6 +549,7 @@ export function mount(el) {
             h("strong", {}, `${r.player}, ${r.sound}, ${r.rate_label} `), badge(r.verdict), r.current ? null : h("span", { class: "badge muted" }, "older setup, not counted"),
             h("div", {}, `Starts: ${r.starts.map(offset).join(", ")}`),
             h("div", { class: "muted small" }, [r.at, `AV receiver at ${r.avr_ms} ms`, r.own_delay ? `player at ${r.player_ms} ms` : "", r.setup, r.plus_minus_ms ? `\u00b1 ${Math.ceil(r.plus_minus_ms)} ms` : "", r.front_ms !== null && r.center_ms !== null ? `front ${offset(r.front_ms)}, center ${offset(r.center_ms)}` : ""].filter(Boolean).join(" \u00b7 ")),
+            r.picture ? h("div", { class: "muted small" }, `Picture on the way to the screen: ${r.picture}`) : null,
             r.warnings.map((w) => h("div", { class: "note warn small" }, w))),
           h("div", { class: "rowactions" }, actionButton("Delete", async () => {
             if (!window.confirm("Delete this measurement?")) return;
@@ -398,6 +563,7 @@ export function mount(el) {
   return () => {
     gone = true;
     stopPoll?.();
+    stopLive?.();
     sending?.stop();
   };
 }

@@ -414,6 +414,32 @@ class AvrConfig(BaseModel):
     last_read: dict | None = None
 
 
+class LipSyncConfig(BaseModel):
+    """Calibrate -> Lip Sync: devices that Hydra may ask. Jellyfin's API key is in secrets.json."""
+
+    jellyfin_url: str = ""
+    hdfury_ip: str = ""
+    mpv_check: bool = False  # test clips get the measured delay too, to check it
+
+    @field_validator("jellyfin_url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        v = v.strip().rstrip("/")
+        if v and "://" not in v:
+            v = f"http://{v}"
+        if v and not re.fullmatch(r"https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,120}[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~/-]{0,80})?", v):
+            raise ValueError("This is not a web address such as http://192.168.1.10:8096")
+        return v
+
+    @field_validator("hdfury_ip")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,78}[A-Za-z0-9])?", v):
+            raise ValueError("This is not an IP address such as 192.168.1.20")
+        return v
+
+
 class ClusterProfileLink(BaseModel):
     """Maps a Leader profile change to a Follower profile switch."""
 
@@ -615,6 +641,7 @@ class HydraConfig(BaseModel):
     dba: DBAConfig = Field(default_factory=DBAConfig)
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     avr: AvrConfig = Field(default_factory=AvrConfig)
+    lipsync: LipSyncConfig = Field(default_factory=LipSyncConfig)
     home_assistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     reporting: ReportingConfig = Field(default_factory=ReportingConfig)
     profiles: ProfilesConfig = Field(default_factory=ProfilesConfig)

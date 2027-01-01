@@ -6,7 +6,8 @@ what to set. It measures the whole chain at once: player, AV receiver, projector
 The other procedures stay as they are. The **AVR calibration helper** works out a Lip Sync value from distances; this page
 measures it. If you use both, take the measured value.
 
-Hydra changes nothing by itself. You enter the values in the AV receiver or in the player.
+Hydra changes nothing by itself. You enter the values in the AV receiver or in the player, or mpv asks Hydra for its own
+(see below).
 
 Full and Standard builds only. The page needs the free program ffmpeg. New installs have it; on a box that was updated, press
 **Install ffmpeg** on the page once.
@@ -26,6 +27,53 @@ Full and Standard builds only. The page needs the free program ffmpeg. New insta
    that from a Yamaha. Measuring takes about as long as the recording. Music goes on.
 4. **Enter the value** that the page shows, and record once more to check it.
 
+## Playing the clips from Hydra (Jellyfin, from v10.1)
+
+Hydra can start a clip on a Jellyfin player, 3 times in a row, so you only hold the phone.
+
+1. Open **Connections**. Enter the address of your Jellyfin server, and an API key that you make there (Dashboard, API Keys).
+   The key stays on the box, is in no backup, and is never shown again.
+2. Copy the clips into a Jellyfin library and let Jellyfin scan it. Hydra finds them by their size or file name.
+3. Open the Jellyfin app on the player. Press **Find players**, choose the player and the clip.
+4. Start recording, press **Cast the clip 3 times**, and lock the phone on the white picture.
+5. When it is done, the form is filled in. Send the video.
+
+It works with apps that Jellyfin can control, such as Jellyfin MPV Shim, and JellyRock on a Roku (2.23 or newer; a server with
+https needs JellyRock's server plugin). Hydra warns when Jellyfin converts the clip's sound, because then another format is
+measured.
+
+## Watching an HDFury (from v10.1)
+
+Enter its IP address under **Connections**. While a clip is cast, or after **Watch the picture while I film**, Hydra reads what
+goes to the screen once a second: resolution, frame rate, HDR and lost signals. It is kept with the result, and Hydra warns
+when the screen did not run at the clip's frame rate. Hydra never changes anything on the HDFury. Tried with a Vertex2.
+
+## mpv asks Hydra for the delay (from v10.1)
+
+mpv can need a different delay for each sound format. With a small script it asks Hydra each time it opens a film.
+
+1. Press **Download hydra_lipsync.lua** and save the file in mpv's `scripts` folder (Windows: `%APPDATA%\mpv\scripts`). Your
+   box's address is in it already, as your browser reached it. If the name ends in `.local` and mpv waits long, open Hydra by its
+   IP address and download the script again.
+2. Remove any `audio-delay=` line from `mpv.conf`.
+
+- **Only what you measured counts.** Another sound format, another frame rate, or a box that is off means 0 ms. The script never
+  guesses and never holds up a film.
+- **The AV receiver's present value is taken into account** when Hydra knows a Yamaha's address. Otherwise Hydra uses the value
+  from your newest measurement.
+- **Test clips play with 0 ms**, so that you measure the undelayed chain. To check a delay, switch on **Check mode**, film
+  once more, and switch it off.
+- Settings of the script, if you need them, go into `script-opts/hydra_lipsync.conf`: `url`, `timeout` (seconds), `osd` (yes/no).
+
+For your own scripts, both addresses answer in JSON:
+
+| Address | Answer |
+|---|---|
+| `/api/lipsync/mpv?fps=23.976&codec=truehd&profile=Dolby%20TrueHD%20%2B%20Dolby%20Atmos&bitstream=yes` | `delay` in seconds, `delay_ms`, `found`, `reason` (`ok`, `not measured`, `test clip`) |
+| `/api/lipsync/mpv/table?avr_ms=0` | every measured delay at once |
+
+`bitstream=no` means that mpv decodes the sound itself; that counts as PCM.
+
 ## What the result means
 
 - **Early** means the sound comes before the picture, **late** after it.
@@ -42,7 +90,7 @@ Full and Standard builds only. The page needs the free program ffmpeg. New insta
 - **A delay can only make sound later.** If the sound is late already, the picture has to wait: a slower picture setting on the
   projector or TV. Or play that film on another player.
 - **mpv can do both.** `audio-delay` takes a value for each sound format, also a negative one (sound earlier). The page
-  shows the line for `mpv.conf`.
+  shows the line for `mpv.conf`, or a script lets mpv ask for it.
 
 ## When to measure again
 
@@ -74,4 +122,5 @@ iCloud Drive or Google Drive, or choose the video from **Files**.
 
 `app/lipsync`: `clips.py` makes the clips, `analyze.py` reads a recording, `advice.py` judges the results, `store.py` keeps them
 in `lipsync.json` (in the backup), `runner.py` holds the one upload and the one running job (`job.py`, a process of its own at
-low priority). Tests with simulated phones: `backend/tests/test_lipsync.py`. Log lines start with `[lipsync]`.
+low priority), `jellyfin.py` casts, `hdfury.py` watches, `mpv.py` and `hydra_lipsync.lua` serve mpv. Tests:
+`backend/tests/test_lipsync.py` with simulated phones, `test_lipsync_devices.py` with a stand-in for Jellyfin and a real mpv. Log lines start with `[lipsync]`.
