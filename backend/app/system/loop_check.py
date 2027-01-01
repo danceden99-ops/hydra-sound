@@ -209,19 +209,37 @@ class LivePath(BoxPath):
     def _player(self, rate: int) -> list[str]:
         return ["aplay", "-q", "-D", "camilladsp", "-t", "raw", "-f", "S32_LE", "-c", "2", "-r", str(rate), "-"]
 
-    def stream(self, x: np.ndarray, rate: int, volume: str) -> None:
-        """One track, as a player would play it."""
+    def stream(self, x: np.ndarray, rate: int, volume: str, *, after_start: Callable[[], None] | None = None) -> None:
+        """One track, as a player would play it.
+
+        When ``after_start`` is given, it runs ~0.3 s after launching ``aplay`` so CamillaDSP opens
+        the 16i16 playback stream (``0x01``) *before* ``arecord`` opens capture (``0x81``). On the
+        Scarlett 16i16 4th Gen (``Implicit Feedback Mode: Yes``), opening ``arecord`` first causes
+        CamillaDSP 4.1.3 to stall every ~42 ms and drop the rest of the track.
+        """
         (self.box / VOLUME).write_text(volume, encoding="utf-8")
         env = {**os.environ, "HYDRA_CONFIG_PATH": str(self.box / "config.json")}
         pcm = np.clip(np.rint(x * FULL), -FULL, FULL - 1).astype("<i4").tobytes()
         duration = len(x) / rate
         began = time.monotonic()
         try:
-            res = subprocess.run(self._player(rate), input=pcm, env=env, capture_output=True, timeout=duration + 30, check=False)
+            if after_start is None:
+                res = subprocess.run(self._player(rate), input=pcm, env=env, capture_output=True, timeout=duration + 30, check=False)
+                rc, said = res.returncode, res.stderr.decode(errors="replace")
+            else:
+                proc = subprocess.Popen(self._player(rate), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+                timer = threading.Timer(0.3, after_start)
+                timer.start()
+                try:
+                    _out, err = proc.communicate(input=pcm, timeout=duration + 30)
+                finally:
+                    timer.cancel()
+                if not timer.finished.is_set():
+                    after_start()
+                rc, said = proc.returncode, (err or b"").decode(errors="replace")
         except subprocess.TimeoutExpired as exc:
             raise CheckError("The player did not finish: the sound card or CamillaDSP stands still.") from exc
-        said = res.stderr.decode(errors="replace")
-        if res.returncode:
+        if rc:
             raise CheckError(f"The player could not play: {said.strip()[-300:]}")
         if "underrun" in said:
             self.faults.append("the player ran dry")
@@ -244,14 +262,40 @@ class LivePath(BoxPath):
         for path in feeds:
             Path(path).unlink(missing_ok=True)
         taps = [Tap(p) for p in feeds]
-        self.listen(out_rate)
-        try:
-            self.stream(x, rate, volume)
-            time.sleep(0.4)
-        finally:
-            data, fault = self.rec.stop()
-            for t in taps:
-                t.close()
+        real_rec = isinstance(self.rec, Recorder)
+        if real_rec:
+            pad = np.zeros((int(0.6 * rate), x.shape[1]), dtype=x.dtype)
+            started = threading.Event()
+            start_err: list[Exception] = []
+
+            def _start_rec() -> None:
+                if started.is_set():
+                    return
+                started.set()
+                try:
+                    self.rec.start(out_rate)
+                    self.last_rate = out_rate
+                except Exception as exc:
+                    start_err.append(exc)
+
+            try:
+                self.stream(np.concatenate([pad, x]), rate, volume, after_start=_start_rec)
+                if start_err:
+                    raise start_err[0]
+                time.sleep(0.4)
+            finally:
+                data, fault = self.rec.stop() if started.is_set() else (np.zeros((0, channels), "<i4"), "")
+                for t in taps:
+                    t.close()
+        else:
+            self.listen(out_rate)
+            try:
+                self.stream(x, rate, volume)
+                time.sleep(0.4)
+            finally:
+                data, fault = self.rec.stop()
+                for t in taps:
+                    t.close()
         if fault:
             self.faults.append("the recording lost samples")
         own = [c for c in range(min(channels, data.shape[1])) if c not in self.slots]
@@ -437,14 +481,35 @@ class LoopCheck:
             self.report.add("gaps", what, _graded(max(gaps), GAP_S), f"{np.median(gaps):.1f} s typically, {max(gaps):.1f} s at most{more}")
 
     def _in_one(self, rates, volumes, tones, level, seconds) -> list[dict | None]:
-        self.path.listen(self.rate)
+        real_rec = isinstance(self.path.rec, Recorder)
+        started = threading.Event()
+        start_err: list[Exception] = []
+
+        def _start_rec() -> None:
+            if started.is_set():
+                return
+            started.set()
+            try:
+                self.path.rec.start(self.rate)
+                self.path.last_rate = self.rate
+            except Exception as exc:
+                start_err.append(exc)
+
+        if not real_rec:
+            self.path.listen(self.rate)
+            started.set()
         try:
             for i, (rate, db) in enumerate(zip(rates, volumes, strict=True)):
                 self.tell(0.05 + 0.85 * i / len(rates), f"Track {i + 1} of {len(rates)}: {rate / 1000:g} kHz")
-                self._track(i, rate, db, tones, level, seconds)
+                if real_rec and i == 0:
+                    self._track(i, rate, db, tones, level, seconds, lead_s=0.6, after_start=_start_rec)
+                    if start_err:
+                        raise start_err[0]
+                else:
+                    self._track(i, rate, db, tones, level, seconds)
             time.sleep(0.4)
         finally:
-            data, fault = self.path.rec.stop()
+            data, fault = self.path.rec.stop() if started.is_set() else (np.zeros((0, self.path.rec.channels), "<i4"), "")
         if fault:
             raise CheckError("The recording lost samples, so this test says nothing. Run it again.")
         own = [c for c in range(min(self.path.device_channels, data.shape[1])) if c not in self.path.slots]
@@ -481,11 +546,14 @@ class LoopCheck:
             out.append({"db": _db(math.sqrt(float(np.mean(tail**2))) + 1e-12), "s": seconds if b - a > seconds * rate else (b - a) / rate, "gap": max(0.0, a / rate - max(0.0, len(data) / rate - took))})
         return out
 
-    def _track(self, i: int, rate: int, db: float, tones, level: float, seconds: float) -> None:
+    def _track(self, i: int, rate: int, db: float, tones, level: float, seconds: float, *, lead_s: float = 0.0, after_start: Callable[[], None] | None = None) -> None:
         if i % 4 == 2:  # muted between two tracks, and off again before the next one
             (self.path.box / VOLUME).write_text(_volume_text(db, True), encoding="utf-8")
         usable = [t for t in tones if t[0] < 0.4 * rate]
-        self.path.stream(_tones(rate, seconds, usable, level, fade=0.005), rate, _volume_text(db, False))
+        sig = _tones(rate, seconds, usable, level, fade=0.005)
+        if lead_s > 0:
+            sig = np.concatenate([np.zeros((int(lead_s * rate), sig.shape[1]), dtype=sig.dtype), sig])
+        self.path.stream(sig, rate, _volume_text(db, False), after_start=after_start)
 
     # ------------------------------------------------------------ a cable from one socket to a spare input
     def socket(self) -> None:

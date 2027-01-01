@@ -6,13 +6,21 @@ import { get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { loopBlock, stepBlock } from "./loop-tests.js";
 
-const LABELS = { 30: "30 seconds", 300: "5 minutes", 3600: "1 hour" };
+const LABELS = { 30: "30 seconds", 60: "1 minute", 300: "5 minutes", 3600: "1 hour" };
 const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"] };
 const TESTS = {
   loop: { title: "16i16 loop tests" },
   dsp: {
     title: "Audio Path Check",
     about: "Checks that what leaves CamillaDSP is what your settings say: crossovers, EQ, FIR, levels, delays, polarity, headroom, noise, and the volume a stream starts with. It plays test signals into memory only. Nothing goes to a speaker, so the amps can be on, and music keeps playing. Run it after importing a FIR, changing a crossover or updating.",
+  },
+  fir: {
+    title: "FIR load & thermal test",
+    about: "Runs continuous 65,536-tap 2-channel FFT FIR convolution in memory with all speakers muted, while monitoring CPU load, CPU temperature, RP1 temperature, fan speed, and throttling.",
+  },
+  stress: {
+    title: "Stress test",
+    about: "Runs all non-cable confidence tests simultaneously with all speakers muted: Audio Path Check, FIR load & thermals, AES67 network loop, PTP clock test, and ADAT loop (when two 16i16s are ready). Unavailable sub-tests are skipped with a warning. Last result updates live as each test progresses.",
   },
   ptp: {
     title: "PTP clock",
@@ -317,6 +325,62 @@ export function mount(el) {
     );
   }
 
+  function firBlock(data) {
+    const t = TESTS.fir;
+    const durs = data.fir_durations || [60, 300];
+    const seconds = h("select", { "aria-label": `Length of ${t.title}`, id: "fir-seconds" }, durs.map((s) => h("option", { value: s }, LABELS[s] || `${s} s`)));
+    const start = h(
+      "button",
+      {
+        class: "btn btn-primary",
+        type: "button",
+        id: "start-fir",
+        disabled: data.running,
+        onclick: () => {
+          if (!window.confirm("Speakers are muted and playback stops during the FIR load test. Start?")) return;
+          start.disabled = true;
+          call("/api/confidence/start", { test: "fir", seconds: Number(seconds.value) });
+        },
+      },
+      "Start"
+    );
+    return h(
+      "section",
+      { class: "block", id: "block-confidence-fir" },
+      h("header", {}, h("h3", {}, t.title)),
+      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), h("div", { class: "buttons" }, seconds, start))
+    );
+  }
+
+  function stressBlock(data) {
+    const t = TESTS.stress;
+    const online = data.followers.filter((f) => f.online);
+    const follower = online.length ? h("select", { "aria-label": `Follower for ${t.title}`, id: "stress-follower" }, online.map((f) => h("option", { value: f.uuid }, f.name))) : null;
+    const durs = data.stress_durations || [60, 300, 3600];
+    const seconds = h("select", { "aria-label": `Length of ${t.title}`, id: "stress-seconds" }, durs.map((s) => h("option", { value: s }, LABELS[s] || `${s} s`)));
+    const start = h(
+      "button",
+      {
+        class: "btn btn-primary",
+        type: "button",
+        id: "start-stress",
+        disabled: data.running,
+        onclick: () => {
+          if (!window.confirm("Playback stops and speakers are muted during the combined Stress test. Start?")) return;
+          start.disabled = true;
+          call("/api/confidence/start", { test: "stress", follower_uuid: follower ? follower.value : "", seconds: Number(seconds.value) });
+        },
+      },
+      "Start Stress test"
+    );
+    return h(
+      "section",
+      { class: "block", id: "block-confidence-stress" },
+      h("header", {}, h("h3", {}, t.title)),
+      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), h("div", { class: "buttons" }, follower, seconds, start))
+    );
+  }
+
   function render(data) {
     last = data;
     // The choices are only redrawn when something about them changes, so a selection is not lost.
@@ -330,6 +394,8 @@ export function mount(el) {
         top,
         outputBlock(data.output_check || [], Boolean(data.output_stop), data.output_problem || ""),
         dspBlock(data),
+        firBlock(data),
+        stressBlock(data),
         loopBox,
         ptpBlock(data),
         ...notes,
@@ -376,11 +442,11 @@ export function mount(el) {
             )
           )
         : null,
-      r && !data.running
+      r
         ? h(
             "section",
             { class: "block", id: "block-confidence-result" },
-            h("header", {}, h("h3", {}, "Last result"), h("span", { class: `badge ${tone}` }, word)),
+            h("header", {}, h("h3", {}, data.running ? "Last result (live)" : "Last result"), h("span", { class: `badge ${tone}` }, word)),
             h("div", { class: "block-body" }, h("p", {}, r.summary), r.checks ? checkTable(r.checks) : null, h("p", { class: "muted small" }, about))
           )
         : null,

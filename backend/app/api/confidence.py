@@ -10,7 +10,7 @@ from typing import Literal
 from app.audio import equipment
 from app.features import feature_available
 from app.output import watch
-from app.system import loop_tests, ptp_test
+from app.system import fir_stress, loop_tests, ptp_test
 from app.system.confidence import (
     DURATIONS,
     AdatEcho,
@@ -35,7 +35,7 @@ peer_router = APIRouter(prefix="/api/confidence/peer", tags=["confidence"])
 
 
 class StartRequest(BaseModel):
-    test: Literal["aes67", "adat", "ptp", "dsp", "loop"]
+    test: Literal["aes67", "adat", "ptp", "dsp", "loop", "fir", "stress"]
     follower_uuid: str = ""
     address: str = ""  # ptp: the address of a unit found by the scan. dsp: another unit, "" is this one
     seconds: int = 30
@@ -85,6 +85,8 @@ async def get_confidence(request: Request) -> dict:
             for f in (cfg.cluster.known_followers if leader else [])
         ],
         "durations": list(DURATIONS),
+        "fir_durations": list(fir_stress.FIR_DURATIONS),
+        "stress_durations": list(fir_stress.STRESS_DURATIONS),
         "units": [{"name": u["name"], "ip": u["ip"]} for u in await _other_units(state, search=False)],
         # Reading the mixer while a test runs would get in its way.
         "adat": None if runner.running else await asyncio.to_thread(adat_ready),
@@ -156,6 +158,21 @@ async def peer_ptp(request: Request) -> dict:
 async def start_confidence(body: StartRequest, request: Request) -> dict:
     state = request.app.state
     cfg = state.config_store.get()
+    if body.test == "fir":
+        if body.seconds not in fir_stress.FIR_DURATIONS:
+            raise HTTPException(status_code=422, detail=f"seconds must be one of {fir_stress.FIR_DURATIONS}")
+        return _start(state, "fir", _this_unit(cfg), body.seconds)
+    if body.test == "stress":
+        if body.seconds not in fir_stress.STRESS_DURATIONS:
+            raise HTTPException(status_code=422, detail=f"seconds must be one of {fir_stress.STRESS_DURATIONS}")
+        follower = None
+        if cfg.cluster.role == "leader":
+            online = [f for f in cfg.cluster.known_followers if f.status == "online"]
+            if body.follower_uuid:
+                follower = next((f for f in online if f.uuid == body.follower_uuid), None)
+            elif online:
+                follower = online[0]
+        return _start(state, "stress", follower or _this_unit(cfg), body.seconds)
     if body.seconds not in DURATIONS:
         raise HTTPException(status_code=422, detail=f"seconds must be one of {DURATIONS}")
     if body.test == "ptp":

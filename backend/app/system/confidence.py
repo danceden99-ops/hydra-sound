@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import httpx
 from app.audio import equipment
-from app.system import dsp_job, loop_tests, loop_unit, ptp_test
+from app.system import dsp_job, fir_stress, loop_tests, loop_unit, ptp_test
 from app.system.safe_file import read_dict, set_aside, write_safely
 
 logger = logging.getLogger(__name__)
@@ -539,16 +539,24 @@ class ConfidenceRunner:
         if self.running:
             raise RuntimeError("A confidence test is already running.")
         measure = getattr(self.state, "measure_session", None)
-        if test in ("adat", "dsp", "loop") and measure is not None and measure.hold is not None:
+        if test in ("adat", "dsp", "loop", "fir", "stress") and measure is not None and measure.hold is not None:
             raise RuntimeError("Subwoofer Tuning is open. Press Resume music there first.")
         self._stop = threading.Event()
         self._started = time.monotonic()
         self.lines.clear()
         self.info = {"test": test, "follower": follower.name or follower.ip, "seconds": seconds, "message": "", "result": None, "progress": 0.0}
         self._answer = ""
-        run = {"aes67": self._network, "adat": self._adat, "ptp": self._ptp, "dsp": self._dsp, "loop": lambda _u, _s: self._loop(tests or [])}[test]
+        run = {
+            "aes67": self._network,
+            "adat": self._adat,
+            "ptp": self._ptp,
+            "dsp": self._dsp,
+            "loop": lambda _u, _s: self._loop(tests or []),
+            "fir": self._fir,
+            "stress": self._stress,
+        }[test]
         base = f"http://{follower.ip}:{follower.port}"
-        url = {"ptp": base, "dsp": f"{base}/api/confidence/peer/dsp" if follower.ip else ""}.get(test, f"{base}/api/confidence/follower")
+        url = {"ptp": base, "dsp": f"{base}/api/confidence/peer/dsp" if follower.ip else "", "fir": "", "stress": base if follower.ip else ""}.get(test, f"{base}/api/confidence/follower")
         self._task = asyncio.create_task(self._guard(run, url, seconds))
 
     async def _guard(self, run, url: str, seconds: int) -> None:
@@ -766,6 +774,222 @@ class ConfidenceRunner:
             return {"grade": result["grade"], "checks": result["checks"], "summary": result["summary"]}
         await self._ask("DELETE", url)
         return None
+
+    # ------------------------------------------------------------ FIR load & thermal test
+    def _live_result(self, summary: str, checks: list[dict], grade: str = "pass", counts: str = "") -> None:
+        self.info["result"] = {
+            "ok": grade != "fail",
+            "grade": grade,
+            "summary": summary,
+            "counts": counts,
+            "test": self.info["test"],
+            "follower": self.info["follower"],
+            "seconds": self.info["seconds"],
+            "when": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "checks": list(checks),
+        }
+
+    async def _fir(self, _url: str, seconds: int) -> None:
+        hold = AudioHold(self.state, "the FIR load test")
+        checks: list[dict] = [{"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "warn", "text": "Starting…"}]
+        self._live_result(f"Running 65,536-tap FIR load test ({seconds} s) with speakers muted…", checks, "warn")
+        try:
+            await hold.hold()
+            self._say(f"Speakers muted; running 65,536-tap FIR convolution for {seconds} s")
+            last_log = [0.0]
+
+            def on_sample(stats: fir_stress.FirStats, snap: dict) -> None:
+                line = fir_stress.format_thermal_line(snap)
+                now = time.monotonic()
+                checks[0] = {
+                    "id": "fir",
+                    "part": "FIR load & thermals",
+                    "name": "FIR convolution",
+                    "grade": "fail" if snap.get("throttle_now") or (snap.get("cpu_c") or 0) >= fir_stress.FAIL_TEMP_C else "warn" if (snap.get("cpu_c") or 0) >= fir_stress.WARN_TEMP_C else "pass",
+                    "text": f"{stats.blocks:,} blocks ({stats.blocks_per_s:.0f}/s) · {line}",
+                }
+                self._live_result(f"Running FIR load test ({int(stats.elapsed)}/{seconds} s): {line}", checks, checks[0]["grade"])
+                if now - last_log[0] >= (10.0 if seconds <= 60 else 30.0):
+                    last_log[0] = now
+                    self._say(f"FIR {stats.blocks:,} blocks ({stats.blocks_per_s:.0f}/s) — {line}")
+
+            stats = await asyncio.to_thread(fir_stress.run_fir_load, seconds, self._stop, on_sample)
+        finally:
+            await hold.release()
+        grade, summary = stats.grade_and_summary()
+        if self._stop.is_set():
+            summary = f"Stopped early. {summary}"
+        checks[0] = {"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": grade, "text": summary}
+        self._graded(checks, grade, f"FIR load test OK: {summary}")
+
+    # ------------------------------------------------------------ combined Stress Test
+    async def _stress(self, base: str, seconds: int) -> None:
+        hold = AudioHold(self.state, "the stress test")
+        checks: dict[str, dict] = {
+            "dsp": {"id": "dsp", "part": "Audio & DSP", "name": "Audio Path Check", "grade": "warn", "text": "Waiting…"},
+            "fir": {"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "warn", "text": "Waiting…"},
+            "aes67": {"id": "aes67", "part": "Network & clocks", "name": "AES67 network loop", "grade": "warn", "text": "Waiting…"},
+            "ptp": {"id": "ptp", "part": "Network & clocks", "name": "PTP clock", "grade": "warn", "text": "Waiting…"},
+            "adat": {"id": "adat", "part": "Optical link", "name": "ADAT loop", "grade": "warn", "text": "Waiting…"},
+        }
+
+        def publish(summary: str | None = None) -> None:
+            rows = list(checks.values())
+            grades = {r["grade"] for r in rows}
+            g = "fail" if "fail" in grades else "warn" if "warn" in grades else "pass"
+            self._live_result(summary or f"Stress test running ({seconds} s): updating live…", rows, g)
+
+        publish()
+        self._say(f"Stress test starting ({seconds} s): speakers muted during combined load")
+        peer_url = f"{base}/api/confidence/follower" if base else ""
+        has_peer = bool(base)
+        ptp_here = (await asyncio.to_thread(ptp_test.reading, self.state))["running"]
+        local_adat = await asyncio.to_thread(adat_ready)
+        echo_started = False
+        adat_started = False
+        adat_proc: asyncio.subprocess.Process | None = None
+
+        async def run_dsp_part() -> None:
+            checks["dsp"]["text"] = "Running…"
+            publish()
+            try:
+                res = await dsp_job.run(self.state, self._stop, lambda _p, m: None)
+                if res is None:
+                    checks["dsp"] = {**checks["dsp"], "grade": "warn", "text": "Stopped early."}
+                else:
+                    checks["dsp"] = {**checks["dsp"], "grade": res["grade"], "text": res.get("summary") or f"{len(res['checks'])} checks passed."}
+                self._say(f"[stress] Audio Path Check: {checks['dsp']['grade'].upper()} — {checks['dsp']['text']}", logging.INFO if checks["dsp"]["grade"] != "fail" else logging.WARNING)
+            except Exception as exc:
+                checks["dsp"] = {**checks["dsp"], "grade": "fail", "text": str(exc)}
+                self._say(f"[stress] Audio Path Check failed: {exc}", logging.WARNING)
+            publish()
+
+        async def run_fir_part() -> None:
+            last_log = [0.0]
+
+            def on_sample(stats: fir_stress.FirStats, snap: dict) -> None:
+                line = fir_stress.format_thermal_line(snap)
+                g = "fail" if snap.get("throttle_now") or (snap.get("cpu_c") or 0) >= fir_stress.FAIL_TEMP_C else "warn" if (snap.get("cpu_c") or 0) >= fir_stress.WARN_TEMP_C else "pass"
+                checks["fir"] = {**checks["fir"], "grade": g, "text": f"{stats.blocks:,} blocks ({stats.blocks_per_s:.0f}/s) · {line}"}
+                publish()
+                if time.monotonic() - last_log[0] >= (15.0 if seconds <= 60 else 60.0):
+                    last_log[0] = time.monotonic()
+                    self._say(f"[stress] FIR {stats.blocks:,} blocks ({stats.blocks_per_s:.0f}/s) — {line}")
+
+            stats = await asyncio.to_thread(fir_stress.run_fir_load, seconds, self._stop, on_sample)
+            g, summary = stats.grade_and_summary()
+            checks["fir"] = {**checks["fir"], "grade": g, "text": summary}
+            self._say(f"[stress] FIR: {g.upper()} — {summary}", logging.INFO if g != "fail" else logging.WARNING)
+            publish()
+
+        async def run_aes67_part() -> None:
+            nonlocal echo_started
+            if not has_peer:
+                checks["aes67"] = {**checks["aes67"], "grade": "warn", "text": "Skipped: no online follower selected."}
+                publish()
+                return
+            try:
+                await self._ask("POST", f"{peer_url}/echo", json={"seconds": seconds + 15})
+                echo_started = True
+                stats = LoopStats(int(seconds / PTIME_S))
+                worker = asyncio.create_task(asyncio.to_thread(run_loop, stats, seconds, self._stop))
+                while not worker.done():
+                    await asyncio.wait([worker], timeout=2)
+                    checks["aes67"] = {**checks["aes67"], "grade": "fail" if stats.lost or stats.damaged else "pass", "text": stats.line()}
+                    publish()
+                await worker
+                ok, summary = stats.verdict()
+                checks["aes67"] = {**checks["aes67"], "grade": "pass" if ok else "fail", "text": summary}
+                self._say(f"[stress] AES67: {'PASS' if ok else 'FAIL'} — {summary}", logging.INFO if ok else logging.WARNING)
+            except Exception as exc:
+                checks["aes67"] = {**checks["aes67"], "grade": "fail", "text": str(exc)}
+                self._say(f"[stress] AES67 failed: {exc}", logging.WARNING)
+            publish()
+
+        async def run_ptp_part() -> None:
+            if not (has_peer and ptp_here):
+                why = "PTP is not running on this unit." if not ptp_here else "no online follower selected."
+                checks["ptp"] = {**checks["ptp"], "grade": "warn", "text": f"Skipped: {why}"}
+                publish()
+                return
+            try:
+                samples = ptp_test.Samples()
+                gap = 1.0 if seconds <= 300 else 5.0
+                end = time.monotonic() + seconds
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    while time.monotonic() < end and not self._stop.is_set():
+                        began = time.monotonic()
+                        mine, theirs = await asyncio.gather(
+                            asyncio.to_thread(ptp_test.reading, self.state), ptp_test.ask(client, base)
+                        )
+                        samples.add(mine, theirs)
+                        checks["ptp"] = {**checks["ptp"], "grade": "pass", "text": samples.line()}
+                        publish()
+                        wait = max(0.0, min(gap - (time.monotonic() - began), end - time.monotonic()))
+                        await asyncio.to_thread(self._stop.wait, wait)
+                ok, summary = samples.verdict()
+                checks["ptp"] = {**checks["ptp"], "grade": "pass" if ok else "fail", "text": summary}
+                self._say(f"[stress] PTP: {'PASS' if ok else 'FAIL'} — {summary}", logging.INFO if ok else logging.WARNING)
+            except Exception as exc:
+                checks["ptp"] = {**checks["ptp"], "grade": "fail", "text": str(exc)}
+                self._say(f"[stress] PTP failed: {exc}", logging.WARNING)
+            publish()
+
+        async def run_adat_part() -> None:
+            nonlocal adat_started, adat_proc
+            if not has_peer:
+                checks["adat"] = {**checks["adat"], "grade": "warn", "text": "Skipped: no online follower selected."}
+                publish()
+                return
+            if not local_adat["ok"]:
+                checks["adat"] = {**checks["adat"], "grade": "warn", "text": f"Skipped: {local_adat['reason']}"}
+                publish()
+                return
+            try:
+                await self._ask("GET", f"{peer_url}/adat")
+                await self._ask("POST", f"{peer_url}/adat", json={"seconds": seconds + 90})
+                adat_started = True
+                folder = self.state.config_store.path.parent
+                adat_proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-u", str(SCRIPT), "--seconds", str(seconds), "--state-dir", str(folder), "--stop-on-loss",
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                )
+                verdict = ""
+                while raw := await adat_proc.stdout.readline():
+                    if not (line := raw.decode(errors="replace").strip()):
+                        continue
+                    text = re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\s+", "", line)
+                    if text.startswith(("RESULT:", "NOT TESTED:", "STOPPED:")) or "is in use" in text:
+                        verdict = text
+                    checks["adat"] = {**checks["adat"], "text": text}
+                    publish()
+                code = await adat_proc.wait()
+                checks["adat"] = {**checks["adat"], "grade": "pass" if code == 0 else "fail", "text": verdict or f"Exited with code {code}"}
+                self._say(f"[stress] ADAT: {'PASS' if code == 0 else 'FAIL'} — {checks['adat']['text']}", logging.INFO if code == 0 else logging.WARNING)
+            except Exception as exc:
+                checks["adat"] = {**checks["adat"], "grade": "warn", "text": f"Skipped / unavailable: {exc}"}
+                self._say(f"[stress] ADAT skipped: {exc}", logging.WARNING)
+            publish()
+
+        try:
+            await hold.hold(f"{peer_url}/adat" if has_peer and local_adat["ok"] else "")
+            await asyncio.gather(run_dsp_part(), run_fir_part(), run_aes67_part(), run_ptp_part(), run_adat_part())
+        finally:
+            self._stop.set()
+            if adat_proc is not None and adat_proc.returncode is None:
+                adat_proc.terminate()
+                await adat_proc.wait()
+            if adat_started:
+                await self._release_follower(f"{peer_url}/adat")
+            if echo_started:
+                await self._release_follower(f"{peer_url}/echo")
+            await hold.release()
+        rows = list(checks.values())
+        grades = {r["grade"] for r in rows}
+        overall = "fail" if "fail" in grades else "warn" if "warn" in grades else "pass"
+        passed = sum(1 for r in rows if r["grade"] == "pass")
+        ended = "Stopped early. " if self._stop.is_set() and overall != "pass" else ""
+        self._graded(rows, overall, f"Stress test ({seconds} s): {passed}/{len(rows)} passed.", ended)
 
     async def shutdown(self) -> None:
         if self.running:

@@ -309,6 +309,10 @@ Most services rely on open-source protocol implementations, so please note these
 
 For full technical details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+### Recommended USB Port Layout (Raspberry Pi 5)
+
+A Raspberry Pi 5 has **two independent USB controllers** (`xhci-hcd.0` and `xhci-hcd.1`). When connecting more than one USB audio device (for example a **Scarlett 16i16 4th Gen** and a stereo USB DAC like an **SMSL**), plug them into **different port banks** so each gets its own controller (low-speed HID devices like a Flirc receiver are fine alongside either). Avoid unpowered USB hubs. Note also that the Scarlett 16i16 (4th Gen) uses USB **`Implicit Feedback Mode: Yes`**, so any full-duplex test/tool using `arecord` + `CamillaDSP` on the same 16i16 must start playback before capture to avoid `PB: device stalled`. See [docs/USB-PORT-LAYOUT.md](docs/USB-PORT-LAYOUT.md) for the full layout table and verification script.
+
 ---
 
 ## PTP-Synchronized Double Bass Array (DBA) Workflow
