@@ -32,10 +32,11 @@ def _c_to_f(c: float | None) -> float | None:
 def sample_thermals() -> dict:
     """Single best-effort snapshot of CPU load, temperatures, fan, clock, and throttling."""
     import psutil
-    from app.system.diagnostics import get_throttled, read_cpu_temp_c
+    from app.system.diagnostics import get_throttled
+    from app.system.monitor import get_cpu_temperature_c
 
     cpu_pct = float(psutil.cpu_percent(interval=None))
-    cpu_c = read_cpu_temp_c()
+    cpu_c = get_cpu_temperature_c()
     rp1_c = cooling.read_board_c()
     clock_mhz = cooling.read_clock_mhz()
     fan = cooling.read_fan()

@@ -73,7 +73,7 @@ class Recorder:
     def start(self, rate: int) -> None:
         self.channels, self.path = channels_at(rate), self.folder / "rec.raw"
         self.path.unlink(missing_ok=True)
-        cmd = ["arecord", "-q", "-D", f"hw:{self.card},0", "-t", "raw", "-f", "S32_LE", "-c", str(self.channels), "-r", str(rate), "--buffer-time=500000", str(self.path)]
+        cmd = ["arecord", "-q", "-D", f"hw:{self.card},0", "-t", "raw", "-f", "S32_LE", "-c", str(self.channels), "-r", str(rate), "--buffer-time=500000", "--period-time=20000", str(self.path)]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
         end = time.monotonic() + 5
         while not (self.path.exists() and self.path.stat().st_size):
@@ -254,6 +254,7 @@ class LivePath(BoxPath):
         self.last_rate = rate
 
     def play(self, x: np.ndarray, rate: int, *, volume: str, limit_db: float | None, fmt: str = "") -> LiveOutput:
+        self.short = 0.0
         out_rate = self.output_rate(rate, volume, limit_db)
         conf = yaml.safe_load(self.source.replace("$", ""))
         self.ceiling = next((float(f["parameters"].get("limit", 50.0)) for f in (conf.get("filters") or {}).values() if f.get("type") == "Volume"), None)
@@ -263,8 +264,10 @@ class LivePath(BoxPath):
             Path(path).unlink(missing_ok=True)
         taps = [Tap(p) for p in feeds]
         real_rec = isinstance(self.rec, Recorder)
+        play_x = x
         if real_rec:
             pad = np.zeros((int(0.6 * rate), x.shape[1]), dtype=x.dtype)
+            play_x = np.concatenate([pad, x])
             started = threading.Event()
             start_err: list[Exception] = []
 
@@ -279,10 +282,10 @@ class LivePath(BoxPath):
                     start_err.append(exc)
 
             try:
-                self.stream(np.concatenate([pad, x]), rate, volume, after_start=_start_rec)
+                self.stream(play_x, rate, volume, after_start=_start_rec)
                 if start_err:
                     raise start_err[0]
-                time.sleep(0.4)
+                time.sleep(0.8)
             finally:
                 data, fault = self.rec.stop() if started.is_set() else (np.zeros((0, channels), "<i4"), "")
                 for t in taps:
@@ -314,7 +317,7 @@ class LivePath(BoxPath):
         if taps:
             # The plugin gives card and feeds the same frames, and the feeds are counted from the first one. Not from
             # their first sound: that is a matter of luck with dither, and of their delay without.
-            begin = self._silent_start(x, rate, volume, limit_db, conf, own)
+            begin = self._silent_start(play_x, rate, volume, limit_db, conf, own)
             columns = [body[:, : self.device_channels]]
             for t in taps:
                 s = t.samples()[begin:]
@@ -481,42 +484,59 @@ class LoopCheck:
             self.report.add("gaps", what, _graded(max(gaps), GAP_S), f"{np.median(gaps):.1f} s typically, {max(gaps):.1f} s at most{more}")
 
     def _in_one(self, rates, volumes, tones, level, seconds) -> list[dict | None]:
-        real_rec = isinstance(self.path.rec, Recorder)
-        started = threading.Event()
-        start_err: list[Exception] = []
-
-        def _start_rec() -> None:
-            if started.is_set():
-                return
-            started.set()
-            try:
-                self.path.rec.start(self.rate)
-                self.path.last_rate = self.rate
-            except Exception as exc:
-                start_err.append(exc)
-
-        if not real_rec:
-            self.path.listen(self.rate)
-            started.set()
-        try:
+        if isinstance(self.path.rec, Recorder):
+            # On the Scarlett 16i16 4th Gen (Implicit Feedback Mode: Yes), every new CamillaDSP
+            # launch must open playback before arecord opens capture, so record each track with
+            # the same start order as LivePath.play().
+            out: list[dict | None] = []
             for i, (rate, db) in enumerate(zip(rates, volumes, strict=True)):
                 self.tell(0.05 + 0.85 * i / len(rates), f"Track {i + 1} of {len(rates)}: {rate / 1000:g} kHz")
-                if real_rec and i == 0:
+                started = threading.Event()
+                start_err: list[Exception] = []
+
+                def _start_rec(started=started, start_err=start_err) -> None:
+                    if started.is_set():
+                        return
+                    started.set()
+                    try:
+                        self.path.rec.start(self.rate)
+                        self.path.last_rate = self.rate
+                    except Exception as exc:
+                        start_err.append(exc)
+
+                try:
                     self._track(i, rate, db, tones, level, seconds, lead_s=0.6, after_start=_start_rec)
                     if start_err:
                         raise start_err[0]
-                else:
-                    self._track(i, rate, db, tones, level, seconds)
+                    time.sleep(0.8)
+                finally:
+                    data, fault = self.path.rec.stop() if started.is_set() else (np.zeros((0, channels_at(self.rate)), "<i4"), "")
+                if fault:
+                    raise CheckError("The recording lost samples, so this test says nothing. Run it again.")
+                own = [c for c in range(min(self.path.device_channels, data.shape[1])) if c not in self.path.slots]
+                busy = np.flatnonzero(data[:, own].any(axis=1))
+                if not len(busy):
+                    out.append(None)
+                    continue
+                a, b = int(busy[0]), int(busy[-1]) + 1
+                db_got = _db(math.sqrt(float(np.mean((data[a:b][:, own].astype(float) / FULL) ** 2))) + 1e-12)
+                out.append(None if db_got < -125 else {"db": db_got, "s": (b - a) / self.rate, "gap": None})
+            return out
+        self.path.listen(self.rate)
+        try:
+            for i, (rate, db) in enumerate(zip(rates, volumes, strict=True)):
+                self.tell(0.05 + 0.85 * i / len(rates), f"Track {i + 1} of {len(rates)}: {rate / 1000:g} kHz")
+                self._track(i, rate, db, tones, level, seconds)
             time.sleep(0.4)
         finally:
-            data, fault = self.path.rec.stop() if started.is_set() else (np.zeros((0, self.path.rec.channels), "<i4"), "")
+            data, fault = self.path.rec.stop()
         if fault:
             raise CheckError("The recording lost samples, so this test says nothing. Run it again.")
         own = [c for c in range(min(self.path.device_channels, data.shape[1])) if c not in self.path.slots]
         busy = data[:, own].any(axis=1)
         parts = _parts(busy, self.rate // 10)
         parts = [(a, b) for a, b in parts if b - a > 0.2 * self.rate]
-        out: list[dict | None] = []
+        out = []
         for i in range(len(rates)):
             if i >= len(parts):
                 out.append(None)

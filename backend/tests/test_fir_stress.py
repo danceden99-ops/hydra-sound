@@ -46,6 +46,14 @@ def test_format_thermal_line() -> None:
     assert "2400 MHz" in line
 
 
+def test_sample_thermals_real() -> None:
+    snap = fir_stress.sample_thermals()
+    for key in ("cpu_pct", "cpu_c", "rp1_c", "clock_mhz", "fan_rpm", "fan_pct", "throttle_now", "throttle_raw"):
+        assert key in snap
+    assert isinstance(snap["cpu_pct"], float)
+    assert isinstance(snap["throttle_now"], list)
+
+
 def test_run_fir_load_stops_promptly(monkeypatch) -> None:
     monkeypatch.setattr(
         fir_stress,
