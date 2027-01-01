@@ -16,7 +16,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **6.x** | `v6.0.0` | 2026-12-20 | `v6.8.29` (2026-12-24) | Web UI v2, multichannel crossover, Focusrite console, AVR helper, and low-delay rear DBA |
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
-| **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.0` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
+| **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.4` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -158,7 +158,7 @@ Each section lists the date of the first tagged release in that major series, th
 ## 9.x — Audio Path Check, Loop Tests & Output Safety
 
 - **First release:** `v9.0.0` — **2026-12-29**
-- **Range:** `v9.0.0` – `v9.12.0` (2027-01-01)
+- **Range:** `v9.0.0` – `v9.12.4` (2027-01-01)
 
 ### Major Features
 - **Audio Path Check (`v9.0.0`):** Maintain → Confidence Tests plays test signals through the box's own settings, start script and CamillaDSP into memory and compares the result with a separate calculation from the settings: routing, response, level, polarity, delay, bass at the tweeters, noise and distortion, clipping at the maximum volume, sample rate conversion, and the volume a stream starts with. No sound reaches a speaker and music keeps playing. It also runs on a rear DBA box or a follower, and the result is in the log.
@@ -199,5 +199,9 @@ Each section lists the date of the first tagged release in that major series, th
   - **Combined Stress test (`stress`, `1 min` / `5 min` / `60 min`):** runs all non-cable confidence tests simultaneously (`dsp`, `fir`, `aes67`, `ptp`, and `adat` when two 16i16s are ready) with speakers muted, logging every transition and updating **`Last result (live)`** every 2 seconds.
   - **USB port layout documentation (`docs/USB-PORT-LAYOUT.md`, `readme.md`):** documents Pi 5 dual-controller isolation (`xhci-hcd.0` vs `xhci-hcd.1`), `Implicit Feedback Mode` findings, and a ready-to-run verification bash script.
   - **Search index (`settings_index.py`):** added panel search entries for **FIR load & thermal test** and **Stress test**.
+- **FIR thermal import & 16i16 loop-check start order (`v9.12.1`, `33bcdd4`):** fixed `fir_stress.sample_thermals()` to import `get_cpu_temperature_c` from `app.system.monitor` (added unmocked `test_sample_thermals_real()`); added `--period-time=20000` and `0.8 s` drain sleep in `Recorder` / `LivePath.play()`, reset `self.short` per `play()`, aligned `_silent_start()` to the padded `play_x`, and applied the `aplay`-before-`arecord` start order to every track in `_in_one()`. All 12 sample-rate change tracks passed on Master hardware.
+- **16i16 USB EOF tail pad (`v9.12.2`, `b3635bc`):** added a `0.25 s` trailing silence pad in `LivePath.play()` so CamillaDSP's deterministic ~5,055-sample EOF buffer drop discards silence instead of the end of the signal, plus a `ch lo-hi` length diagnostic in `_same()`. **USB both ways** passed bit-perfect (`480,000 / 480,000` samples, all 24 bits) on Master hardware.
+- **`_compare()` lag alignment (`v9.12.3`, `a8c9efa`):** seeded `loop_check._compare()` from both signals' starts (`begin_a - begin_b`) instead of assuming zero leading padding. Verified on Master hardware: **Live sound** passed (`10 s on 14 channels are the same as worked out in memory, sample by sample. No gap`), **60 s Stress test** passed 5/5 (`60,000 / 60,000` AES67 packets, `0.5 us` PTP, ADAT 0 errors, CPU `49.6 °C` max), and **5-min Stress test** passed 5/5 (`300,000 / 300,000` AES67 packets, `0.4 us` PTP, ADAT 0 errors, `170 blocks/s` FIR, CPU `47.4 °C avg / 50.7 °C max`, RP1 `55.5 °C max`, fan `1,281 rpm (29%)`, zero throttling).
+- **Live stress badges & `Start of a stream` alignment (`v9.12.4`, `028ca99`):** added a neutral `running` badge state (`confidence.js` / `confidence.py`) so pending/running sub-tests in `_fir()` and `_stress()` no longer show yellow `Warning`, tolerated normal in-flight packets (`stats.lost > 25`) during live AES67 polling while keeping the final verdict strict (0 lost / 0 damaged), and aligned `dsp_check.start()` measurement windows to each signal's tone start with clearer warning text. CI 5/5 green.
 - **Bass shakers on the equipment-room 16i16 (`v9.7.0`):** an option in its monitor makes line outputs 1 and 2 play a copy of outputs 3 and 4 while the Master is in a movie profile, and stay off for music or when the Master is not heard. Off unless you turn it on. Not yet tried on the real units.
 - **Choosing another DAC sticks (`v9.7.0`):** after switching outputs, the next restart could move the sound back to the DAC chosen before, while the page still showed the new one. Hydra now takes the DAC's identity from the DAC itself, refuses a choice made from an out-of-date list, and no longer mistakes the computer's USB controller name for the serial number of a DAC that has none. The log now names the DAC at each start and each change, and warns when the chosen one is missing.
