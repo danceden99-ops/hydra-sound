@@ -492,6 +492,14 @@ class DspCheck:
         worst, name = -999.0, ""
         for o in self.plan_now.outs:
             y = out[o.channel][out.rate : out.rate + n]
+            if len(y) < n:
+                self.report.add(
+                    "noise",
+                    "Noise and distortion",
+                    FAIL,
+                    f"Recorded output was too short ({len(out) / out.rate:.2f} s of 4.0 s expected)",
+                )
+                return
             s = np.abs(np.fft.rfft(y * window)) ** 2
             rms = math.sqrt(2 * s[keep].sum() / n / np.sum(window**2))
             if (level_db := _db(rms * math.sqrt(2))) > worst:

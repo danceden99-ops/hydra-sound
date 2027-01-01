@@ -262,3 +262,29 @@ def test_a_very_low_maximum_volume(bench, tmp_path, most) -> None:
     cfg.volume.max_volume = cfg.volume.current_volume = most
     report = bench.run(cfg, rates=(96000,))
     assert report.grade == "pass", _lines(report)
+
+
+def test_noise_reports_fail_on_short_capture() -> None:
+    """A short live recording must report FAIL cleanly instead of crashing with ValueError."""
+    from types import SimpleNamespace
+
+    import numpy as np
+    from app.system import dsp_check
+
+    cfg = systems.plain()
+    rate = 96000
+    short = np.zeros((int(rate * 1.89), 2))
+
+    class _ShortPath:
+        def play(self, *_a, **_k):
+            return SimpleNamespace(rate=rate, channels=2, __len__=lambda _s: len(short), __getitem__=lambda _s, ch: short[:, ch])
+
+    check = dsp_check.DspCheck(cfg, _ShortPath())
+    check.rate_in = 44100
+    check.plan_now = SimpleNamespace(outs=[SimpleNamespace(channel=0, name="Main left")])
+    check.held = ""
+    check._test_tones = lambda: ([(1000.0, 0.0, 0.0)], 0.1)
+    check.noise(44100)
+    res = check.report.get("noise")
+    assert res is not None and res.grade == dsp_check.FAIL
+    assert "too short" in res.text

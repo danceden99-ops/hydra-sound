@@ -214,8 +214,10 @@ class LivePath(BoxPath):
         (self.box / VOLUME).write_text(volume, encoding="utf-8")
         env = {**os.environ, "HYDRA_CONFIG_PATH": str(self.box / "config.json")}
         pcm = np.clip(np.rint(x * FULL), -FULL, FULL - 1).astype("<i4").tobytes()
+        duration = len(x) / rate
+        began = time.monotonic()
         try:
-            res = subprocess.run(self._player(rate), input=pcm, env=env, capture_output=True, timeout=len(x) / rate + 30, check=False)
+            res = subprocess.run(self._player(rate), input=pcm, env=env, capture_output=True, timeout=duration + 30, check=False)
         except subprocess.TimeoutExpired as exc:
             raise CheckError("The player did not finish: the sound card or CamillaDSP stands still.") from exc
         said = res.stderr.decode(errors="replace")
@@ -223,6 +225,10 @@ class LivePath(BoxPath):
             raise CheckError(f"The player could not play: {said.strip()[-300:]}")
         if "underrun" in said:
             self.faults.append("the player ran dry")
+        if isinstance(self.rec, Recorder):
+            remaining = duration - (time.monotonic() - began)
+            if remaining > 0:
+                time.sleep(remaining)
 
     def listen(self, rate: int) -> None:
         self.rec.start(rate)
