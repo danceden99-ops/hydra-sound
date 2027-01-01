@@ -267,7 +267,8 @@ class LivePath(BoxPath):
         play_x = x
         if real_rec:
             pad = np.zeros((int(0.6 * rate), x.shape[1]), dtype=x.dtype)
-            play_x = np.concatenate([pad, x])
+            tail = np.zeros((int(0.25 * rate), x.shape[1]), dtype=x.dtype)
+            play_x = np.concatenate([pad, x, tail])
             started = threading.Event()
             start_err: list[Exception] = []
 
@@ -440,9 +441,18 @@ class LoopCheck:
         # Card and feeds each by themselves: with dither the first frame or two can be all zeros on one of them only.
         # How they lie against each other is what the delay check looks at.
         edges = [0, *range(min(self.path.device_channels, live.channels), live.channels + 1, 2)]
-        found = sorted(f for lo, hi in itertools.pairwise(edges) for f in _compare(a[:, lo:hi], b[:, lo:hi], 6 * 2.0 ** (1 - self.check.bits), live.rate))
+        tol = 6 * 2.0 ** (1 - self.check.bits)
+        bad_edges: list[tuple[float, float]] = []
+        edge_notes: list[str] = []
+        for lo, hi in itertools.pairwise(edges):
+            hits = _compare(a[:, lo:hi], b[:, lo:hi], tol, live.rate)
+            if hits:
+                bad_edges.extend(hits)
+                edge_notes.append(f"ch {lo + 1}-{hi}: len live={len(a)} calm={len(b)}")
+        found = sorted(bad_edges)
         if found or self.path.short or self.path.faults:
             said = [f"{abs(ms):.1f} ms {'of silence or repeated sound put in' if ms > 0 else 'missing'} after {at:.1f} s" if ms else f"wrong samples after {at:.1f} s" for at, ms in found[:3]]
+            said += edge_notes
             said += [f"{self.path.short * 1000:.0f} ms missing at the end"] * bool(self.path.short) + list(dict.fromkeys(self.path.faults))
             self.report.add("same", "Live sound", FAIL, "; ".join(said))
         else:
