@@ -242,6 +242,8 @@ PANELS: tuple[tuple[str, str, str], ...] = (
     ("maintain/logs", "Program log", "errors debug download"),
     ("maintain/confidence", "Output checker", "safety test"),
     ("maintain/confidence", "Audio Path Check", "signal test channels"),
+    ("maintain/confidence", "FIR load & thermal test", "cpu load temperature fan stress benchmark"),
+    ("maintain/confidence", "Stress test", "combined soak load fir aes67 ptp adat"),
     ("maintain/confidence", "16i16 loop tests", "scarlett loopback cable"),
     ("maintain/confidence", "PTP clock", "sync offset"),
     ("maintain/confidence", "AES67 network loop", "test stream"),
