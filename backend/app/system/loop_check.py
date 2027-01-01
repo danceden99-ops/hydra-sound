@@ -822,11 +822,10 @@ def _compare(a: np.ndarray, b: np.ndarray, most: float, rate: int) -> list[tuple
     """Where ``a`` leaves ``b``: [(second, ms put in (+) or missing (-), 0 for other differences)]."""
     k = int(np.argmax(np.mean(b**2, axis=0)))  # the loudest channel finds the place
     size, found = 4096, []
-    start = np.flatnonzero(b.any(axis=1))
-    lag = -int(start[0]) if len(start) else 0
-    begin = np.flatnonzero(np.abs(a[:, k]) > np.abs(a[:, k]).max() / 10)  # a delayed channel begins late
-    lag = _shift(a[:, k], b[:, k], int(begin[0]) if len(begin) else 0, size, lag, 512)
-    for i in range(0, min(len(a), len(b)) - 2 * size, size):
+    begin_a = int(np.argmax(np.abs(a[:, k]) > np.abs(a[:, k]).max() / 10)) if a[:, k].any() else 0
+    begin_b = int(np.argmax(np.abs(b[:, k]) > np.abs(b[:, k]).max() / 10)) if b[:, k].any() else 0
+    lag = _shift(a[:, k], b[:, k], begin_a, size, begin_a - begin_b, 512)
+    for i in range(max(0, lag), min(len(a), len(b) + lag) - 2 * size, size):
         j = i - lag
         if j < 0 or j + size > len(b) or i + size > len(a):
             continue
