@@ -276,6 +276,8 @@ def test_noise_reports_fail_on_short_capture() -> None:
     short = np.zeros((int(rate * 1.89), 2))
 
     class _ShortPath:
+        source = "devices:\n  playback:\n    format: S32_LE\n"
+
         def play(self, *_a, **_k):
             return SimpleNamespace(rate=rate, channels=2, __len__=lambda _s: len(short), __getitem__=lambda _s, ch: short[:, ch])
 
