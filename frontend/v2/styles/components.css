@@ -339,3 +339,4 @@ table.bands td { padding: 2px 6px; } table.bands input[type="number"], table.ban
 @keyframes st-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .st-spin { animation-duration: 4s; } }
 .search-box.loop-warning { padding: 18px 22px; max-height: 80vh; overflow: auto; } .loop-warning ul { margin: 8px 0 12px 20px; }
+.ls-slot:not(:empty) { margin-bottom: 16px; } .ls-slot .block-body .btnrow { margin-top: 12px; align-items: flex-end; } #ls-table { margin: 0; } #ls-table th, #ls-table td { padding-left: 12px; vertical-align: top; }

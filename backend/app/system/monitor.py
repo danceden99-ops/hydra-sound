@@ -212,6 +212,8 @@ def module_offered(cfg, module_id: str) -> bool:
     """False for a module the install profile leaves out (its source or Focusrite tool)."""
     if module_id in _INTERFACE_MODULES:
         return feature_available(cfg, "focusrite")
+    if module_id == "ffmpeg":
+        return feature_available(cfg, "lip_sync")
     return renderer_conflict(cfg.system.install_profile, module_id) is None
 
 

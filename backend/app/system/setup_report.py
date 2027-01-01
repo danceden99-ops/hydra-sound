@@ -359,6 +359,19 @@ def _sub_tuning(folder: Path | None, measure_info: dict | None) -> list[str]:
     return [f"Subwoofer Tuning: saved_sweeps={'yes' if has_sweeps else 'no'}; cal={cal}; applied={applied_txt}; last_check={chk_txt}"]
 
 
+def _lipsync(folder: Path) -> list[str]:
+    from app.lipsync import store
+
+    view = store.view(folder)
+    if not view["results"]:
+        return []
+    lines = [f"Lip Sync (phone): {len(view['results'])} measurement(s); {view['setup']}"]
+    for r in (view["advice"] or {}).get("rows", []):
+        w = r["without_delay"]
+        lines.append(f"  {r['player']} | {r['sound']} | {r['rate']}: without any delay {w['average']:+.0f} ms on average ({w['late']:+.0f} to {w['early']:+.0f}, {r['count']} starts; + = sound early)")
+    return lines
+
+
 def _integrations(cfg: HydraConfig) -> list[str]:
     avr = cfg.avr
     base = avr.baseline if isinstance(avr.baseline, dict) else None
@@ -610,6 +623,7 @@ def setup_lines(
         ("Focusrite live controls", lambda: _live_focusrite_controls()),
         ("REW & floor plan", lambda: _rew_and_room(folder, rew_link_state)),
         ("Subwoofer Tuning", lambda: _sub_tuning(folder, measure_info)),
+        ("Lip Sync", lambda: _lipsync(folder) if folder is not None else []),
         ("integrations", lambda: _integrations(cfg)),
         ("system health", lambda: _system_health_checks(cfg)),
         ("cooling", lambda: COOLING.summary()),

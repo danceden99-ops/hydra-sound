@@ -220,6 +220,22 @@ def read_yamaha_avr(ip: str, pattern: str = "Pattern_2", timeout: float = 4.0) -
     }
 
 
+def read_yamaha_lipsync(ip: str, timeout: float = 4.0) -> dict[str, Any]:
+    """Only the lip-sync delay in effect (read-only). A value that cannot be read is an error, never 0."""
+    ask = '<YAMAHA_AV cmd="GET"><System><Sound_Video><Lipsync><{0}>GetParam</{0}></Lipsync></Sound_Video></System></YAMAHA_AV>'
+    try:
+        found = parse_yamaha_lipsync_xml(_yamaha_get_xml(ip, ask.format("Current"), timeout=timeout))
+        if found["lipsync_ms"] is None:
+            raise ValueError("no <Total_Delay> in the response")
+    except Exception as exc:
+        raise RuntimeError(_friendly_avr_error("Yamaha", ip.strip(), exc)) from exc
+    try:
+        found["lipsync_mode"] = parse_yamaha_lipsync_xml("<none/>", _yamaha_get_xml(ip, ask.format("Mode"), timeout=timeout))["lipsync_mode"]
+    except Exception as exc:
+        logger.debug("Yamaha lipsync mode read skipped: %s", exc)
+    return found
+
+
 # The receiver channels whose signal can go on into Hydra: the front and subwoofer pre-outs.
 EQ_CHANNELS = ("Front_L", "Front_R", "Subwoofer_1", "Subwoofer_2")
 

@@ -22,6 +22,7 @@ from app.api.confidence import peer_router as confidence_peer_router
 from app.api.confidence import router as confidence_router
 from app.api.kiosk import router as kiosk_router
 from app.api.layouts import router as layouts_router
+from app.api.lipsync import router as lipsync_router
 from app.api.measure import router as measure_router
 from app.api.rew_link import router as rew_link_router
 from app.api.room_plan import router as room_plan_router
@@ -707,6 +708,8 @@ async def lifespan(app: FastAPI):
     measure_recovery.cancel()
     if getattr(app.state, "measure_session", None) is not None:
         await app.state.measure_session.shutdown()
+    if getattr(app.state, "lipsync_runner", None) is not None:
+        await app.state.lipsync_runner.shutdown()
     equipment_task.cancel()
     interface_task.cancel()
     dac_task.cancel()
@@ -802,6 +805,7 @@ app.include_router(v2_router)
 app.include_router(setup_router)
 app.include_router(calibration_router)
 app.include_router(layouts_router)
+app.include_router(lipsync_router)
 app.include_router(audio_path_router)
 app.include_router(confidence_router)
 app.include_router(measure_router)

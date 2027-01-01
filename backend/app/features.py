@@ -54,7 +54,7 @@ _STREAMING_RENDERERS = (
     "vban",
 )
 
-_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "sub_tuning", "room_eq_wizard", "latency_test", "rew_link")
+_CALIBRATE_GUIDED = ("calibration_plan", "dba_wizard", "sub_tuning", "room_eq_wizard", "latency_test", "rew_link", "lip_sync")
 
 # A plain two-channel DAC or HDMI output: nothing for a multi-port interface.
 _NO_INTERFACE = ("audio_setup", "focusrite", "multichannel", "latency_test", "sub_tuning")
@@ -217,6 +217,7 @@ NAVIGATION: tuple[NavMode, ...] = (
             NavPage("calibrate/room-eq", "Room EQ Wizard"),
             NavPage("calibrate/test-signals", "Test Signals"),
             NavPage("calibrate/latency", "Latency Test"),
+            NavPage("calibrate/lipsync", "Lip Sync (iPhone)"),
         ),
     ),
     NavMode(
@@ -269,6 +270,7 @@ FEATURES: tuple[Feature, ...] = (
     Feature("room_eq_wizard", "Room EQ Wizard", "calibrate/room-eq"),
     Feature("test_signals", "Test Signals", "calibrate/test-signals"),
     Feature("latency_test", "Latency Test", "calibrate/latency"),
+    Feature("lip_sync", "Lip Sync (iPhone)", "calibrate/lipsync"),
     Feature("updates", "Updates", "maintain/updates"),
     Feature("backup", "Backup", "maintain/backup"),
     Feature("logs", "Logs & Health", "maintain/logs"),

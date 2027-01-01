@@ -16,6 +16,7 @@ from app.audio import room_plan
 from app.audio.eq import default_impulses_dir
 from app.config import ConfigStore, HydraConfig
 from app.layouts import LayoutError, LayoutStore
+from app.lipsync import store as lipsync_store
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +95,8 @@ def create_backup_bytes(
     app_version: str,
     git_tag: str = "",
 ) -> tuple[str, bytes]:
-    """Create a zip archive containing manifest, config.json, layouts.json, room_plan.json, Room EQ impulse files
-    and interface snapshots."""
+    """Create a zip archive containing manifest, config.json, layouts.json, room_plan.json, lipsync.json, Room EQ
+    impulse files and interface snapshots."""
     cfg = config_store.get()
     impulses_dir = default_impulses_dir()
     impulse_files = _collect_impulse_files(cfg, impulses_dir)
@@ -121,6 +122,8 @@ def create_backup_bytes(
             zf.writestr("layouts.json", layouts)
         if (plan := config_store.path.parent / room_plan.FILE).is_file():
             zf.write(plan, arcname=room_plan.FILE)
+        if (lipsync := config_store.path.parent / lipsync_store.FILE).is_file():
+            zf.write(lipsync, arcname=lipsync_store.FILE)
         for imp in impulse_files:
             zf.write(imp, arcname=f"impulses/{imp.name}")
         for snap in snapshots:
@@ -290,6 +293,11 @@ def restore_backup_bytes(
                 room_plan.save(config_store.path.parent, room_plan.parse(json.loads(zf.read(room_plan.FILE))))
             except (ValueError, OSError) as exc:
                 logger.warning("Backup restore: the floor plan was not restored (%s)", exc)
+        if lipsync_store.FILE in names:
+            try:
+                lipsync_store.save(config_store.path.parent, lipsync_store.parse(json.loads(zf.read(lipsync_store.FILE))))
+            except (ValueError, OSError) as exc:
+                logger.warning("Backup restore: the lip-sync results were not restored (%s)", exc)
 
         restored_snapshots = _restore_snapshots(zf, config_store)
 

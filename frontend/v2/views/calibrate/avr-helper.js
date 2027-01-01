@@ -305,6 +305,7 @@ export function mountAvrHelper(host) {
             { class: "muted small", style: "margin:0 0 10px;" },
             "Optional alternative to REW timing sweeps for hybrid AVR + Hydra Sound 5.1.4 setups. Hydra Sound reads your AVR's speaker distances and lip-sync delay before and after running YPAO / Audyssey, then displays a Before/After summary table for you to enter manually. It can also read a Yamaha's EQ and show it next to Hydra's EQ for movies."
           ),
+          h("p", { class: "muted small", style: "margin:0 0 10px;" }, "Lip Sync is worked out from distances here. To measure it at your seat instead: ", h("a", { href: "#/calibrate/lipsync" }, "Lip Sync (iPhone)"), " (optional)."),
           h(
             "div",
             { class: "fields" },

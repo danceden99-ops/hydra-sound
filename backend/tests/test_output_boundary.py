@@ -177,6 +177,9 @@ APPROVED: dict[str, int] = {
     "program backend/app/system/dba_diag.py::collect_dba_diagnostics camilladsp": 1,
     "program backend/app/system/monitor.py::check_all_module_updates camilladsp": 1,
     "program backend/app/system/monitor.py::get_installed_module_versions camilladsp": 1,
+    # Lip Sync makes and reads video files. The command refuses a sound device (tests/test_lipsync.py).
+    "program backend/app/lipsync/tools.py::command ffmpeg": 1,
+    "program backend/app/lipsync/tools.py::missing ffmpeg": 1,
 }
 
 

@@ -275,6 +275,9 @@ async def trigger_module_update(module_id: str, request: Request) -> dict:
             display_name="Focusrite 4th Gen FCP (16i16 / 18i16 / 18i20)",
         )
 
+    if module_id == "ffmpeg":
+        return start_module_update("ffmpeg", "scripts/modules/update_ffmpeg.sh", display_name="ffmpeg (Lip Sync)")
+
     renderers = state.orchestrator.renderers
     if module_id not in renderers:
         raise HTTPException(status_code=404, detail="Unknown module")

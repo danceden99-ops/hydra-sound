@@ -1,6 +1,6 @@
 # Hydra Sound Release Notes
 
-Major feature history for Hydra Sound across releases `1.x` through `9.x`, derived from repository tags and commit history.
+Major feature history for Hydra Sound across releases `1.x` through `10.x`, derived from repository tags and commit history.
 
 Each section lists the date of the first tagged release in that major series, the tag range covered, and the major feature updates introduced across that series.
 
@@ -17,6 +17,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
 | **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.4` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
+| **10.x** | `v10.0.0` | 2027-01-01 | `v10.0.0` (2027-01-01) | Lip sync measured at the seat with an iPhone |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -205,3 +206,17 @@ Each section lists the date of the first tagged release in that major series, th
 - **Live stress badges & `Start of a stream` alignment (`v9.12.4`, `028ca99`):** added a neutral `running` badge state (`confidence.js` / `confidence.py`) so pending/running sub-tests in `_fir()` and `_stress()` no longer show yellow `Warning`, tolerated normal in-flight packets (`stats.lost > 25`) during live AES67 polling while keeping the final verdict strict (0 lost / 0 damaged), and aligned `dsp_check.start()` measurement windows to each signal's tone start with clearer warning text. CI 5/5 green.
 - **Bass shakers on the equipment-room 16i16 (`v9.7.0`):** an option in its monitor makes line outputs 1 and 2 play a copy of outputs 3 and 4 while the Master is in a movie profile, and stay off for music or when the Master is not heard. Off unless you turn it on. Not yet tried on the real units.
 - **Choosing another DAC sticks (`v9.7.0`):** after switching outputs, the next restart could move the sound back to the DAC chosen before, while the page still showed the new one. Hydra now takes the DAC's identity from the DAC itself, refuses a choice made from an out-of-date list, and no longer mistakes the computer's USB controller name for the serial number of a DAC that has none. The log now names the DAC at each start and each change, and warns when the chosen one is missing.
+
+---
+
+## 10.x — Lip Sync with an iPhone
+
+- **First release:** `v10.0.0` — **2027-01-01**
+
+### Major Features
+- **Lip Sync (iPhone) (`v10.0.0`):** a new, optional page **Calibrate → Lip Sync (iPhone)** in the Full and Standard builds. A phone films a test clip at the seat, and Hydra works out how early or late the sound is for every start of the clip. Nothing about the sound changes, and the other calibration procedures stay as they are. Guide: [docs/LIP-SYNC.md](docs/LIP-SYNC.md).
+  - *Test clips:* 23.976, 29.97 and 59.94 fps with Dolby Digital, Dolby Digital Plus or PCM, made on the box. For Atmos, TrueHD and DTS, a track of your own file is used unchanged, and finished clips can be added several at once.
+  - *Result:* kept for each player, frame rate and sound format, and compared with the limits of ITU-R BT.1359 (45 ms early to 125 ms late) and a goal of 25 ms. The page shows one value for the AV receiver, or says why no single value is enough, and an `audio-delay` for each sound format for mpv. You enter the values yourself.
+  - *AV receiver:* its Lip Sync value during the recording is read from a Yamaha or typed in. A value that cannot be read is never taken as 0.
+  - *Needs ffmpeg:* part of new installs; on a box that is updated, install it once with a button on the page.
+  - *Tested with* simulated phones and with real iPhone 17 recordings of a Roku Ultra, mpv, a Yamaha RX-A3060 and an Epson projector. Not yet run on a Raspberry Pi.

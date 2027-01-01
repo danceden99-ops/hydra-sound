@@ -57,6 +57,7 @@ APT_PKGS=(
 if [[ "$STREAMING" == 1 ]]; then
   APT_PKGS+=(shairport-sync gmediarender gstreamer1.0-alsa gstreamer1.0-plugins-good gstreamer1.0-plugins-bad)
 fi
+case "$PROFILE" in full|standard) APT_PKGS+=(ffmpeg) ;; esac  # Calibrate -> Lip Sync (iPhone)
 apt-get install -y "${APT_PKGS[@]}"
 
 # Use high-quality ALSA rate converter when ALSA plug is engaged (e.g. Loopback)

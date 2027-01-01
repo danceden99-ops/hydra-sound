@@ -30,6 +30,8 @@ NOT_SOUND = (
     "*.md",
     "backend/app/kiosk/*",
     "backend/app/api/kiosk.py",
+    "backend/app/lipsync/*",  # reads videos, sends no sound
+    "backend/app/api/lipsync.py",
     "backend/app/api/web_logs.py",
     "backend/app/api/web_network.py",
     "backend/app/network/dba_discovery.py",
