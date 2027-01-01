@@ -7,7 +7,7 @@ import { clear, h, toast } from "../../core/dom.js";
 import { loopBlock, stepBlock } from "./loop-tests.js";
 
 const LABELS = { 30: "30 seconds", 60: "1 minute", 300: "5 minutes", 3600: "1 hour" };
-const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"] };
+const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"], running: ["", "Running"] };
 const TESTS = {
   loop: { title: "16i16 loop tests" },
   dsp: {

@@ -565,9 +565,12 @@ class DspCheck:
         x = _tones(rate, 1.5, tones, level, fade=0.005)
         now, top = self._play(x, rate, volume=volume), self._play(x, rate)
         loud = max(self.plan_now.outs, key=lambda o: float(np.sqrt(np.mean(top[o.channel] ** 2)))).channel
-        size = lambda y, a, b: float(np.sqrt(np.mean(y[int(a * now.rate) : int(b * now.rate)] ** 2)))
-        first = _db(size(now[loud], 0, 0.35)) - _db(size(top[loud], 0, 0.35)) + self.limit_db
-        later = _db(size(now[loud], 0.7, 1.2)) - _db(size(top[loud], 0.7, 1.2)) + self.limit_db
+        top_y, now_y = top[loud], now[loud]
+        b0 = int(np.argmax(np.abs(top_y) > np.abs(top_y).max() / 10)) if np.abs(top_y).max() > 0 else 0
+        a0 = int(np.argmax(np.abs(now_y) > np.abs(now_y).max() / 10)) if np.abs(now_y).max() > 1e-4 else b0
+        size = lambda y, o, a, b: float(np.sqrt(np.mean(y[o + int(a * now.rate) : o + int(b * now.rate)] ** 2)))
+        first = _db(size(now_y, a0, 0, 0.35)) - _db(size(top_y, b0, 0, 0.35)) + self.limit_db
+        later = _db(size(now_y, a0, 0.7, 1.2)) - _db(size(top_y, b0, 0.7, 1.2)) + self.limit_db
         name, add = "Start of a stream", self.report.add
         muted = later < min(self.limit_db, self.now_db) - 40 and later < -75
         if max(first, later) > self.limit_db + 0.1:
@@ -579,7 +582,10 @@ class DspCheck:
         elif self.cfg.volume.muted:
             add("start", name, PASS if muted else FAIL, "Muted, as set" if muted else "The next stream starts with sound, although mute is on")
         elif abs(later - self.now_db) > 0.5 or abs(first - self.now_db) > 1.0:
-            add("start", name, WARN, f"The next stream starts at {later:.1f} dB, the volume is set to {self.now_db:.1f} dB")
+            if abs(later - self.now_db) > 0.5:
+                add("start", name, WARN, f"The next stream starts at {later:.1f} dB, the volume is set to {self.now_db:.1f} dB")
+            else:
+                add("start", name, WARN, f"The next stream starts at {first:.1f} dB (settles to {later:.1f} dB), the volume is set to {self.now_db:.1f} dB")
         else:
             add("start", name, PASS, f"{later:.1f} dB from the first moment, as set")
 

@@ -791,8 +791,8 @@ class ConfidenceRunner:
 
     async def _fir(self, _url: str, seconds: int) -> None:
         hold = AudioHold(self.state, "the FIR load test")
-        checks: list[dict] = [{"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "warn", "text": "Starting…"}]
-        self._live_result(f"Running 65,536-tap FIR load test ({seconds} s) with speakers muted…", checks, "warn")
+        checks: list[dict] = [{"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "running", "text": "Starting…"}]
+        self._live_result(f"Running 65,536-tap FIR load test ({seconds} s) with speakers muted…", checks, "running")
         try:
             await hold.hold()
             self._say(f"Speakers muted; running 65,536-tap FIR convolution for {seconds} s")
@@ -826,17 +826,17 @@ class ConfidenceRunner:
     async def _stress(self, base: str, seconds: int) -> None:
         hold = AudioHold(self.state, "the stress test")
         checks: dict[str, dict] = {
-            "dsp": {"id": "dsp", "part": "Audio & DSP", "name": "Audio Path Check", "grade": "warn", "text": "Waiting…"},
-            "fir": {"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "warn", "text": "Waiting…"},
-            "aes67": {"id": "aes67", "part": "Network & clocks", "name": "AES67 network loop", "grade": "warn", "text": "Waiting…"},
-            "ptp": {"id": "ptp", "part": "Network & clocks", "name": "PTP clock", "grade": "warn", "text": "Waiting…"},
-            "adat": {"id": "adat", "part": "Optical link", "name": "ADAT loop", "grade": "warn", "text": "Waiting…"},
+            "dsp": {"id": "dsp", "part": "Audio & DSP", "name": "Audio Path Check", "grade": "running", "text": "Waiting…"},
+            "fir": {"id": "fir", "part": "FIR load & thermals", "name": "FIR convolution", "grade": "running", "text": "Waiting…"},
+            "aes67": {"id": "aes67", "part": "Network & clocks", "name": "AES67 network loop", "grade": "running", "text": "Waiting…"},
+            "ptp": {"id": "ptp", "part": "Network & clocks", "name": "PTP clock", "grade": "running", "text": "Waiting…"},
+            "adat": {"id": "adat", "part": "Optical link", "name": "ADAT loop", "grade": "running", "text": "Waiting…"},
         }
 
         def publish(summary: str | None = None) -> None:
             rows = list(checks.values())
             grades = {r["grade"] for r in rows}
-            g = "fail" if "fail" in grades else "warn" if "warn" in grades else "pass"
+            g = "fail" if "fail" in grades else "warn" if "warn" in grades else "running" if "running" in grades else "pass"
             self._live_result(summary or f"Stress test running ({seconds} s): updating live…", rows, g)
 
         publish()
@@ -895,7 +895,7 @@ class ConfidenceRunner:
                 worker = asyncio.create_task(asyncio.to_thread(run_loop, stats, seconds, self._stop))
                 while not worker.done():
                     await asyncio.wait([worker], timeout=2)
-                    checks["aes67"] = {**checks["aes67"], "grade": "fail" if stats.lost or stats.damaged else "pass", "text": stats.line()}
+                    checks["aes67"] = {**checks["aes67"], "grade": "fail" if stats.damaged or stats.lost > 25 else "running", "text": stats.line()}
                     publish()
                 await worker
                 ok, summary = stats.verdict()
