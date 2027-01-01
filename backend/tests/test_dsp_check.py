@@ -275,16 +275,26 @@ def test_noise_reports_fail_on_short_capture() -> None:
     rate = 96000
     short = np.zeros((int(rate * 1.89), 2))
 
+    class _ShortOut:
+        rate = 96000
+        channels = 2
+
+        def __len__(self) -> int:
+            return len(short)
+
+        def __getitem__(self, ch: int):
+            return short[:, ch]
+
     class _ShortPath:
         source = "devices:\n  playback:\n    format: S32_LE\n"
 
         def play(self, *_a, **_k):
-            return SimpleNamespace(rate=rate, channels=2, __len__=lambda _s: len(short), __getitem__=lambda _s, ch: short[:, ch])
+            return _ShortOut()
 
     check = dsp_check.DspCheck(cfg, _ShortPath())
+    check.kind = "rear"
     check.rate_in = 44100
     check.plan_now = SimpleNamespace(outs=[SimpleNamespace(channel=0, name="Main left")])
-    check.held = ""
     check._test_tones = lambda: ([(1000.0, 0.0, 0.0)], 0.1)
     check.noise(44100)
     res = check.report.get("noise")
