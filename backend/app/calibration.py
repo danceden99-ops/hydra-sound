@@ -347,8 +347,13 @@ def front_delay_budget(
     *,
     sample_rate: int | None = None,
     dsp_active: bool | None = None,
+    measured: dict | None = None,
 ) -> dict:
-    """Estimated front L/R path delay term by term, plus optional AVR lip-sync summary."""
+    """Front L/R delay from line input to line output, term by term, plus optional AVR lip-sync summary.
+
+    ``measured``: the last Latency Test (``latency_report.last_test``). Without one the delay is estimated.
+    Every term and the total say where they come from: measured, estimated, calculated or configured.
+    """
     from app.audio import latency as cdsp_latency
     from app.audio.avr_reader import FEET_PER_MS
     from app.audio.eq import get_active_eq_fir_latency_ms
@@ -373,13 +378,14 @@ def front_delay_budget(
             or cfg.audio.resample_enabled
             or cfg.volume.mode == "software"
             or cfg.dba.enabled
+            or cfg.multichannel.enabled
         )
     else:
         dsp_on = bool(dsp_active)
 
     frames = cdsp_latency.chunk_frames(rate, mode)
     blk_ms = cdsp_latency.block_ms(rate, mode)
-    queue_ms = round(2.0 * blk_ms, 2) if dsp_on else 0.0
+    test_ms = (measured or {}).get("ms", {}).get(mode) if dsp_on else None
 
     preset = cfg.eq.get_active_preset() if cfg.eq.enabled else None
     has_fir = bool(preset and (preset.left_impulse_path or preset.right_impulse_path))
@@ -394,24 +400,22 @@ def front_delay_budget(
     eq_r_ms = round(float(preset.right_delay_ms or 0.0), 2) if preset else 0.0
     eq_delay_ms = max(eq_l_ms, eq_r_ms)
 
-    terms: list[dict] = [
-        {
-            "id": "dsp_queue",
-            "label": (
-                f"CamillaDSP queue ({mode}, 2\u00d7{frames} @ {rate} Hz)"
-                if dsp_on
-                else "CamillaDSP bypassed (bit-perfect)"
-            ),
-            "ms": queue_ms,
-            "source": "automatic",
-        },
-        {
-            "id": "front_fir",
-            "label": "Front FIR filter latency" if has_fir else "Front FIR (off / IIR)",
-            "ms": fir_ms,
-            "source": "automatic",
-        },
-    ]
+    dsp_ms, card_ms = cdsp_latency.estimate_ms(rate, mode)
+    if test_ms is not None:
+        same = bool(measured["same_output"])
+        name, day = measured["interface"] or "another interface", measured["when"][:10]
+        terms: list[dict] = [{"id": "line_in_out", "label": f"Line input to line output, {mode} (Latency Test)", "ms": round(test_ms, 2), "source": "measured" if same else "estimated"}]
+        basis = f"Latency Test of {day} with the {name}, {measured['how']}."
+        basis += " FIR and Room EQ delays come on top." if same else " Hydra plays through another output now, so this is only an estimate. Run the Latency Test again for a real figure."
+    else:
+        terms = [
+            {"id": "dsp_queue", "label": f"CamillaDSP ({mode}, 3\u00d7{frames} @ {rate} Hz)", "ms": dsp_ms, "source": "estimated"}
+            if dsp_on
+            else {"id": "dsp_queue", "label": "CamillaDSP bypassed (bit-perfect)", "ms": 0.0, "source": "calculated"},
+            {"id": "sound_card", "label": "Sound card, in and out (about)", "ms": card_ms, "source": "estimated"},
+        ]
+        basis = "Worked out from the latency mode, not measured. It can be several ms off, depending on the sound card. For a real figure run the Latency Test."
+    terms.append({"id": "front_fir", "label": "Front FIR filter delay" if has_fir else "Front FIR (off / IIR)", "ms": fir_ms, "source": "calculated"})
     if eq_delay_ms > 0.0:
         terms.append(
             {
@@ -422,7 +426,9 @@ def front_delay_budget(
             }
         )
 
-    total_ms = round(queue_ms + fir_ms + eq_delay_ms, 2)
+    total_ms = round(sum(t["ms"] for t in terms), 2)
+    kinds = {t["source"] for t in terms if t["ms"]}
+    total_source = "estimated" if "estimated" in kinds else "measured" if kinds == {"measured"} else "measured_plus" if "measured" in kinds else "calculated"
     warnings: list[str] = []
     if mode != "standard" and has_fir:
         warnings.append(
@@ -445,7 +451,7 @@ def front_delay_budget(
             suggested_lip = max(0, round(lip_val - total_ms))
             if total_ms > lip_val:
                 warnings.append(
-                    f"Estimated front delay ({total_ms:.1f} ms) exceeds AVR baseline Lip Sync ({lip_val:.0f} ms). Switch to lower latency or disable FIR for video."
+                    f"Hydra's front delay ({total_ms:.1f} ms) exceeds AVR baseline Lip Sync ({lip_val:.0f} ms). Switch to lower latency or disable FIR for video."
                 )
         avr_summary = {
             "brand": cfg.avr.brand,
@@ -479,6 +485,8 @@ def front_delay_budget(
         "block_ms": round(blk_ms, 2),
         "terms": terms,
         "total_ms": total_ms,
+        "total_source": total_source,
+        "basis": basis,
         "eq_left_delay_ms": eq_l_ms,
         "eq_right_delay_ms": eq_r_ms,
         "avr": avr_summary,

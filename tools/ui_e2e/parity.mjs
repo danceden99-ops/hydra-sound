@@ -45,9 +45,13 @@ expect(/No signal/.test(await p.innerText("#line-error")), "line input: says why
 await p.goto(BASE + "/v2/#/configure/output"); await p.waitForSelector("#block-interface-16i16-4g");
 expect(/Needs attention/.test(await p.innerText("#block-interface-16i16-4g")) && !(await p.$("#focusrite-panel section")), "interface box: a problem in words, no mixer panel");
 await p.click("[data-set-up]"); await p.waitForFunction(() => /Ready/.test(document.querySelector("#block-interface-16i16-4g header")?.textContent));
-// latency test: one picture per step
-await p.goto(BASE + "/v2/#/calibrate/latency"); await p.click("#lt-next"); await p.click("#lt-baseline"); await p.click("#lt-hydra"); await p.waitForSelector("#lt-results");
+// latency test: with a 16i16 (none here), then one picture per step
+await p.goto(BASE + "/v2/#/calibrate/latency"); await p.waitForSelector("#lat-start");
+expect(/No Scarlett 16i16/.test(await p.innerText("#block-latency-16i16")) && await p.isDisabled("#lat-start"), "latency test: says that there is no 16i16");
+await p.click("#lt-next"); await p.click("#lt-baseline"); await p.click("#lt-hydra"); await p.waitForSelector("#lt-results");
 expect(/71\.2 ms/.test(await p.innerText("#lt-results")), "latency test: result table");
+await p.goto(BASE + "/v2/#/calibrate/plan"); await p.waitForSelector("#front-budget-total");
+expect(/estimated/.test(await p.innerText("#front-delay-budget")) && /not measured/.test(await p.innerText("#front-basis")), "front delay: marked as estimated without a Latency Test");
 // 2 network
 await p.goto(`${BASE}/v2/#/configure/network`); await p.waitForSelector("#dba-confidence", { timeout: 15000 });
 await p.click("#dba-confidence"); await p.waitForSelector("#dba-verdict");

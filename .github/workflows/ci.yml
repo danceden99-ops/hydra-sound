@@ -41,7 +41,7 @@ jobs:
       AUDIO_TESTS: >-
         test_audit_v80.py test_dsp_check.py test_dsp_job.py test_dsp_line.py test_measure_rig.py
         test_measure_session.py test_mimo.py test_mimo_finish.py test_sweep_reuse.py
-      LOOP_TESTS: test_cdsp_plugin.py test_loop_check.py test_loop_tests.py
+      LOOP_TESTS: test_cdsp_plugin.py test_latency_loop.py test_latency_steps.py test_loop_check.py test_loop_tests.py
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python

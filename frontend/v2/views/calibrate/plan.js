@@ -2,7 +2,7 @@
 // live checks, what is temporarily changed, and the rear-delay budget.
 
 import { post } from "../../core/api.js";
-import { budgetView, frontBudgetView } from "../../core/budget.js";
+import { budgetView, frontBudgetView, frontText } from "../../core/budget.js";
 import { getCalibration, ledgerList } from "../../core/calibration.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { mountAvrHelper } from "./avr-helper.js";
@@ -115,10 +115,10 @@ export function mount(el) {
         : null,
       data.plan.stages.map((s, i) => stageCard(s, i, data)),
       data.front_budget
-        ? h("section", { class: "block", id: "block-front-budget" }, h("header", {}, h("h3", {}, "Front delay budget"), h("span", { class: "summary" }, `~${data.front_budget.total_ms.toFixed(1)} ms (${data.front_budget.latency_mode})`)), h("div", { class: "block-body" }, frontBudgetView(data.front_budget)))
+        ? h("section", { class: "block", id: "block-front-budget" }, h("header", {}, h("h3", {}, "Front delay budget"), h("span", { class: "summary" }, `${data.front_budget.latency_mode}: ${frontText(data.front_budget)}`)), h("div", { class: "block-body" }, frontBudgetView(data.front_budget)))
         : null,
       data.budget
-        ? h("section", { class: "block", id: "block-budget" }, h("header", {}, h("h3", {}, "Rear delay budget"), h("span", { class: "summary" }, `${data.budget.rear_delay_ms.toFixed(2)} ms`)), h("div", { class: "block-body" }, budgetView(data.budget)))
+        ? h("section", { class: "block", id: "block-budget" }, h("header", {}, h("h3", {}, "Rear delay budget"), h("span", { class: "summary" }, `${data.budget.rear_delay_ms.toFixed(2)} ms (set)`)), h("div", { class: "block-body" }, budgetView(data.budget)))
         : null,
       featureAvailable("test_signals") ? h("p", { class: "muted small" }, "Tones for live nulling and level checks: ", h("a", { href: "#/calibrate/test-signals" }, "Test signals"), ".") : null
     );

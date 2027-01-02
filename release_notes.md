@@ -17,7 +17,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
 | **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.4` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
-| **10.x** | `v10.0.0` | 2027-01-01 | `v10.2.0` (2027-01-01) | Lip sync measured at the seat with an iPhone, and served to mpv; a stress test that can be trusted |
+| **10.x** | `v10.0.0` | 2027-01-01 | `v10.3.0` (2027-01-02) | Lip sync measured at the seat with an iPhone, and served to mpv; a stress test that can be trusted |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -232,3 +232,12 @@ Each section lists the date of the first tagged release in that major series, th
   - *All numbers are kept*, one file per run, in `confidence_runs` beside the settings (the last 50).
 - **USB test with the 16i16 (`v10.2.0`):** 5 minutes, 1 hour or 8 hours on any box with a 16i16, without a cable or a second unit. All its outputs, the optical one too, are off during the test.
 - **Test the connections (`v10.2.0`):** **Test connection** buttons for Jellyfin and the HDFury on the Lip Sync page try what you typed, before or after saving. For the HDFury it says whether it answers and which picture it sees. For Jellyfin it tries the address and the API key. It says "Success" with the server's name, version and number of players, or "Failed" with what is wrong: address, port, certificate or key.
+- **Measured or estimated (`v10.3.0`):** every delay on Signal Flow, Calibration Plan, the AVR helper and Logs & health now says whether it was measured, estimated or calculated.
+  - *The Latency Test counts:* its saved result for the present latency mode replaces the estimate. If it was done with another interface than the one that plays now, it is used but marked as an estimate.
+  - *Better estimate:* without a Latency Test, the front delay left out one block and the sound card, 12 to 29 ms in all. In Low it said 21 ms where 41 ms had been measured, so the AVR Lip Sync value came out about 19 ms too high. It is now within 1.5 ms of the measurement in all three modes, on the one interface we measured.
+  - *AVR helper:* it says where Hydra's delay comes from, and warns when none is known instead of silently using 0 ms.
+- **Latency Test with a Scarlett 16i16 (`v10.3.0`):** the 16i16 measures itself, without a second interface. Guide: [docs/LATENCY-TEST.md](docs/LATENCY-TEST.md).
+  - *Without a cable:* line input to output with your real settings, for each DSP profile and latency mode, over several starts, and each output against its settings.
+  - *With cables:* the 16i16's converters, the DAC on the S/PDIF output, the rear box's DAC, the optical link, the whole movie path through two 16i16s, and the AV receiver's center against the front speakers, with a clip to play. The page lists the cables and asks for one step at a time.
+  - *Safe:* all outputs are off and read back first, one socket is on at a time, and the noise is about 68 dB below full level.
+  - *Not yet run on a real 16i16:* tested with the real CamillaDSP on a simulated sound card.

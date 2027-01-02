@@ -10,6 +10,7 @@ const LABELS = { 30: "30 seconds", 60: "1 minute", 300: "5 minutes", 3600: "1 ho
 const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"], running: ["", "Running"], skip: ["", "Not tested"], stop: ["warn", "Stopped"] };
 const TESTS = {
   loop: { title: "16i16 loop tests" },
+  latency: { title: "Latency Test" },
   dsp: {
     title: "Audio Path Check",
     about: "Checks that what leaves CamillaDSP is what your settings say: crossovers, EQ, FIR, levels, delays, polarity, headroom, noise, and the volume a stream starts with. It plays test signals into memory only. Nothing goes to a speaker, so the amps can be on, and music keeps playing. Run it after importing a FIR, changing a crossover or updating.",

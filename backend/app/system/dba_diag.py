@@ -297,7 +297,7 @@ def _camilla_dba_filters(path) -> list[str]:
     return out
 
 
-def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
+def collect_dba_diagnostics(cfg: HydraConfig, folder: Path | None = None) -> list[str]:
     """Lines for the log header, each starting with ``# ``."""
     lines: list[str] = ["# ===== DBA / PTP diagnostics ====="]
     snap = clock_snapshot()
@@ -305,7 +305,7 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
         f"# clock: utc_epoch_s={snap['utc_epoch_s']} kernel_tai_minus_utc_s={snap['tai_minus_utc_s']} "
         f"role={cfg.system.node_role} dba_enabled={cfg.dba.enabled}"
     )
-    lines.append(f"# front delay budget: {front_delay_summary(cfg)}")
+    lines.append(f"# front delay budget: {front_delay_summary(cfg, folder)}")
     lines.append(f"# stored DBA delay: {delay_summary(cfg.dba)}")
     lines.append(f"# volume: {volume_summary(cfg)}")
     peer_ip = cfg.dba.paired_slave_ip if cfg.system.node_role == "master" else cfg.dba.paired_master_ip
@@ -330,21 +330,22 @@ def collect_dba_diagnostics(cfg: HydraConfig) -> list[str]:
     return lines
 
 
-def front_delay_summary(cfg: HydraConfig) -> str:
-    """One line with every term of the estimated front delay budget, for logs & diagnostics."""
+def front_delay_summary(cfg: HydraConfig, folder: Path | None = None) -> str:
+    """One line with every term of the front delay budget, for logs & diagnostics. ``folder``: where the last Latency Test is kept."""
     try:
         from app.calibration import front_delay_budget
+        from app.system.latency_report import last_test
 
-        fb = front_delay_budget(cfg)
+        fb = front_delay_budget(cfg, measured=last_test(cfg, folder) if folder else None)
         parts = [
-            f"total={fb['total_ms']:.2f}ms",
+            f"total={fb['total_ms']:.2f}ms({fb['total_source']})",
             f"mode={fb['latency_mode']}",
             f"dsp={fb['dsp_active']}",
             f"rate={fb['sample_rate']}Hz({fb['rate_source']})",
             f"chunk={fb['chunk_frames']}",
         ]
         for t in fb.get("terms") or []:
-            parts.append(f"{t['id']}={t['ms']:.2f}ms")
+            parts.append(f"{t['id']}={t['ms']:.2f}ms({t['source']})")
         if fb.get("eq_left_delay_ms") or fb.get("eq_right_delay_ms"):
             parts.append(f"eq_lr={fb['eq_left_delay_ms']:.2f}/{fb['eq_right_delay_ms']:.2f}ms")
         avr = fb.get("avr")

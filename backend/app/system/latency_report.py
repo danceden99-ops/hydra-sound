@@ -18,19 +18,42 @@ logger = logging.getLogger(__name__)
 RESULTS_FILE = "latency_results.json"
 
 
-def save_results(folder: Path, *, version: str, interface: str, baseline_ms: float, results: list[dict]) -> None:
+def save_results(folder: Path, *, version: str, interface: str, baseline_ms: float, results: list[dict], how: str = "in plain stereo at 48 kHz") -> None:
     """Keep the last Latency Test, so it survives a restart and a log that has moved on."""
     data = {
         "when": datetime.now().astimezone().isoformat(timespec="seconds"),
         "version": version,
         "interface": interface,
         "baseline_ms": baseline_ms,
+        "how": how,
         "results": [{k: r.get(k) for k in ("mode", "ok", "ms", "feet", "plus_minus_ms", "note", "error")} for r in results],
     }
     try:
         (folder / RESULTS_FILE).write_text(json.dumps(data, indent=1), encoding="utf-8")
     except OSError as exc:
         logger.warning("Latency test: the results could not be saved: %s", exc)
+
+
+def last_test(cfg: HydraConfig, folder: Path) -> dict | None:
+    """The saved Latency Test for the delay budget: {when, version, interface, ms: {mode: ms}, same_output}.
+
+    ``same_output``: it was done with the interface that Hydra plays through now. Only then is it a measurement
+    of the present box; otherwise it is the best estimate there is.
+    """
+    try:
+        data = json.loads((folder / RESULTS_FILE).read_text(encoding="utf-8"))
+        ms = {str(r["mode"]): float(r["ms"]) for r in data.get("results") or [] if r.get("ok") and r.get("ms")}
+        interface = str(data.get("interface") or "")
+        when, version = str(data.get("when") or ""), str(data.get("version") or "")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    if not ms:
+        return None
+    from app.audio import interfaces
+
+    out = cfg.multichannel if cfg.multichannel.enabled else cfg.audio
+    present = interfaces.identify(out.device_id)
+    return {"when": when, "version": version, "interface": interface, "ms": ms, "how": str(data.get("how") or "in plain stereo at 48 kHz"), "same_output": bool(interface) and interface in (present.name if present else "", out.device_name)}
 
 
 def _measured(folder: Path) -> list[str]:
@@ -41,7 +64,7 @@ def _measured(folder: Path) -> list[str]:
     out = [
         (
             f"measured (Latency Test, {data.get('when')}, Hydra {data.get('version') or '?'}, {data.get('interface')}; "
-            "plain stereo at 48 kHz, Room EQ and Multichannel off):"
+            f"{data.get('how') or 'in plain stereo at 48 kHz'}):"
         )
     ]
     for r in data.get("results") or []:

@@ -11,6 +11,7 @@ from __future__ import annotations
 LATENCY_MODES = ("standard", "low", "lowest")
 _DIVISOR = {"standard": 1, "low": 2, "lowest": 4}
 MIN_CHUNK = 64
+SOUND_CARD_MS = 8.0  # converters and USB buffers, in and out
 
 
 def divisor(mode: str) -> int:
@@ -25,6 +26,15 @@ def chunk_frames(rate: int, mode: str = "standard") -> int:
 
 def block_ms(rate: int, mode: str = "standard") -> float:
     return chunk_frames(rate, mode) * 1000.0 / rate
+
+
+def estimate_ms(rate: int, mode: str = "standard") -> tuple[float, float]:
+    """(CamillaDSP, sound card) in ms from line input to line output, for a box without a Latency Test result.
+
+    Two blocks are queued and a third is on its way. Together with about 8 ms for the sound card this comes
+    within 1.5 ms of the Latency Test in all three modes (Raspberry Pi 5, Scarlett 16i16: 71.7 / 40.6 / 22.7 ms).
+    """
+    return round(3 * block_ms(rate, mode), 2), SOUND_CARD_MS
 
 
 def describe(mode: str, rate: int = 48000) -> str:

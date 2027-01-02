@@ -168,6 +168,8 @@ APPROVED: dict[str, int] = {
     "program backend/app/system/dsp_job.py::line_job camilladsp": 2,
     "program backend/app/system/loop_check.py::LivePath.__init__ camilladsp": 1,
     "program backend/app/system/loop_check.py::LivePath._player aplay": 1,
+    # Runs only inside LoopRun: playback held, every output of the 16i16 off and read back, one socket on at a time
+    "program backend/app/system/latency_steps.py::LatencyRun._measure camilladsp": 2,
     "program backend/app/system/loop_tests.py::LoopRun._job camilladsp": 2,
     "program scripts/mimo_speed_test.py::find camilladsp": 3,
     "shell backend/app/audio/camilladsp.py::_probe_pcm aplay": 2,

@@ -229,6 +229,7 @@ PANELS: tuple[tuple[str, str, str], ...] = (
     ("calibrate/test-signals", "Band-limited pink noise", "generator speaker level"),
     ("calibrate/test-signals", "Your WAV files", "upload play"),
     ("calibrate/test-signals", "Level", "test volume"),
+    ("calibrate/latency", "With a Scarlett 16i16", "delay latency 16i16 loopback cable center front tweeter dac optical adat"),
     ("calibrate/latency", "Before you start", "delay measure lip sync line input loopback"),
     ("calibrate/lipsync", "1. Test clips", "lip sync lipsync iphone phone video flash clip atmos dts"),
     ("calibrate/lipsync", "2. Film the screen", "lip sync iphone camera 60 fps recording"),

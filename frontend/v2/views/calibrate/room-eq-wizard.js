@@ -426,7 +426,7 @@ export function mount(el) {
       toast(`${p.name} on`);
     }) }, "Turn the new preset on");
     return {
-      el: h("div", {}, h("p", {}, "Turning the preset on measures its latency. A rear DBA stays aligned by itself: its audio already contains the FIR's latency."), btn, out, chart.el, budget),
+      el: h("div", {}, h("p", {}, "Hydra reads the FIR's delay from the filter file when you turn the preset on. A rear DBA stays aligned by itself: its audio already contains the FIR's latency."), btn, out, chart.el, budget),
       paint(d) {
         const p = presets().find((x) => x.id === saved.presetId);
         chart.update(p);
@@ -438,7 +438,7 @@ export function mount(el) {
           on
             ? h("dl", { class: "facts", id: "eq-latency" },
                 h("dt", {}, "Preset"), h("dd", {}, p?.name || saved.presetId),
-                h("dt", {}, "FIR latency (measured)"), h("dd", { id: "eq-fir-ms" }, `${Number((d.front_budget?.terms || []).find((t) => t.id === "front_fir")?.ms || 0).toFixed(2)} ms`),
+                h("dt", {}, "FIR delay (from the filter file)"), h("dd", { id: "eq-fir-ms" }, `${Number((d.front_budget?.terms || []).find((t) => t.id === "front_fir")?.ms || 0).toFixed(2)} ms`),
                 d.plan.uses_dba ? [h("dt", {}, "Rear delay"), h("dd", { id: "eq-rear-ms" }, before.rear !== undefined && Math.abs(before.rear - dba.rear_delay_ms) > 0.005 ? `${Number(before.rear).toFixed(2)} \u2192 ${Number(dba.rear_delay_ms).toFixed(2)} ms (sent to the rear node)` : `${Number(dba.rear_delay_ms).toFixed(2)} ms`)] : null)
             : null
         );

@@ -3,6 +3,8 @@
 
 import { get, post } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
+import { featureAvailable } from "../../core/store.js";
+import { mount16i16 } from "./latency-16i16.js";
 
 const NAMES = { standard: "Standard", low: "Low", lowest: "Lowest" };
 const NS = "http://www.w3.org/2000/svg";
@@ -57,7 +59,9 @@ export function mount(el) {
   let screen = "start"; // start | cable | hydra | done
   let sending = false;
   const body = h("div", { id: "lt-body" });
-  clear(el, h("h2", {}, "Latency Test"), h("p", { class: "muted" }, "Measures how long sound takes from Hydra's line input to its output, using a second USB interface."), body);
+  const big = h("div", { id: "lt-16i16" });
+  const stopBig = featureAvailable("confidence") ? mount16i16(big) : () => {};
+  clear(el, h("h2", {}, "Latency Test"), h("p", { class: "muted" }, "Measures how long sound takes from Hydra's line input to its output, and what the devices around it add. The result replaces the estimate under Calibration Plan, Signal Flow and Logs & health. ", h("a", { href: "/help/LATENCY-TEST.md", target: "_blank", rel: "noopener" }, "Guide")), big, h("h3", {}, "Any other interface, with a second USB interface to measure"), h("p", { class: "muted" }, "Plain stereo at 48 kHz, from socket to socket."), body);
 
   const dev = (id) => data?.devices?.find((d) => d.device_id === id) || remembered[id];
   const remembered = {};
@@ -161,12 +165,15 @@ export function mount(el) {
     if (screen === "hydra") {
       return clear(body, problem, h("section", { class: "block" }, h("header", {}, h("h3", {}, "Now through Hydra"), h("span", { class: "summary" }, "Step 3 of 3")), h("div", { class: "block-body" }, data.baseline ? h("p", { class: "note" }, `The cable alone: ${data.baseline.ms.toFixed(2)} ms. This is subtracted from the result.`) : null, picture(2, m, t), steps(`Cable 1: leave the end in \u201c${meterJacks(m)[0]}\u201d. Move the other end to the ${t?.name}, \u201c${testedJacks(t)[0]}\u201d.`, `Cable 2: from the ${t?.name}, \u201c${testedJacks(t)[1]}\u201d, to the ${m?.name}, \u201c${meterJacks(m)[1]}\u201d.`, `Turn the ${t?.name}'s input 1 gain nearly all the way down, and its output knob all the way up.`, `Leave the knobs of the ${m?.name} as they are.`), h("div", { class: "btnrow" }, button("Back", () => { screen = "cable"; draw(); }), button("Measure Hydra", () => run("hydra"), true, "lt-hydra")))));
     }
-    return clear(body, problem, h("section", { class: "block" }, h("header", {}, h("h3", {}, "Result"), h("span", { class: "summary" }, "Your settings are back")), h("div", { class: "block-body" }, results(), data.results.filter((r) => r.note).slice(0, 1).map((r) => h("p", { class: "note warn" }, r.note)), h("p", { class: "muted small" }, "From line input to line output, the interface's converters included. Measured at 48 kHz; Hydra's own delay in milliseconds is the same at 96 kHz. The same numbers are in the log."), h("div", { class: "btnrow" }, button("Measure again", () => { screen = "hydra"; data = { ...data, step: "ready" }; draw(); }), button("Start over", stop)))));
+    return clear(body, problem, h("section", { class: "block" }, h("header", {}, h("h3", {}, "Result"), h("span", { class: "summary" }, "Your settings are back")), h("div", { class: "block-body" }, results(), data.results.filter((r) => r.note).slice(0, 1).map((r) => h("p", { class: "note warn" }, r.note)), h("p", { class: "muted small" }, "Measured from line input to line output, the interface's converters included, as plain stereo at 48 kHz. Hydra's own delay in milliseconds is the same at 96 kHz. Not included: a FIR, Room EQ delays, the rear sub, the AV receiver and the picture. The same numbers are in the log."), h("div", { class: "btnrow" }, button("Measure again", () => { screen = "hydra"; data = { ...data, step: "ready" }; draw(); }), button("Start over", stop)))));
   }
 
   poll();
   const timer = setInterval(() => {
     if (data?.running) poll();
   }, 1500);
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    stopBig();
+  };
 }

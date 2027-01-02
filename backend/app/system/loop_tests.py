@@ -164,6 +164,8 @@ def _closed(card: int) -> bool:
 class LoopRun:
     """One run. ``say``: a line for the log and the page. ``ask``: shows a step and returns the user's answer."""
 
+    lock_text = LOCK
+
     def __init__(self, state, tests: list[str], stop, say: Callable[[str], None], tell: Callable[[float, str], None], ask: Callable) -> None:
         self.state, self.tests, self.stop, self.say, self.tell, self.ask = state, tests, stop, say, tell, ask
         self.checks: list[dict] = []
@@ -215,7 +217,7 @@ class LoopRun:
             raise NotPossible(unit)
         self.unit = unit
         self.guard = Guard(unit, self.state.config_store.path.parent)
-        hold = AudioHold(self.state, "the loop tests", LOCK)
+        hold = AudioHold(self.state, "the loop tests" if self.lock_text == LOCK else "the Latency Test", self.lock_text)
         try:
             await hold.hold()
             await self._wait_closed()
@@ -258,7 +260,10 @@ class LoopRun:
                 self._keep(NAMES[t], (await self._job(t, t, {}))["checks"])
 
     async def _cables(self, tests: list[str]) -> None:
-        todo, touched = steps(self.unit, tests), False
+        await self._cable_steps(steps(self.unit, tests))
+
+    async def _cable_steps(self, todo: list[Step]) -> None:
+        touched = False
         for i, step in enumerate(todo):
             problem, more = "", True
             while more:
@@ -282,7 +287,7 @@ class LoopRun:
     async def _show(self, i: int, of: int, step: Step, problem: str) -> str:
         return await self.ask({
             "kind": "cable", "title": f"Cable {i + 1} of {of}: {step.title}", "n": i + 1, "of": of, "cable": step.cable, "problem": problem,
-            "unplug": step.unplug, "tests": [NAMES[t] for t in step.tests],
+            "unplug": step.unplug, "then": step.data.get("then", ""), "tests": [NAMES.get(t, step.title) for t in step.tests],
         })  # fmt: skip
 
     async def _through(self, step: Step, s: Socket | None) -> str:

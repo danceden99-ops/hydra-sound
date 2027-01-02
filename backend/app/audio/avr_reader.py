@@ -513,6 +513,9 @@ def compute_avr_calibration(
 
     hydra_ms = manual_hydra_ms if manual_hydra_ms is not None else (measured_delta_ms or 0.0)
     hydra_ms = max(0.0, float(hydra_ms))
+    source = "entered" if manual_hydra_ms is not None else "avr_sweep" if measured_delta_ms is not None else "none"
+    if source == "none":
+        warnings.append("Hydra's delay is not known yet, so this table counts it as 0 ms. Enter it by hand, or run the AVR's own sweep and press \u201c3. Read after sweep & compare\u201d.")
     hydra_ft = hydra_ms * FEET_PER_MS
 
     # Farthest active front speaker becomes the 80.0 ft anchor (earliest firing on Yamaha/most AVRs)
@@ -598,6 +601,7 @@ def compute_avr_calibration(
         "active_pattern": active_pat,
         "hydra_delay_ms": round(hydra_ms, 2),
         "hydra_delay_ft": round(hydra_ft, 1),
+        "hydra_delay_source": source,
         "measured_delta_ms": measured_delta_ms,
         "delta_front_l_ft": delta_l_ft,
         "delta_front_r_ft": delta_r_ft,

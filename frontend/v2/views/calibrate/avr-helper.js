@@ -4,11 +4,12 @@
 
 import { get, post } from "../../core/api.js";
 import { bassChart } from "../../core/bass-chart.js";
+import { frontText } from "../../core/budget.js";
 import { clear, h, toast } from "../../core/dom.js";
 
 export function mountAvrHelper(host) {
   let avr = { brand: "yamaha", ip: "", pattern: "Pattern_2", baseline: null, last_read: null };
-  let estimatedFrontMs = null;
+  let front = null; // Hydra's front delay: {total_ms, total_source, ...}
   let lastResult = null;
   let lastError = "";
   let eqResult = null;
@@ -23,7 +24,7 @@ export function mountAvrHelper(host) {
       ]);
       if (res?.avr) avr = res.avr;
       if (delays?.front && Number.isFinite(delays.front.total_ms)) {
-        estimatedFrontMs = delays.front.total_ms;
+        front = delays.front;
       }
     } catch {
       // ignore initial error
@@ -177,11 +178,11 @@ export function mountAvrHelper(host) {
       r.pattern ? `Using ${r.pattern}` : null,
       r.active_pattern ? `(AVR active: ${r.active_pattern})` : null,
       r.measured_delta_ms !== null
-        ? `Measured Hydra delay (YPAO/Audyssey \u0394): ${r.measured_delta_ms} ms`
+        ? `The AVR's own sweep measured ${r.measured_delta_ms} ms for Hydra`
         : null,
-      `Using \u0394T_hydra = ${r.hydra_delay_ms} ms (${r.hydra_delay_ft} ft)`,
+      `Using \u0394T_hydra = ${r.hydra_delay_ms} ms (${r.hydra_delay_ft} ft), ${{ entered: "entered by hand", avr_sweep: "measured by the AVR", none: "not known" }[r.hydra_delay_source] || ""}`,
       r.suggested_lipsync_ms !== null
-        ? `Lip Sync: ${r.baseline_lipsync_ms} ms (${r.baseline_lipsync_mode || "unknown"}) \u2192 ${r.suggested_lipsync_ms} ms (Manual)`
+        ? `Lip Sync, estimated: ${r.baseline_lipsync_ms} ms (${r.baseline_lipsync_mode || "unknown"}) \u2192 ${r.suggested_lipsync_ms} ms (Manual)`
         : null,
     ].filter(Boolean).join(" \u00b7 ");
 
@@ -213,7 +214,7 @@ export function mountAvrHelper(host) {
       ? h(
           "tr",
           { style: "background:rgba(56,189,248,0.08);" },
-          h("td", { style: "padding:6px 8px;font-weight:700;" }, "Lip Sync"),
+          h("td", { style: "padding:6px 8px;font-weight:700;" }, "Lip Sync (estimated)"),
           h("td", { style: "padding:6px 8px;text-align:right;font-family:monospace;" }, `${r.baseline_lipsync_ms} ms (${r.baseline_lipsync_mode || ""})`),
           h("td", { style: "padding:6px 8px;text-align:right;color:#9ca3af;" }, "\u2014"),
           h("td", { style: "padding:6px 8px;text-align:right;color:#9ca3af;" }, `max(0, ${r.baseline_lipsync_ms} \u2212 ${r.hydra_delay_ms})`),
@@ -270,8 +271,8 @@ export function mountAvrHelper(host) {
       step: "0.5",
       min: "0",
       max: "500",
-      placeholder: estimatedFrontMs !== null ? `est. ${estimatedFrontMs.toFixed(1)}` : "e.g. 35",
-      title: estimatedFrontMs !== null ? `Estimated from current profile: ~${estimatedFrontMs.toFixed(1)} ms` : "",
+      placeholder: front ? `e.g. ${front.total_ms.toFixed(1)}` : "e.g. 35",
+      title: front ? `For the profile in use: ${frontText(front)}` : "",
       style: "width:100px;",
     });
 
@@ -305,14 +306,14 @@ export function mountAvrHelper(host) {
             { class: "muted small", style: "margin:0 0 10px;" },
             "Optional alternative to REW timing sweeps for hybrid AVR + Hydra Sound 5.1.4 setups. Hydra Sound reads your AVR's speaker distances and lip-sync delay before and after running YPAO / Audyssey, then displays a Before/After summary table for you to enter manually. It can also read a Yamaha's EQ and show it next to Hydra's EQ for movies."
           ),
-          h("p", { class: "muted small", style: "margin:0 0 10px;" }, "Lip Sync is worked out from distances here. To measure it at your seat instead: ", h("a", { href: "#/calibrate/lipsync" }, "Lip Sync (iPhone)"), " (optional)."),
+          h("p", { class: "muted small", style: "margin:0 0 10px;" }, "The Lip Sync value here is an estimate: the AVR's old value minus Hydra's delay. It is only right if the old value was right. To measure it at your seat instead: ", h("a", { href: "#/calibrate/lipsync" }, "Lip Sync (iPhone)"), " (optional)."),
           h(
             "div",
             { class: "fields" },
             h("div", { class: "field" }, h("span", { class: "field-label" }, "AVR brand"), brandSel),
             h("div", { class: "field" }, h("span", { class: "field-label" }, "AVR IP address"), ipInput),
             h("div", { class: "field" }, h("span", { class: "field-label" }, "Pattern (Yamaha)"), patSel),
-            h("div", { class: "field" }, h("span", { class: "field-label" }, "Optional manual Hydra delay (ms)"), h("div", { class: "buttons" }, manualInput, previewBtn))
+            h("div", { class: "field" }, h("span", { class: "field-label" }, "Optional manual Hydra delay (ms)"), h("div", { class: "buttons" }, manualInput, previewBtn), h("span", { class: "muted small", id: "avr-front" }, front ? `Hydra now: ${frontText(front)}. Left empty, the AVR's own sweep is used.` : ""))
           ),
           h("div", { class: "buttons", style: "margin-top:8px;" }, currentBtn, baseBtn, afterBtn, eqBtn),
           lastError ? h("p", { class: "note warn", role: "alert", style: "margin:10px 0 0;" }, lastError) : null,

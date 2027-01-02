@@ -623,7 +623,7 @@ class ConfidenceRunner:
         if self.running:
             raise RuntimeError("A confidence test is already running.")
         measure = getattr(self.state, "measure_session", None)
-        if test in ("adat", "usb", "dsp", "loop", "fir", "stress") and measure is not None and measure.hold is not None:
+        if test in ("adat", "usb", "dsp", "loop", "latency", "fir", "stress") and measure is not None and measure.hold is not None:
             raise RuntimeError("Subwoofer Tuning is open. Press Resume music there first.")
         self._stop = threading.Event()
         self._started = time.monotonic()
@@ -637,6 +637,7 @@ class ConfidenceRunner:
             "ptp": self._ptp,
             "dsp": self._dsp,
             "loop": lambda _u, _s: self._loop(tests or []),
+            "latency": lambda _u, _s: self._latency(tests or []),
             "fir": self._fir,
             "stress": self._stress,
         }[test]
@@ -840,19 +841,36 @@ class ConfidenceRunner:
             summary = good
         self._finish(grade != "fail", f"{ended} {summary}".strip(), grade=grade, checks=checks)
 
-    # ------------------------------------------------------------ the loop tests
-    async def _loop(self, tests: list[str]) -> None:
-        run = loop_tests.LoopRun(self.state, tests, self._stop, self._say, self._step, self._ask_user)
+    # ------------------------------------------------------------ the loop tests, and the Latency Test with a 16i16
+    async def _latency(self, tests: list[str]) -> None:
+        from app.system.latency_steps import LatencyRun
+
+        run = LatencyRun(self.state, tests, self._stop, self._say, self._step, self._ask_user)
+        ended = await self._with_16i16(run)
+        rows = await asyncio.to_thread(run.finish)
+        if not rows and not run.checks:
+            self._finish(False, ended or "Nothing was measured.")
+            return
+        bad = [c for c in run.checks if c["grade"] == "fail"]
+        text = f"{len(rows)} figures measured." + (f" {len(bad)} problem{'s' if len(bad) > 1 else ''}: {bad[0]['text']}" if bad else "")
+        self._finish(bool(rows) and not bad, f"{ended} {text}".strip(), grade="fail" if bad else "warn" if ended else "pass", checks=run.checks, rows=rows)
+
+    async def _with_16i16(self, run) -> str:
+        """Returns why it ended early, or ""."""
         self._muted = run.muted  # filled by the run
-        ended = ""
         try:
             await run.run()
         except loop_tests.Halted as exc:
-            ended = str(exc)
+            return str(exc)
         except loop_unit.Unsafe as exc:
             run.checks.append({"id": "unsafe", "name": "Safety stop", "grade": "fail", "text": str(exc), "part": "Safety"})
         finally:
             self._muted = []
+        return ""
+
+    async def _loop(self, tests: list[str]) -> None:
+        run = loop_tests.LoopRun(self.state, tests, self._stop, self._say, self._step, self._ask_user)
+        ended = await self._with_16i16(run)
         grades = {c["grade"] for c in run.checks}
         grade = "fail" if "fail" in grades else "warn" if ended or "warn" in grades else "pass"
         if ended and not run.checks:

@@ -138,7 +138,7 @@ a.btn { text-decoration: none; display: inline-block; }
 .budget table { border-collapse: collapse; width: 100%; max-width: 560px; font-size: 0.9rem; }
 .budget td { padding: 4px 8px; border-bottom: 1px solid var(--border); } .budget td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .budget tr.sub td, .budget tr.total td { font-weight: 600; } .budget tr.total td { border-bottom: 0; }
-.tag-configured { color: var(--muted); } .tag-automatic { color: var(--accent); border-color: var(--accent); } .tag-measured { color: var(--good); border-color: var(--good); }
+.tag-configured { color: var(--muted); } .tag-automatic { color: var(--accent); border-color: var(--accent); } .tag-calculated { color: var(--accent); border-color: var(--accent); } .tag-tuned { color: var(--accent); border-color: var(--accent); } .tag-estimated { color: #d29922; border-color: #d29922; } .tag-measured, .tag-measured_plus { color: var(--good); border-color: var(--good); }
 .nowrow { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; } .nowrow .pathsummary { flex: 1; margin: 0; }
 .buttons input[type="number"] { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; width: 90px; }
 #net-live:not(:empty), #net-budget:not(:empty) { margin-top: 12px; }

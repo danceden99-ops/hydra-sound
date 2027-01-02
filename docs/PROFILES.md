@@ -11,7 +11,8 @@ A DSP profile is a named set of DSP settings. There are two to start with, **Mus
   - *Standard* is ~21 ms blocks, the long blocks a FIR needs to run efficiently.
   - *Low* is ~11 ms.
   - *Lowest* is ~5 ms.
-  - CamillaDSP keeps about two blocks queued, so Low and Lowest cut Hydra's own delay to roughly a half and a quarter.
+  - CamillaDSP keeps about two blocks queued and a third is on its way, and the sound card adds about 8 ms. From line input to line output we measured 72 ms in Standard, 41 ms in Low and 23 ms in Lowest (Raspberry Pi 5, Scarlett 16i16).
+  - The pages say where a delay comes from. **Measured** is a result of **Calibrate → Latency Test**, done with the interface that plays now. **Estimated** is worked out and can be several ms off. **Calculated** is exact, from your settings or the FIR file.
 - **Resampling:** keep as set, off (play at the source rate), or on.
 - **DBA Master only:**
   - Whether the rear subwoofer gets audio at all.

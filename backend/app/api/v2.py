@@ -1065,6 +1065,6 @@ async def compare_avr_endpoint(body: AvrCompareRequest, request: Request) -> dic
         result.get("baseline_lipsync_mode") or "?",
         result.get("suggested_lipsync_ms"),
         len(result.get("warnings") or []),
-        front_delay_summary(cfg),
+        front_delay_summary(cfg, request.app.state.config_store.path.parent),
     )
     return {"ok": True, **result}

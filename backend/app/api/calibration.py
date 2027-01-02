@@ -18,6 +18,7 @@ from app.config import HydraConfig
 from app.features import build_manifest
 from app.system.backup import list_server_backups
 from app.system.dba_diag import delay_summary
+from app.system.latency_report import last_test
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -147,7 +148,7 @@ async def get_delay_budgets(request: Request) -> dict:
     uses_dba = dba_available and cfg.system.node_role == "master" and bool(cfg.dba.enabled)
     rate, dsp_on = _live_front_context(state, cfg)
     return {
-        "front": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on),
+        "front": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on, measured=last_test(cfg, state.config_store.path.parent)),
         "rear": cal.rear_delay_budget(cfg) if uses_dba else None,
     }
 
@@ -181,7 +182,7 @@ async def get_calibration(request: Request) -> dict:
         "plan": plan,
         "marks": marks,
         "budget": cal.rear_delay_budget(cfg) if plan["uses_dba"] else None,
-        "front_budget": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on),
+        "front_budget": cal.front_delay_budget(cfg, sample_rate=rate, dsp_active=dsp_on, measured=last_test(cfg, state.config_store.path.parent)),
         "dba_alignment": cal.dba_alignment(cfg),
         # The analyzer overwrite warning: True when delay/trim/polarity were changed (live
         # nulled) after the last analysis was applied, so a new analysis would replace them.

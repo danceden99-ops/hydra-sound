@@ -246,7 +246,7 @@ async def download_system_logs(request: Request) -> PlainTextResponse:
     except Exception as exc:
         header = [*header, f"# (setup diagnostics unavailable: {exc})"]
     try:
-        header = [*header, *await asyncio.to_thread(collect_dba_diagnostics, cfg)]
+        header = [*header, *await asyncio.to_thread(collect_dba_diagnostics, cfg, request.app.state.config_store.path.parent)]
     except Exception as exc:
         header = [*header, f"# (DBA diagnostics unavailable: {exc})"]
     lines = [*header, "", *lines]

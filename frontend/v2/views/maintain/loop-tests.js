@@ -3,21 +3,24 @@
 
 import { h } from "../../core/dom.js";
 
-const minutes = (n) => (n < 1 ? "under a minute" : `about ${Math.round(n)} ${Math.round(n) === 1 ? "minute" : "minutes"}`);
+export const minutes = (n) => (n < 1 ? "under a minute" : `about ${Math.round(n)} ${Math.round(n) === 1 ? "minute" : "minutes"}`);
 
 // Two tests can share a cable step: each cable is listed once.
-function cablesOf(tests) {
+export function cablesOf(tests) {
   const found = new Map();
-  for (const t of tests) for (const c of t.cables) found.set(`${c.from}>${c.to}`, c);
+  for (const t of tests) for (const c of t.cables) found.set(`${c.title}>${c.from}>${c.to}`, c);
   return [...found.values()];
 }
 
-function cableTable(cables) {
+// A step can need several cables at once.
+const all = (c) => [c, ...(c.more || [])];
+
+export function cableTable(cables) {
   return h(
     "table",
     { class: "proftable", id: "loop-cables" },
     h("thead", {}, h("tr", {}, ["Step", "Take out first", "Plug the test cable from", "to", "Cable"].map((t) => h("th", {}, t)))),
-    h("tbody", {}, cables.map((c, i) => h("tr", {}, h("td", {}, String(i + 1)), h("td", {}, c.unplug[0].toUpperCase() + c.unplug.slice(1)), h("td", {}, h("strong", {}, c.from)), h("td", {}, h("strong", {}, c.to)), h("td", {}, c.kind, c.note ? h("div", { class: "muted small" }, c.note) : null))))
+    h("tbody", {}, cables.map((step, i) => all(step).map((c, k) => h("tr", {}, h("td", {}, k ? "" : String(i + 1)), h("td", {}, k ? "" : step.unplug[0].toUpperCase() + step.unplug.slice(1)), h("td", {}, h("strong", {}, c.from)), h("td", {}, h("strong", {}, c.to)), h("td", {}, c.kind, c.note ? h("div", { class: "muted small" }, c.note) : null)))))
   );
 }
 
@@ -52,7 +55,7 @@ export function loopBlock(offer, picked, running, { redraw, look, start }) {
   return block;
 }
 
-function warn(offer, chosen, cables, start) {
+export function warn(offer, chosen, cables, start) {
   const before = document.activeElement;
   const close = () => { box.remove(); document.removeEventListener("keydown", esc); before?.focus?.(); };
   const esc = (e) => { if (e.key === "Escape") close(); };
@@ -90,8 +93,8 @@ export function stepBlock(data, call) {
     parts.push(
       h("h3", {}, ask.title),
       ask.problem ? h("p", { class: "note bad", id: "loop-problem" }, ask.problem) : null,
-      h("ol", {}, ask.n > 1 && !ask.problem ? h("li", {}, "Take the test cable out of the last socket. You can put your own cable back in there now: it stays muted.") : null, h("li", {}, `Take out ${ask.unplug}.`), h("li", {}, "Plug the test cable from ", h("strong", {}, c.from), " to ", h("strong", {}, c.to), "."), h("li", {}, "Press \u201cCable is in\u201d.")),
-      h("p", { class: "muted small" }, `Cable: ${c.kind}. ${c.note || ""}`),
+      h("ol", {}, ask.n > 1 && !ask.problem ? h("li", {}, "Take the test cable out of the last socket. You can put your own cable back in there now: it stays muted.") : null, h("li", {}, `Take out ${ask.unplug}.`), all(c).map((x) => h("li", {}, all(c).length > 1 ? `${x.kind}: from ` : "Plug the test cable from ", h("strong", {}, x.from), " to ", h("strong", {}, x.to), ".", x.note ? h("div", { class: "muted small" }, x.note) : null)), ask.then ? h("li", {}, ask.then) : null, h("li", {}, "Press \u201cCable is in\u201d.")),
+      c.more ? null : h("p", { class: "muted small" }, `Cable: ${c.kind}.`),
       h("p", { class: "muted small" }, `Tests: ${ask.tests.join(", ")}`),
       h("div", { class: "buttons" }, h("button", { class: "btn btn-primary", type: "button", id: "loop-go", onclick: answer("go") }, "Cable is in"), h("button", { class: "btn", type: "button", id: "loop-skip", onclick: answer("skip") }, "Leave this step out"), h("button", { class: "btn btn-danger", type: "button", onclick: () => call("/api/confidence/stop", {}) }, "Stop all tests"))
     );

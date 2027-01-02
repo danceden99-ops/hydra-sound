@@ -141,7 +141,7 @@ class ProfileSwitcher:
         try:
             from app.system.dba_diag import delay_summary, front_delay_summary
 
-            logger.info("DSP profile delay budget: front=[%s]", front_delay_summary(final_cfg))
+            logger.info("DSP profile delay budget: front=[%s]", front_delay_summary(final_cfg, store.path.parent))
             if final_cfg.system.node_role == "master" and final_cfg.dba.enabled:
                 logger.info("DSP profile delay budget: rear=[%s]", delay_summary(final_cfg.dba))
         except Exception:

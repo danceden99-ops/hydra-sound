@@ -1,12 +1,22 @@
-// The rear-delay budget (backend: calibration.rear_delay_budget): how rear_delay_ms is made up.
+// The delay budgets (backend: calibration.front_delay_budget and rear_delay_budget), and where each figure comes from.
 
 import { h } from "./dom.js";
+import { featureAvailable } from "./store.js";
 
-const SOURCE = {
-  configured: ["configured", "Set by you (room length, link offset, rear DAC)"],
-  automatic: ["automatic", "Measured by Hydra from the active FIR preset"],
-  measured: ["measured", "Measured"],
+// Where a figure comes from. Green is only for what was really measured.
+const KIND = {
+  measured: ["measured", "Measured by sound, with the Latency Test"],
+  measured_plus: ["measured + calculated", "The Latency Test, plus delays that Hydra adds on purpose"],
+  estimated: ["estimated", "Worked out, not measured. It can be several ms off"],
+  calculated: ["calculated", "Exact, from the settings or the FIR file. Not a measurement"],
+  automatic: ["calculated", "Exact, read from the FIR file. Not a measurement"],
+  configured: ["your setting", "A value from your settings. Not a measurement"],
+  tuned: ["tuned", "Set by the analyzer, by live nulling or by hand"],
 };
+export const kindTag = (kind) => h("span", { class: `tag tag-${kind}`, title: KIND[kind]?.[1] || "" }, KIND[kind]?.[0] || kind);
+/** "40.6 ms (measured)" or "~40.0 ms (estimated)" */
+export const frontText = (f) => `${f.total_source === "estimated" ? "~" : ""}${f.total_ms.toFixed(1)} ms (${KIND[f.total_source]?.[0] || "estimated"})`;
+const KEY = "Measured: timed with real sound. Estimated: worked out, can be several ms off. Calculated: exact, from settings or files.";
 const ms = (v) => `${v >= 0 ? "+" : "\u2212"}${Math.abs(v).toFixed(2)} ms`;
 
 export function budgetView(b) {
@@ -21,22 +31,27 @@ export function budgetView(b) {
         "tbody",
         {},
         b.terms.map((t) =>
-          h("tr", { dataset: { term: t.id } }, h("td", {}, t.label), h("td", { class: "num" }, ms(t.ms)), h("td", {}, h("span", { class: `tag tag-${t.source}`, title: SOURCE[t.source]?.[1] || "" }, SOURCE[t.source]?.[0] || t.source)))
+          h("tr", { dataset: { term: t.id } }, h("td", {}, t.label), h("td", { class: "num" }, ms(t.ms)), h("td", {}, kindTag(t.source)))
         ),
         h("tr", { class: "sub" }, h("td", {}, "Computed delay"), h("td", { class: "num" }, `${b.baseline_ms.toFixed(2)} ms`), h("td", {})),
-        h("tr", { dataset: { term: "adjustment" } }, h("td", {}, b.adjustment_label), h("td", { class: "num" }, ms(b.adjustment_ms)), h("td", {}, h("span", { class: "tag tag-measured", title: "Set by the analyzer or by live nulling" }, "tuned"))),
+        h("tr", { dataset: { term: "adjustment" } }, h("td", {}, b.adjustment_label), h("td", { class: "num" }, ms(b.adjustment_ms)), h("td", {}, kindTag("tuned"))),
         h("tr", { class: "total" }, h("td", {}, "Rear delay now"), h("td", { class: "num", id: "budget-total" }, `${b.rear_delay_ms.toFixed(2)} ms`), h("td", { class: "muted small" }, `limit ${b.limit_ms} ms`))
       )
     ),
     b.warnings.map((w) => h("p", { class: "note warn" }, w)),
-    h("p", { class: "muted small" }, "When a FIR preset is turned on or changed, its latency is added to the rear delay automatically and sent to the rear node, so the rear sub stays aligned.")
+    h("p", { class: "muted small" }, "This is the delay that Hydra sets, not a measurement. When the rear sub really plays is in the rear box's log, in the lines \u201crear timing\u201d. When a FIR preset is turned on or changed, its latency is added to the rear delay automatically and sent to the rear node, so the rear sub stays aligned.")
   );
 }
 
-const FRONT_SOURCE = {
-  configured: ["configured", "Set in your Room EQ preset"],
-  automatic: ["estimated", "Computed by Hydra from latency mode, sample rate, and active FIR"],
-};
+function frontNotes(fb) {
+  return [
+    h("p", { class: "muted small", id: "front-basis" }, fb.basis, " ", featureAvailable("latency_test") ? h("a", { href: "#/calibrate/latency" }, "Latency Test") : null),
+    fb.avr?.suggested_lipsync_ms !== null && fb.avr?.suggested_lipsync_ms !== undefined
+      ? h("p", { class: "muted small", id: "lipsync-basis" }, "AVR Lip Sync is the AVR's old value minus Hydra's delay. It is only right if the old value was right, and an automatic value often is not. ", featureAvailable("lip_sync") ? ["To measure it at your seat: ", h("a", { href: "#/calibrate/lipsync" }, "Lip Sync (iPhone)"), "."] : null)
+      : null,
+    h("p", { class: "muted small" }, KEY),
+  ];
+}
 
 export function frontBudgetView(fb) {
   if (!fb) return null;
@@ -46,15 +61,15 @@ export function frontBudgetView(fb) {
       { dataset: { term: t.id } },
       h("td", {}, t.label),
       h("td", { class: "num" }, ms(t.ms)),
-      h("td", {}, h("span", { class: `tag tag-${t.source}`, title: FRONT_SOURCE[t.source]?.[1] || "" }, FRONT_SOURCE[t.source]?.[0] || t.source))
+      h("td", {}, kindTag(t.source))
     )
   );
   const totalRow = h(
     "tr",
     { class: "total" },
-    h("td", {}, "Estimated front delay (\u0394T_hydra)"),
+    h("td", {}, "Front delay, line input to output (\u0394T_hydra)"),
     h("td", { class: "num", id: "front-budget-total" }, `${fb.total_ms.toFixed(2)} ms`),
-    h("td", { class: "muted small" }, `${fb.rate_source === "assumed" ? "at 48 kHz assumed" : `${fb.sample_rate} Hz ${fb.rate_source}`}`)
+    h("td", {}, kindTag(fb.total_source))
   );
   const avrRows = [];
   if (fb.avr) {
@@ -75,9 +90,9 @@ export function frontBudgetView(fb) {
         h(
           "tr",
           { class: "sub" },
-          h("td", {}, "AVR Lip Sync (Manual est.)"),
+          h("td", {}, "AVR Lip Sync for this profile (Manual)"),
           h("td", { class: "num" }, `${a.suggested_lipsync_ms} ms`),
-          h("td", { class: "muted small" }, `baseline ${a.baseline_lipsync_ms} ms (${a.baseline_lipsync_mode || "?"})`)
+          h("td", {}, kindTag("estimated"), h("span", { class: "muted small" }, ` AVR before: ${a.baseline_lipsync_ms} ms (${a.baseline_lipsync_mode || "?"})`))
         )
       );
     }
@@ -87,7 +102,7 @@ export function frontBudgetView(fb) {
     { class: "budget", id: "front-delay-budget" },
     h("table", {}, h("tbody", {}, ...rows, totalRow, ...avrRows)),
     (fb.warnings || []).map((w) => h("p", { class: "note warn" }, w)),
-    h("p", { class: "muted small" }, "Block queueing uses ~2\u00d7 CamillaDSP chunksize (standard for FIR, low / lowest for Home Theater video). Actual USB/DAC buffering adds a small constant offset.")
+    frontNotes(fb)
   );
 }
 
@@ -103,7 +118,7 @@ export function delaySummaryTableView(front, rear) {
           {},
           h("td", {}, t.label),
           h("td", { class: "num" }, ms(t.ms)),
-          h("td", {}, h("span", { class: `tag tag-${t.source}` }, FRONT_SOURCE[t.source]?.[0] || t.source))
+          h("td", {}, kindTag(t.source))
         )
       );
     }
@@ -111,9 +126,9 @@ export function delaySummaryTableView(front, rear) {
       h(
         "tr",
         { class: "total" },
-        h("td", {}, "Estimated front delay (\u0394T_hydra)"),
+        h("td", {}, "Front delay, line input to output (\u0394T_hydra)"),
         h("td", { class: "num" }, `${front.total_ms.toFixed(2)} ms`),
-        h("td", { class: "muted small" }, front.rate_source === "assumed" ? "at 48 kHz assumed" : `${front.sample_rate} Hz`)
+        h("td", {}, kindTag(front.total_source))
       )
     );
     if (front.avr) {
@@ -134,9 +149,9 @@ export function delaySummaryTableView(front, rear) {
           h(
             "tr",
             {},
-            h("td", {}, "AVR Lip Sync (Manual est.)"),
+            h("td", {}, "AVR Lip Sync for this profile (Manual)"),
             h("td", { class: "num" }, `${a.suggested_lipsync_ms} ms`),
-            h("td", { class: "muted small" }, `base ${a.baseline_lipsync_ms} ms (${a.baseline_lipsync_mode || "?"})`)
+            h("td", {}, kindTag("estimated"), h("span", { class: "muted small" }, ` AVR before: ${a.baseline_lipsync_ms} ms (${a.baseline_lipsync_mode || "?"})`))
           )
         );
       }
@@ -151,7 +166,7 @@ export function delaySummaryTableView(front, rear) {
           {},
           h("td", {}, t.label),
           h("td", { class: "num" }, ms(t.ms)),
-          h("td", {}, h("span", { class: `tag tag-${t.source}` }, SOURCE[t.source]?.[0] || t.source))
+          h("td", {}, kindTag(t.source))
         )
       );
     }
@@ -161,7 +176,7 @@ export function delaySummaryTableView(front, rear) {
         {},
         h("td", {}, rear.adjustment_label),
         h("td", { class: "num" }, ms(rear.adjustment_ms)),
-        h("td", {}, h("span", { class: "tag tag-measured" }, "tuned"))
+        h("td", {}, kindTag("tuned"))
       )
     );
     rows.push(
@@ -179,6 +194,7 @@ export function delaySummaryTableView(front, rear) {
     "div",
     { class: "budget", id: "delay-summary-table" },
     h("table", {}, h("tbody", {}, ...rows)),
+    front ? frontNotes(front) : null,
     warns.map((w) => h("p", { class: "note warn" }, w))
   );
 }
@@ -188,13 +204,13 @@ export function formatDelayOneLiner(front, rear) {
   const parts = [];
   if (front) {
     const label = front.profile_name ? `${front.profile_name} (${front.latency_mode})` : front.latency_mode;
-    parts.push(`${label}: Front ~${front.total_ms.toFixed(1)} ms`);
+    parts.push(`${label}: Front ${frontText(front)}`);
   }
   if (rear) {
-    parts.push(`Rear DBA ${rear.rear_delay_ms.toFixed(2)} ms`);
+    parts.push(`Rear DBA ${rear.rear_delay_ms.toFixed(2)} ms (set)`);
   }
   if (front?.avr?.suggested_lipsync_ms !== null && front?.avr?.suggested_lipsync_ms !== undefined) {
-    parts.push(`AVR Lip Sync ~${front.avr.suggested_lipsync_ms} ms`);
+    parts.push(`AVR Lip Sync ~${front.avr.suggested_lipsync_ms} ms (estimated)`);
   }
   return parts.join(" \u00b7 ");
 }

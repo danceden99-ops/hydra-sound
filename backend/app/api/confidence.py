@@ -9,8 +9,9 @@ from typing import Literal
 
 from app.audio import equipment
 from app.features import feature_available
+from app.lipsync.clips import ClipError
 from app.output import watch
-from app.system import fir_stress, loop_tests, ptp_test
+from app.system import fir_stress, latency_steps, loop_tests, ptp_test
 from app.system.confidence import (
     DURATIONS,
     USB_DURATIONS,
@@ -20,6 +21,7 @@ from app.system.confidence import (
     adat_ready,
 )
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -36,11 +38,11 @@ peer_router = APIRouter(prefix="/api/confidence/peer", tags=["confidence"])
 
 
 class StartRequest(BaseModel):
-    test: Literal["aes67", "adat", "usb", "ptp", "dsp", "loop", "fir", "stress"]
+    test: Literal["aes67", "adat", "usb", "ptp", "dsp", "loop", "latency", "fir", "stress"]
     follower_uuid: str = ""
     address: str = ""  # ptp: the address of a unit found by the scan. dsp: another unit, "" is this one
     seconds: int = 30
-    tests: list[str] = Field(default_factory=list, max_length=10)  # loop: the ones the user picked
+    tests: list[str] = Field(default_factory=list, max_length=10)  # loop and latency: the ones the user picked
 
 
 class AnswerRequest(BaseModel):
@@ -200,7 +202,9 @@ async def start_confidence(body: StartRequest, request: Request) -> dict:
             raise HTTPException(status_code=409, detail="This unit does not know that box.")
         return _start(state, "dsp", SimpleNamespace(**unit), 0)
     if body.test == "loop":
-        return await _start_loop(state, cfg, list(dict.fromkeys(body.tests)))
+        return await _start_loop(state, cfg, "loop", loop_tests.offer, list(dict.fromkeys(body.tests)))
+    if body.test == "latency":
+        return await _start_loop(state, cfg, "latency", latency_steps.offer, list(dict.fromkeys(body.tests)))
     if cfg.cluster.role != "leader":
         raise HTTPException(status_code=409, detail="Run confidence tests from the cluster Leader.")
     follower = next((f for f in cfg.cluster.known_followers if f.uuid == body.follower_uuid), None)
@@ -220,14 +224,14 @@ def _not_busy(state) -> None:
         raise HTTPException(status_code=409, detail="Another test is using this unit. Wait for it to finish.")
 
 
-async def _start_loop(state, cfg, tests: list[str]) -> dict:
+async def _start_loop(state, cfg, kind: str, offer, tests: list[str]) -> dict:
     _not_busy(state)
-    offered = {t["id"]: t for t in (await asyncio.to_thread(loop_tests.offer, state))["tests"]}
+    offered = {t["id"]: t for t in (await asyncio.to_thread(offer, state))["tests"]}
     if not tests or any(t not in offered for t in tests):
         raise HTTPException(status_code=422, detail="Choose at least one test.")
     if why := next((f"{offered[t]['name']}: {offered[t]['why']}" for t in tests if offered[t]["why"]), ""):
         raise HTTPException(status_code=409, detail=why)
-    return _start(state, "loop", _this_unit(cfg), 0, tests)
+    return _start(state, kind, _this_unit(cfg), 0, tests)
 
 
 @router.get("/loop")
@@ -236,6 +240,24 @@ async def get_loop_tests(request: Request) -> dict:
     if _runner(request.app.state).running:
         raise HTTPException(status_code=409, detail="A test is running.")
     return await asyncio.to_thread(loop_tests.offer, request.app.state)
+
+
+@router.get("/latency")
+async def get_latency_steps(request: Request) -> dict:
+    """The Latency Test with a 16i16: what can be measured now, the cables, and the last results."""
+    if _runner(request.app.state).running:
+        raise HTTPException(status_code=409, detail="A test is running.")
+    return await asyncio.to_thread(latency_steps.offer, request.app.state)
+
+
+@router.get("/latency/clip/{sound}")
+async def get_center_clip(sound: Literal["dd", "ddp", "pcm"], request: Request) -> FileResponse:
+    """The clip that the AV receiver plays for "Center against front"."""
+    try:
+        path = await latency_steps.clip(request.app.state.config_store.path.parent, sound)
+    except (ClipError, OSError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return FileResponse(path, media_type="video/x-matroska", filename=path.name)
 
 
 @router.post("/answer")
