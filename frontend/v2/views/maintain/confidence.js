@@ -6,8 +6,8 @@ import { get, post, put } from "../../core/api.js";
 import { clear, h, toast } from "../../core/dom.js";
 import { loopBlock, stepBlock } from "./loop-tests.js";
 
-const LABELS = { 30: "30 seconds", 60: "1 minute", 300: "5 minutes", 3600: "1 hour" };
-const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"], running: ["", "Running"] };
+const LABELS = { 30: "30 seconds", 60: "1 minute", 300: "5 minutes", 3600: "1 hour", 28800: "8 hours" };
+const GRADES = { pass: ["good", "Pass"], warn: ["warn", "Warning"], fail: ["bad", "Fail"], running: ["", "Running"], skip: ["", "Not tested"], stop: ["warn", "Stopped"] };
 const TESTS = {
   loop: { title: "16i16 loop tests" },
   dsp: {
@@ -20,7 +20,11 @@ const TESTS = {
   },
   stress: {
     title: "Stress test",
-    about: "Runs all non-cable confidence tests simultaneously with all speakers muted: Audio Path Check, FIR load & thermals, AES67 network loop, PTP clock test, and ADAT loop (when two 16i16s are ready). Unavailable sub-tests are skipped with a warning. Last result updates live as each test progresses.",
+    about: "Runs these tests at the same time: Audio Path Check, FIR load & thermals, AES67 network loop, PTP clock, USB to the 16i16, and the ADAT link when both optical cables are connected. Playback stops and nothing is sent to a speaker. What cannot be tested is marked \"Not tested\". Before it counts, the test sends faults on purpose and must find them.",
+  },
+  usb: {
+    title: "USB test with the 16i16",
+    about: "Sends known numbers to the 16i16 over USB, takes them back inside it, and checks every sample. Needs no cable and no second unit. Playback stops, and all speaker, headphone and optical outputs of the 16i16 are off until the test ends. One error under 1 ms in an hour is a warning, more is a failure. Each error is written down with its time and what the system reported.",
   },
   ptp: {
     title: "PTP clock",
@@ -28,7 +32,7 @@ const TESTS = {
   },
   aes67: {
     title: "AES67 network loop",
-    about: "Sends an audio stream to the follower and back over the network, and counts lost or damaged packets and the round-trip time. Music can keep playing.",
+    about: "Sends an audio stream to the follower and back over the network, and counts lost or damaged packets and the round-trip time. The stream is like the one for the rear box. A packet later than 32 ms counts as too late, because the rear box holds that much sound. Music can keep playing.",
   },
   adat: {
     title: "ADAT loop",
@@ -282,7 +286,7 @@ export function mount(el) {
 
   function checkRow(c) {
     const [tone, word] = GRADES[c.grade] || GRADES.fail;
-    return h("tr", {}, h("td", {}, h("span", { class: `badge ${tone}` }, word)), h("td", {}, c.name), h("td", {}, c.text));
+    return h("tr", {}, h("td", {}, h("span", { class: `badge ${tone}` }, word)), h("td", {}, c.name), h("td", {}, c.text, c.detail ? h("div", { class: "muted small" }, c.detail) : null));
   }
 
   function redraw() {
@@ -322,6 +326,33 @@ export function mount(el) {
         blocked ? h("p", { class: "note warn" }, blocked) : null,
         h("div", { class: "buttons" }, follower, seconds, start)
       )
+    );
+  }
+
+  function usbBlock(data) {
+    const t = TESTS.usb;
+    const blocked = data.adat && data.adat.card == null ? data.adat.reason : "";
+    const seconds = h("select", { "aria-label": `Length of ${t.title}`, id: "usb-seconds" }, (data.usb_durations || [300, 3600, 28800]).map((s) => h("option", { value: s }, LABELS[s] || `${s} s`)));
+    const start = h(
+      "button",
+      {
+        class: "btn btn-primary",
+        type: "button",
+        id: "start-usb",
+        disabled: data.running || Boolean(blocked),
+        onclick: () => {
+          if (!window.confirm("Playback stops and every output of the 16i16 is off until the test ends. Start?")) return;
+          start.disabled = true;
+          call("/api/confidence/start", { test: "usb", seconds: Number(seconds.value) });
+        },
+      },
+      "Start USB test"
+    );
+    return h(
+      "section",
+      { class: "block", id: "block-confidence-usb" },
+      h("header", {}, h("h3", {}, t.title)),
+      h("div", { class: "block-body" }, h("p", { class: "muted small" }, t.about), blocked ? h("p", { class: "note warn" }, blocked) : null, h("div", { class: "buttons" }, seconds, start))
     );
   }
 
@@ -366,7 +397,7 @@ export function mount(el) {
         id: "start-stress",
         disabled: data.running,
         onclick: () => {
-          if (!window.confirm("Playback stops and speakers are muted during the combined Stress test. Start?")) return;
+          if (!window.confirm("Playback stops on this unit, and on the follower when the ADAT link is tested, until the Stress test ends. Start?")) return;
           start.disabled = true;
           call("/api/confidence/start", { test: "stress", follower_uuid: follower ? follower.value : "", seconds: Number(seconds.value) });
         },
@@ -396,6 +427,7 @@ export function mount(el) {
         dspBlock(data),
         firBlock(data),
         stressBlock(data),
+        usbBlock(data),
         loopBox,
         ptpBlock(data),
         ...notes,

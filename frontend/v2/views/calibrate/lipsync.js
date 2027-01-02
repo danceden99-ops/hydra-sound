@@ -134,11 +134,33 @@ export function mount(el) {
 
   // ------------------------------------------------------------------ devices
   let devicesOpen = false;
+
+  /** A "Test connection" button and the line with its result. It tries what is typed, saved or not. */
+  function tester(id, boxes, path, body, unsaved) {
+    const result = h("div", { id: `${id}-result`, role: "status" });
+    for (const box of boxes) box.addEventListener("input", () => clear(result)); // it was about the old text
+    const button = actionButton("Test connection", async () => {
+      const typed = JSON.stringify(body());
+      clear(result, h("p", { class: "note" }, "Testing\u2026"));
+      let got;
+      try {
+        got = await post(path, body());
+      } catch (err) {
+        got = { ok: false, text: err.message };
+      }
+      if (typed !== JSON.stringify(body())) return; // changed in the meantime
+      clear(result, h("p", { class: `note ${got.ok ? "good" : "bad"}` }, h("strong", {}, got.ok ? "Success. " : "Failed. "), got.text, got.ok && unsaved() ? " Press Save to keep this." : ""));
+    }, { id: `${id}-test` });
+    return { button, result };
+  }
+
   function drawDevices() {
     const j = data.jellyfin;
     const url = h("input", { type: "text", id: "ls-jf-url", value: j.url, placeholder: "http://192.168.x.x:8096" });
     const key = h("input", { type: "password", id: "ls-jf-key", autocomplete: "off", value: "", placeholder: j.key_set ? "saved" : "API key" });
     const hd = h("input", { type: "text", id: "ls-hd-ip", value: data.hdfury_ip, placeholder: "192.168.x.x" });
+    const jfTest = tester("ls-jf", [url, key], "/api/lipsync/jellyfin-test", () => ({ url: url.value, key: key.value }), () => Boolean(key.value.trim()) || url.value.trim() !== j.url);
+    const hdTest = tester("ls-hd", [hd], "/api/lipsync/hdfury-test", () => ({ ip: hd.value }), () => hd.value.trim() !== data.hdfury_ip);
     clear(
       slots.devices,
       card("ls-devices", "Connections (optional)", [j.url && j.key_set ? "Jellyfin" : "", data.hdfury_ip ? "HDFury" : ""].filter(Boolean).join(", ") || "none",
@@ -154,17 +176,20 @@ export function mount(el) {
               drawDevices();
               toast("Saved");
             }, { id: "ls-jf-save", kind: "btn-primary" }),
+            jfTest.button,
             j.key_set ? actionButton("Forget the key", async () => { found = null; take(await put("/api/lipsync/jellyfin-key", { key: "" })); drawDevices(); }) : null),
+          jfTest.result,
           h("h4", {}, "HDFury (Vertex2 and alike)"),
           h("p", { class: "muted small" }, "While a clip plays, Hydra notes what goes to the screen: resolution, frame rate, HDR, and lost signals. It only reads."),
           h("div", { class: "fields" }, field("IP address", hd)),
-          h("div", { class: "btnrow" }, actionButton("Save and test", async () => {
-            take(await put("/api/lipsync/devices", { hdfury_ip: hd.value }));
-            drawDevices();
-            if (!hd.value.trim()) return toast("The HDFury was removed");
-            const got = await post("/api/lipsync/hdfury");
-            toast(got.signal ? `The HDFury sees: ${got.signal}` : "The HDFury answers. It sees no picture now.");
-          }, { id: "ls-hd-save", kind: "btn-primary" }))))
+          h("div", { class: "btnrow" },
+            actionButton("Save", async () => {
+              take(await put("/api/lipsync/devices", { hdfury_ip: hd.value }));
+              drawDevices();
+              toast(hd.value.trim() ? "Saved" : "The HDFury was removed");
+            }, { id: "ls-hd-save", kind: "btn-primary" }),
+            hdTest.button),
+          hdTest.result))
     );
   }
 

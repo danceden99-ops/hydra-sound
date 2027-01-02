@@ -203,9 +203,11 @@ def test_watching_and_addresses(box, monkeypatch):
     for bad in ("http://192.168.1.20/x", "192.168.1.20/../", "a b", "x@y"):
         assert box.put("/api/lipsync/devices", json={"hdfury_ip": bad}).status_code == 422
     box.put("/api/lipsync/devices", json={"hdfury_ip": "192.168.1.21"})
-    assert box.post("/api/lipsync/hdfury").status_code == 502
+    got = box.post("/api/lipsync/hdfury-test", json={"ip": "192.168.1.21"}).json()
+    assert not got["ok"] and "Nothing answers at 192.168.1.21" in got["text"]
     box.put("/api/lipsync/devices", json={"hdfury_ip": " 192.168.1.20 "})
-    assert box.post("/api/lipsync/hdfury").json()["signal"] == "4K29.969 422 BT709 12b Dolby Vision (LLDV)"
+    got = box.post("/api/lipsync/hdfury-test", json={"ip": " 192.168.1.20 "}).json()
+    assert got["ok"] and "It sees: 4K29.969 422 BT709 12b Dolby Vision (LLDV)." in got["text"]
     box.post("/api/lipsync/watch")
     time.sleep(0.4)
     picture["now"] = "23.975"
@@ -217,6 +219,31 @@ def test_watching_and_addresses(box, monkeypatch):
     run = runner.runner_for(box.app.state)
     assert run._screen("any", "24")["picture"].startswith("4K23.975")
     assert run._screen("any", "24") is None  # it belongs to one recording
+
+
+def test_the_hdfury_can_be_tested_before_it_is_saved(box, monkeypatch):
+    answer = {"do": lambda _r: httpx.Response(200, text='{"RX0":"", "RX1":""}')}
+    monkeypatch.setattr(hdfury, "new_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda r: answer["do"](r))))
+
+    def ask(ip="192.168.1.20"):
+        return box.post("/api/lipsync/hdfury-test", json={"ip": ip}).json()
+
+    assert ask() == {"ok": True, "text": "Connected to the HDFury at 192.168.1.20. It sees no picture now."}
+    assert box.get("/api/lipsync").json()["hdfury_ip"] == ""  # nothing was saved
+    assert not ask("")["ok"] and not ask("http://x/y")["ok"]
+
+    def fails(exc):
+        def do(_request):
+            raise exc
+
+        return do
+
+    for do, text in (
+        (fails(httpx.ConnectTimeout("")), "within 3 seconds"), (fails(httpx.ConnectError("[Errno -2] Name or service not known")), "not known on this network"),
+        (lambda _r: httpx.Response(200, text="<html>a printer"), "not like an HDFury"), (lambda _r: httpx.Response(404), "not like an HDFury"),
+    ):  # fmt: skip
+        answer["do"] = do
+        assert not ask()["ok"] and text in ask()["text"]
 
 
 # ---------------------------------------------------------------------------------------------- Jellyfin
@@ -293,6 +320,54 @@ def test_players_and_clips_are_found_and_the_key_stays_here(box, cast, tmp_path)
     assert box.put("/api/lipsync/jellyfin-key", json={"key": 'a"b'}).status_code == 422
     box.put("/api/lipsync/jellyfin-key", json={"key": ""})
     assert box.post("/api/lipsync/players").status_code == 409
+
+
+def test_the_connection_can_be_tested_before_it_is_saved(box, monkeypatch, tmp_path):
+    asked, public = [], {"answer": lambda _r: httpx.Response(200, json={"ServerName": "media", "Version": "10.11.2"})}
+    sessions = [{"Id": "s1", "DeviceName": "Roku", "SupportsRemoteControl": True, "PlayableMediaTypes": ["Video"]}]
+
+    def server(request):
+        asked.append((request.url.path, request.headers["authorization"]))
+        if request.url.path.endswith("/System/Info/Public"):
+            return public["answer"](request)
+        return httpx.Response(200, json=sessions) if 'Token="abc123"' in request.headers["authorization"] else httpx.Response(401)
+
+    real = jellyfin.new_client
+    monkeypatch.setattr(jellyfin, "new_client", lambda url, key: httpx.AsyncClient(base_url=url, headers=dict(real(url, key).headers), transport=httpx.MockTransport(server)))
+
+    def ask(url="192.168.1.10:8096", key="abc123"):
+        res = box.post("/api/lipsync/jellyfin-test", json={"url": url, "key": key})
+        assert res.status_code == 200 and "abc123" not in res.text
+        return res.json()
+
+    got = ask()
+    assert got["ok"] and "Connected to media (Jellyfin 10.11.2)" in got["text"] and "1 player can be controlled" in got["text"]
+    assert box.get("/api/lipsync").json()["jellyfin"] == {"url": "", "key_set": False}  # nothing was saved
+    sessions.clear()
+    assert ask()["ok"] and "No player can be controlled now" in ask()["text"]
+    assert (ask(key="wrong")["what"], "refused the API key" in ask(key="wrong")["text"]) == ("key", True)
+    assert (ask(key="")["what"], "API key is missing" in ask(key="")["text"]) == ("key", True)
+    box.put("/api/lipsync/jellyfin-key", json={"key": "abc123"})
+    assert ask(key="")["ok"]  # the saved one
+    assert ask(key='a"b')["what"] == "key" and ask(url="")["what"] == ask(url="ftp://x")["what"] == "address"
+
+    def fails(exc):
+        def answer(_request):
+            raise exc
+
+        return answer
+
+    for answer, text in (
+        (fails(httpx.ConnectError("All connection attempts failed")), "Nothing answers"), (fails(httpx.ConnectTimeout("")), "within 8 seconds"),
+        (fails(httpx.ConnectError("[Errno -2] Name or service not known")), "name in"), (fails(httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED]")), "certificate"),
+        (fails(httpx.RemoteProtocolError("x")), "like a web server"), (lambda _r: httpx.Response(200, text="<html>a printer"), "not a Jellyfin server"),
+        (lambda _r: httpx.Response(200, json=["x"]), "not a Jellyfin server"), (lambda _r: httpx.Response(302, headers={"location": "https://media.lan/"}), "https://media.lan/"),
+    ):  # fmt: skip
+        public["answer"] = answer
+        asked.clear()
+        got = ask()
+        assert (got["ok"], got["what"], text in got["text"]) == (False, "address", True), got
+        assert not any("abc123" in head for _path, head in asked)  # the key goes to a Jellyfin server only
 
 
 def test_a_clip_is_cast_three_times(box, cast, monkeypatch):

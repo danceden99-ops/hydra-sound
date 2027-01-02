@@ -6,11 +6,16 @@ It plays known 24-bit numbers on ADAT 1-4 at 96 kHz and checks that every one co
 The same numbers also return inside the 16i16, without the cable. An error on both ways is a USB or
 Raspberry Pi problem; an error on the ADAT way alone is the optical link.
 
+With --inside-only the optical link is left out (and switched off): only USB and the Pi are tested, no cable needed.
+
 Nothing is played on the analog outputs or S/PDIF. The 16i16's routing is changed for the test and put back.
 
     sudo /opt/hydrasound/venv/bin/python adat_loopback_test.py --check       (30 seconds, on screen)
     sudo /opt/hydrasound/venv/bin/python adat_loopback_test.py --hours 10    (overnight)
+    sudo /opt/hydrasound/venv/bin/python adat_loopback_test.py --inside-only --hours 8
     sudo /opt/hydrasound/venv/bin/python adat_loopback_test.py --restore     (after a power cut)
+
+Ends with 0 = pass, 1 = fail, 2 = not tested, 3 = warning.
 """
 
 import argparse
@@ -36,8 +41,12 @@ TAIL = 64  # frames used to find the place in the sequence
 ADAT = slice(10, 14)  # USB channels 11-14
 INSIDE = slice(8, 10)  # USB channels 9-10: the way back without the cable
 MAX_LINES = 300  # single errors written per hour, then only counted
+MAX_DETAILS = 40  # errors kept with all their details
+SHORT_MS = 1.0  # a USB or Pi error up to this long, at most once an hour, is a warning and not a failure
+SIDE_BLOCKS = 5  # after this many blocks it is known whether the optical way had the same error
 HERE = Path(__file__).resolve().parent
 RESTORE = HERE / "adat_test_restore.json"
+OPTICAL = re.compile(r"ADAT \d+ Playback Enum$")
 SPEAKER = re.compile(r"(Analogue|S/PDIF) \d+ Playback Enum$|(Main|Alt) Group Output \d+ Source Playback Enum$")
 
 
@@ -113,15 +122,21 @@ class Path24:
             if place is None:
                 silent = not got[-TAIL:].any()
                 self.pos, self.lost_blocks = None, 0
-                return {"kind": "lost", "silent": silent}
+                return {"kind": "lost", "silent": silent, "first": int(frames.argmax())}
             if place != self.pos:
                 jump = (place - self.pos + LENGTH // 2) % LENGTH - LENGTH // 2
-                event = {"kind": "slip", "samples": int(jump)}
+                event = {"kind": "slip", "samples": int(jump), "first": int(frames.argmax())}
                 self.pos = place
             else:
                 raw = (diff[bad] & 0xFFFFFF).astype(np.uint32)
                 bits = int(np.unpackbits(raw.view(np.uint8)).sum())
-                event = {"kind": "wrong", "samples": int(bad.sum()), "bits": bits}
+                at = np.flatnonzero(frames)
+                want = got ^ diff
+                event = {
+                    "kind": "wrong", "samples": int(bad.sum()), "bits": bits, "first": int(at[0]), "last": int(at[-1]),
+                    "ways": [int(c) for c in np.flatnonzero(bad.any(axis=0))], "zero": not got[bad].any(),
+                    "sent": [int(v) for v in want[bad][:6]], "came": [int(v) for v in got[bad][:6]],
+                }  # fmt: skip
         self.pos = (self.pos + size) % LENGTH
         return event
 
@@ -137,11 +152,29 @@ def describe(e: dict) -> str:
     return f"signal back after about {e['seconds']:.2f} s"
 
 
-class Judge:
-    """Compares both ways back and keeps the counts."""
+def length_ms(e: dict) -> float:
+    """How much sound one error touched."""
+    if e["kind"] == "wrong":
+        return (e["last"] - e["first"] + 1) / RATE * 1000
+    return abs(e["samples"]) / RATE * 1000 if e["kind"] == "slip" else 0.0
 
-    def __init__(self, numbers: np.ndarray, log) -> None:
+
+class Judge:
+    """Compares both ways back and keeps the counts. ``optical`` False: only the way inside the 16i16.
+
+    ``noticed`` is called with each new USB/Pi error, for what else the Pi knows about that moment.
+    """
+
+    def __init__(self, numbers: np.ndarray, log, optical: bool = True, noticed=None) -> None:
         self.inside, self.adat = Path24(numbers[:, :2]), Path24(numbers)
+        self.optical, self.noticed = optical, noticed
+        self.pi = {"samples": 0, "jumps": 0, "losses": 0, "restarts": 0, "longest_ms": 0.0}
+        self.details: list[dict] = []
+        self.open: deque = deque()  # USB/Pi errors whose side is not known yet
+        self.same: deque = deque(maxlen=20)  # errors on the optical way that belong to one of them
+        self.last: dict | None = None
+        self.cut = False  # ended by itself before the time was up
+        self.proved = ""
         self.log = log
         self.cable = {"events": 0, "samples": 0, "bits": 0, "jumps": 0, "losses": 0, "seconds": 0.0}
         self.pi_events = 0
@@ -155,7 +188,7 @@ class Judge:
 
     @property
     def ready(self) -> bool:
-        return self.inside.pos is not None and self.adat.pos is not None
+        return self.inside.pos is not None and (not self.optical or self.adat.pos is not None)
 
     def restart(self) -> None:
         """The USB stream was reopened: find the place again without blaming anyone."""
@@ -175,22 +208,73 @@ class Judge:
     def feed(self, block: np.ndarray) -> None:
         got = block >> 8  # 24 bits in a 32-bit word
         self.block_no += 1
-        a, b = self.inside.check(got[:, INSIDE]), self.adat.check(got[:, ADAT])
+        a, b = self.inside.check(got[:, INSIDE]), self.adat.check(got[:, ADAT]) if self.optical else None
         self.blocks += 1
         if a:
             self.last_inside = self.block_no
-            if a["kind"] != "back":
-                self.pi_events += 1
-            self._line("USB/Pi : " + describe(a))
+            self._pi(a)
         if b:
             self.waiting.append((self.block_no, datetime.now(), b))
         self.flush()
-        if self.ready and not self.waiting:
+        if self.optical and self.ready and not self.waiting:
             d = (self.inside.pos - self.adat.pos) % LENGTH
             if d != self.delay:
                 if d < LENGTH // 2:
                     self.log(f"The ADAT loop takes {d} samples ({d / RATE * 1000:.2f} ms) longer than the way inside the 16i16.")
                 self.delay = d
+
+    def _pi(self, e: dict) -> None:
+        """One error on the way inside the 16i16, which has no cable: USB or the Pi."""
+        if e["kind"] == "back":
+            if self.last:
+                self.last["ms"] = e["seconds"] * 1000
+                self.pi["longest_ms"] = max(self.pi["longest_ms"], self.last["ms"])
+            self._line("USB/Pi : " + describe(e))
+            return
+        start = (self.block_no - 1) * BLOCK
+        new = {**e, "first": start + e["first"], "last": start + e.get("last", e["first"]), "block": self.block_no}
+        old = self.last
+        if old and old["kind"] == new["kind"] == "wrong" and new["first"] == old["last"] + 1:  # goes on over the edge of a block
+            old.update(last=new["last"], samples=old["samples"] + new["samples"], bits=old["bits"] + new["bits"], zero=old["zero"] and new["zero"])
+            self.pi["samples"] += new["samples"]
+            self._line("USB/Pi : ... and " + describe(e) + " right after it")
+            new = old
+        else:
+            self.pi_events += 1
+            self.pi["samples"] += e["samples"] if e["kind"] == "wrong" else 0
+            self.pi["jumps"] += e["kind"] == "slip"
+            self.pi["losses"] += e["kind"] == "lost"
+            new["when"] = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
+            self.last = new
+            self.open.append(new)
+            if len(self.details) < MAX_DETAILS:
+                self.details.append(new)
+            self._line("USB/Pi : " + describe(e))
+            if self.noticed:
+                self.noticed(new)
+        new["ms"] = length_ms(new)
+        self.pi["longest_ms"] = max(self.pi["longest_ms"], new["ms"])
+
+    def _side(self, e: dict) -> str:
+        """On the way out or on the way in? Both ways back are recorded together, and the optical one is longer: an
+        error made while recording hits the same frames of both, one made while playing comes back later there."""
+        if not self.optical or self.delay is None:
+            return ""
+        there = [x["first"] - e["first"] for x in self.same if abs(x["block"] - e["block"]) <= 2]
+        if not there:
+            return "only on the way inside the 16i16; the optical way was right"
+        if any(abs(d - self.delay) <= 1 for d in there):
+            return "on the way out to the 16i16 (playing)"
+        return "on the way in from the 16i16 (recording)" if any(abs(d) <= 1 for d in there) else "on both ways, at different moments"
+
+    def _explain(self, e: dict) -> None:
+        e["side"] = self._side(e)
+        if e["kind"] == "wrong":
+            what = "silence in their place" if e["zero"] else f"sent {e['sent'][:3]}, came back {e['came'][:3]}"
+            n = e["last"] - e["first"] + 1
+            self._line(f"         {n} frames, {e['ms']:.2f} ms, {e['first'] / RATE:.3f} s into the recording; {what}")
+        if e["side"]:
+            self._line("         it happened " + e["side"])
 
     def flush(self, force: bool = False) -> None:
         """An ADAT error is only judged two blocks later: the same fault can show inside a moment after."""
@@ -206,8 +290,9 @@ class Judge:
             owner = "pi" if abs(self.last_inside - number) <= 2 else "cable"
             if e["kind"] == "lost":
                 self.fault_open = owner
-            if owner == "pi":
-                continue  # already written as a USB/Pi line
+            if owner == "pi":  # already written as a USB/Pi line
+                self.same.append({"block": number, "first": (number - 1) * BLOCK + e["first"]})
+                continue
             c = self.cable
             c["events"] += 1
             if e["kind"] == "wrong":
@@ -216,13 +301,20 @@ class Judge:
             c["jumps"] += e["kind"] == "slip"
             c["losses"] += e["kind"] == "lost"
             self._line("CABLE  : " + stamp + describe(e))
+        while self.open and (force or self.block_no - self.open[0]["block"] >= SIDE_BLOCKS):
+            self._explain(self.open.popleft())
 
     def totals(self) -> str:
-        c = self.cable
+        c, p = self.cable, self.pi
+        pi = f"USB/Pi errors: {self.pi_events}"
+        if self.pi_events:
+            pi += f" (wrong samples {p['samples']}, jumps {p['jumps']}, signal lost {p['losses']}x, stream restarts {p['restarts']}, longest {p['longest_ms']:.2f} ms)"
+        if not self.optical:
+            return f"checked {self.blocks * BLOCK / RATE / 3600:.2f} h | optical link not tested | {pi}"
         lost = c["seconds"] + (self.adat.lost_blocks * BLOCK / RATE if self.fault_open == "cable" else 0)
         return (
             f"checked {self.blocks * BLOCK / RATE / 3600:.2f} h | CABLE errors: {c['events']} "
-            f"(wrong samples {c['samples']}, jumps {c['jumps']}, signal lost {c['losses']}x / {lost:.1f} s) | USB/Pi errors: {self.pi_events}"
+            f"(wrong samples {c['samples']}, jumps {c['jumps']}, signal lost {c['losses']}x / {lost:.1f} s) | {pi}"
         )
 
 
@@ -254,10 +346,12 @@ class Settings:
             raise RuntimeError(f"The 16i16 did not accept {name} = {value}: {r.stderr.strip()}")
 
     @staticmethod
-    def plan(now: dict[str, dict]) -> dict[str, str]:
+    def plan(now: dict[str, dict], inside_only: bool = False) -> dict[str, str]:
         """Which controls must change, and to what."""
         want = {"Clock Source Clock Source": "Internal"}
-        for i in range(1, 5):
+        if inside_only:  # nothing may reach another unit over the optical link
+            want.update({n: "Off" if "Off" in c["items"] or not c["items"] else "PCM 1" for n, c in now.items() if OPTICAL.match(n)})
+        for i in () if inside_only else range(1, 5):
             want[f"ADAT {i} Playback Enum"] = f"PCM {10 + i}"
             want[f"PCM {10 + i} Capture Enum"] = f"ADAT {i}"
         want["PCM 9 Capture Enum"], want["PCM 10 Capture Enum"] = "PCM 11", "PCM 12"
@@ -268,18 +362,18 @@ class Settings:
         want.update(silenced(now))
         return {n: v for n, v in want.items() if now[n]["value"] != v}
 
-    def prepare(self) -> int:
+    def prepare(self, inside_only: bool = False) -> int:
         now = self.read()
         mode = now.get("Digital I/O Mode Capture Enum", {}).get("value")
-        if mode != "ADAT":
+        if mode != "ADAT" and not inside_only:
             raise RuntimeError(f"The 16i16's optical port is set to '{mode}', not ADAT. Change that first.")
-        changes = self.plan(now)
+        changes = self.plan(now, inside_only)
         RESTORE.write_text(json.dumps({n: now[n]["value"] for n in changes}), encoding="utf-8")
-        # Speaker outputs first
-        for name in sorted(changes, key=lambda n: not SPEAKER.match(n)):
+        # Speaker outputs first, and with them what goes to another unit
+        for name in sorted(changes, key=lambda n: not (SPEAKER.match(n) or (inside_only and OPTICAL.match(n)))):
             self.write(now, name, changes[name])
         time.sleep(0.5)
-        left = self.plan(self.read())
+        left = self.plan(self.read(), inside_only)
         if left:
             raise RuntimeError("The 16i16 did not keep these settings: " + ", ".join(left))
         return len(changes)
@@ -318,6 +412,13 @@ def other_usb_running(card: int) -> list[str]:
     return out
 
 
+def with_a_fault(block: np.ndarray) -> np.ndarray:
+    """A copy with the last bit of one sample turned, the smallest fault there is."""
+    block = block.copy()
+    block[BLOCK // 3, ADAT.start] ^= 1 << 8
+    return block
+
+
 # ---------------------------------------------------------------- sound in and out
 class StreamError(Exception):
     pass
@@ -337,6 +438,7 @@ class Sound:
             f.restype, f.argtypes = C.c_long, [C.c_void_p, C.c_void_p, C.c_ulong]
         self.play, self.cap = C.c_void_p(), C.c_void_p()
         self.stop, self.failed, self.thread = threading.Event(), "", None
+        self.plant = threading.Event()  # set: the next block goes out with one wrong bit
 
     def _ok(self, code: int, what: str) -> int:
         if code < 0:
@@ -368,9 +470,12 @@ class Sound:
         return "16i16 really running at: " + "; ".join(out) + ". 96 kHz over ADAT is S/MUX, 4 channels of 24 bit."
 
     def _write(self) -> None:
-        end = self.at + BLOCK
+        start, end, block = self.at, self.at + BLOCK, self.out[self.at : self.at + BLOCK]
+        if self.plant.is_set():
+            self.plant.clear()
+            block = with_a_fault(block)
         while self.at < end:
-            n = self._ok(self.a.snd_pcm_writei(self.play, self.out[self.at :].ctypes.data_as(C.c_void_p), end - self.at), "playback")
+            n = self._ok(self.a.snd_pcm_writei(self.play, block[self.at - start :].ctypes.data_as(C.c_void_p), end - self.at), "playback")
             self.at += n
         self.at %= LENGTH
 
@@ -400,8 +505,33 @@ class Sound:
 
 
 # ---------------------------------------------------------------- the test
-def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event, clock=time.monotonic, wait=time.sleep, stop_on_loss: bool = False) -> str:
-    """Returns why it could not start, or an empty string."""
+def proof(sound, judge: Judge, stopping: threading.Event) -> bool | None:
+    """Send one wrong bit on purpose: a test that does not find it cannot be trusted. None: stopped."""
+    trial = Judge(np.asarray(judge.adat.n), lambda _t: None, judge.optical)
+    quiet = 0
+    while quiet < 4:  # both ways are followed without an error
+        if stopping.is_set():
+            return None
+        before = (trial.pi_events, trial.cable["events"])
+        trial.feed(sound.read())
+        quiet = quiet + 1 if trial.ready and before == (trial.pi_events, trial.cable["events"]) else 0
+        if trial.block_no > 100:
+            return False
+    seen = len(trial.details)
+    sound.plant.set()
+    for _ in range(60):  # both buffers together hold less than 2 s
+        if stopping.is_set():
+            return None
+        trial.feed(sound.read())
+        if len(trial.details) > seen and trial.block_no - trial.details[seen]["block"] >= SIDE_BLOCKS + 1:
+            e = trial.details[seen]
+            judge.proved = e.get("side", "")
+            return e["kind"] == "wrong" and e["bits"] == 1 and (not judge.optical or "playing" in e["side"])
+    return False
+
+
+def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event, clock=time.monotonic, wait=time.sleep, stop_on_loss: bool = False, prove: bool = False) -> tuple[str, str]:
+    """Returns why it could not test, as (what, text), or two empty strings. ``what``: optical, inside, stream or proof."""
     end, next_line, restarts, started = clock() + seconds, clock() + 3600, 0, False
     while clock() < end and not stopping.is_set():
         sound = make_sound()
@@ -420,14 +550,23 @@ def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event
                         p.check(got[:, ch])
                         p.lost_blocks = 0
                     if judge.ready:
+                        if prove and not started:
+                            found = proof(sound, judge, stopping)
+                            if found is None:
+                                break
+                            if not found:
+                                return "proof", "One wrong bit was sent on purpose, and it was not found as it should. The test cannot be trusted."
+                            log("Proof: one wrong bit was sent on purpose, and it was found.")
+                            prove = False
+                            continue
                         if not started:
-                            log("Both ways found. Checking every sample now.")
+                            log(("Both ways found." if judge.optical else "Signal found.") + " Checking every sample now.")
                         started, searching = True, False
                     elif clock() - opened > 15:
                         if judge.inside.pos is None:
-                            why = "The test signal did not even return inside the 16i16. This is not a cable problem."
+                            why = "inside", "The test signal did not even return inside the 16i16. This is not a cable problem."
                         else:
-                            why = "No readable signal on Optical In."
+                            why = "optical", "No readable signal on Optical In."
                         if not started:
                             return why
                         if judge.inside.pos is None:
@@ -439,8 +578,9 @@ def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event
                     continue
                 judge.feed(block)
                 # With another unit at the far end: never keep sending noise into a loop that is gone.
-                if stop_on_loss and judge.adat.pos is None and judge.adat.lost_blocks >= 20:
+                if stop_on_loss and judge.optical and judge.adat.pos is None and judge.adat.lost_blocks >= 20:
                     log("CABLE  : no signal back for 1 s; the test stops here")
+                    judge.cut = True
                     stopping.set()
                 if clock() >= next_line:
                     next_line += 3600
@@ -448,11 +588,13 @@ def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event
                     judge.lines_left = MAX_LINES
         except StreamError as exc:
             if not started and restarts >= 2:
-                return f"The sound stream does not run ({exc})."
+                return "stream", f"The sound stream does not run ({exc})."
             restarts += 1
             if started:
                 judge.pi_events += 1
+                judge.pi["restarts"] += 1
                 if stop_on_loss:
+                    judge.cut = True
                     log(f"USB/Pi : stream stopped ({exc}); the test stops here")
                     break
             judge._line(f"USB/Pi : stream stopped ({exc}); starting it again")
@@ -462,16 +604,66 @@ def run(make_sound, judge: Judge, seconds: float, log, stopping: threading.Event
         finally:
             sound.close()
     judge.flush(force=True)
-    return ""
+    return "", ""
+
+
+def grade_pi(j: Judge) -> str:
+    """pass, warn or fail for USB and the Pi. One very short error an hour is worth a warning, more is a failure."""
+    if not j.pi_events:
+        return "pass"
+    p, hours = j.pi, j.blocks * BLOCK / RATE / 3600
+    short = not (p["jumps"] or p["losses"] or p["restarts"]) and p["longest_ms"] <= SHORT_MS
+    return "warn" if short and j.pi_events <= max(1.0, hours) else "fail"
+
+
+def grade(j: Judge) -> str:
+    return "fail" if j.cable["events"] else grade_pi(j)
 
 
 def verdict(j: Judge) -> str:
     hours = j.blocks * BLOCK / RATE / 3600
+    n = j.pi_events
+    pi = f"{n} error{'s' if n != 1 else ''} on USB or the Pi, the longest {j.pi['longest_ms']:.2f} ms"
+    word = {"pass": "PASS.", "warn": "WARNING.", "fail": "FAIL."}[grade(j)]
     if j.cable["events"]:
-        return f"RESULT: FAIL. {j.cable['events']} errors on the optical link in {hours:.2f} hours."
-    if j.pi_events:
-        return f"RESULT: the optical link had no errors in {hours:.2f} hours, but USB or the Pi had {j.pi_events}. Send this file."
-    return f"RESULT: PASS. {hours:.2f} hours without a single wrong sample."
+        return f"RESULT: {word} {j.cable['events']} errors on the optical link in {hours:.2f} hours" + (f", and {pi}." if n else ".")
+    if n:
+        return f"RESULT: {word} {pi[0].upper() + pi[1:]}, in {hours:.2f} hours." + (" The optical link had no errors." if j.optical else "")
+    return f"RESULT: {word} {hours:.2f} hours without a single wrong sample."
+
+
+def kernel_said(since: float, text: str | None = None) -> str:
+    """What the kernel wrote since ``since`` (seconds after the start of the system)."""
+    if text is None:
+        try:
+            res = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=10, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return "the kernel's messages could not be read"
+        if res.returncode:
+            return "the kernel's messages could not be read"
+        text = res.stdout
+    new = [m[2] for line in text.splitlines() if (m := re.match(r"\[\s*(\d+\.\d+)\]\s*(.*)", line)) and float(m[1]) >= since]
+    return f"kernel: {' / '.join(new[-3:])[:400]}" if new else "no message from the kernel"
+
+
+def look_around(log, max_looks: int = 20):
+    """For each new USB/Pi error: what the Pi knows about that moment. In a thread, so that the sound goes on."""
+    left = [max_looks]
+
+    def look(error: dict) -> None:
+        if left[0] <= 0:
+            return
+        left[0] -= 1
+        at = time.clock_gettime(time.CLOCK_MONOTONIC) - 3
+
+        def later() -> None:
+            time.sleep(1.0)
+            error["around"] = f"{kernel_said(at)}; load {os.getloadavg()[0]:.1f}"
+            log(f"         at that moment ({error['when'][11:]}): {error['around']}")
+
+        threading.Thread(target=later, daemon=True).start()
+
+    return look
 
 
 def main() -> int:
@@ -482,6 +674,7 @@ def main() -> int:
     p.add_argument("--seconds", type=int, help="how long to test, in seconds (instead of --hours)")
     p.add_argument("--state-dir", type=Path, default=HERE, help="where the results and the saved settings go")
     p.add_argument("--stop-on-loss", action="store_true", help="stop for good if the signal is lost (another unit is at the far end)")
+    p.add_argument("--inside-only", action="store_true", help="only USB and the Pi, without the optical link; no cable needed")
     args = p.parse_args()
     global RESTORE
     RESTORE = args.state_dir / RESTORE.name
@@ -498,16 +691,26 @@ def main() -> int:
     file = path.open("a", encoding="utf-8")
     path.chmod(0o644)
 
+    writing = threading.Lock()
+
     def log(text: str) -> None:
         line = f"{datetime.now():%Y-%m-%d %H:%M:%S}  {text}"
-        print(line, flush=True)
-        file.write(line + "\n")
-        file.flush()
-        os.fsync(file.fileno())
+        with writing:
+            if file.closed:
+                return
+            print(line, flush=True)
+            file.write(line + "\n")
+            file.flush()
+            os.fsync(file.fileno())
 
-    stopping = threading.Event()
+    stopping, asked = threading.Event(), threading.Event()
+
+    def stop(*_args) -> None:
+        asked.set()
+        stopping.set()
+
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, lambda *_: stopping.set())
+        signal.signal(s, stop)
     try:
         os.nice(-10)
     except OSError:
@@ -515,20 +718,24 @@ def main() -> int:
 
     seconds = 30 if args.check else args.seconds or args.hours * 3600
     how_long = "30 seconds" if args.check else f"{args.seconds} seconds" if args.seconds else f"{args.hours:g} hours"
-    log(f"ADAT loop test: 16i16 on card {card}, 24 bit / 96 kHz (S/MUX), all 4 channels, {how_long}")
+    if args.inside_only:
+        log(f"USB test inside the 16i16 on card {card}, 24 bit / 96 kHz, no cable, {how_long}")
+    else:
+        log(f"ADAT loop test: 16i16 on card {card}, 24 bit / 96 kHz (S/MUX), all 4 channels, {how_long}")
     log(f"Results file: {path}")
     if others := other_usb_running(card):
         log("NOTE: another USB sound card is running (" + ", ".join(others) + "). That can cause USB errors on a Pi 5; stop it if you can.")
-    judge = Judge(make_numbers(), log)
-    code = 0
+    judge = Judge(make_numbers(), log, optical=not args.inside_only, noticed=look_around(log))
+    code, data = 0, {"file": str(path), "optical": judge.optical}
     try:
         if settings.restore():
             log("An earlier test was cut short; its settings are back.")
-        log(f"16i16 routing set for the test ({settings.prepare()} changes).")
-        problem = run(lambda: Sound(f"hw:{card},0", judge.adat.n), judge, seconds, log, stopping, stop_on_loss=args.stop_on_loss)
-        if problem:
-            log("NOT TESTED: " + problem)
-            if "Optical In" in problem:
+        log(f"16i16 routing set for the test ({settings.prepare(args.inside_only)} changes).")
+        what, problem = run(lambda: Sound(f"hw:{card},0", judge.adat.n), judge, seconds, log, stopping, stop_on_loss=args.stop_on_loss, prove=True)
+        if problem or not judge.blocks:
+            data["why"] = what or "stopped"
+            log("NOT TESTED: " + (problem or "It was stopped before the first sample was checked."))
+            if what == "optical":
                 clock = settings.read().get("ADAT Validity", {}).get("value", "unknown")
                 log(f"Check that the cable goes from Optical OUT to Optical IN, that both plugs click in, and that red light comes out of the far end. (ADAT Validity: {clock})")
             code = 2
@@ -537,17 +744,24 @@ def main() -> int:
             if stopping.is_set():
                 log("Stopped early.")
             log(verdict(judge))
-            code = 1 if judge.cable["events"] else 0
+            code = {"pass": 0, "fail": 1, "warn": 3}[grade(judge)]
+            data |= {"grade": grade(judge), "usb": grade_pi(judge), "cable": "fail" if judge.cable["events"] else "pass"}
     except Exception as exc:
         log(f"STOPPED: {exc}")
-        code = 2
+        code, data["why"] = 2, "error"
     finally:
         try:
             if settings.restore():
                 log("The 16i16's settings are back.")
         except Exception as exc:
             log(f"The 16i16's settings could not be put back ({exc}). Run this script again with --restore.")
-        file.close()
+        data |= {
+            "hours": judge.blocks * BLOCK / RATE / 3600, "stopped": asked.is_set(), "cut": judge.cut, "totals": judge.totals(),
+            "usb_errors": judge.pi_events, **{f"usb_{k}": v for k, v in judge.pi.items()}, "cable_errors": judge.cable, "details": [dict(d) for d in judge.details],  # a copy: the last one may still be completed
+        }  # fmt: skip
+        with writing:
+            print("DATA " + json.dumps(data), flush=True)  # for Hydra Sound
+            file.close()
     return code
 
 

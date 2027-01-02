@@ -48,6 +48,48 @@ async def call(client: httpx.AsyncClient, method: str, path: str, **params):
         raise JellyfinError("This address does not answer like a Jellyfin server.") from exc
 
 
+async def check(url: str, key: str) -> dict:
+    """Does this address and key work? ``{"ok", "what", "text"}``; ``what`` is wrong: "address" or "key".
+
+    First without the key, so that it is not sent to something that is no Jellyfin server."""
+
+    def no(what: str, text: str) -> dict:
+        return {"ok": False, "what": what, "text": text}
+
+    try:
+        async with new_client(url, "") as client:
+            res = await client.get("/System/Info/Public")
+    except httpx.TimeoutException:
+        return no("address", f"No answer from {url} within 8 seconds. Check the address, and that the server is on.")
+    except httpx.ConnectError as exc:
+        why = str(exc).lower()
+        if "certificate" in why or "ssl" in why:
+            return no("address", f"{url} answers, but its https certificate is not accepted. Use its http address instead, usually with port 8096.")
+        if "name" in why and ("resol" in why or "known" in why):
+            return no("address", f"The name in {url} is not known on this network. Use the server's IP address.")
+        return no("address", f"Nothing answers at {url}. Check the address and the port (usually 8096), and that Jellyfin is running.")
+    except httpx.HTTPError:
+        return no("address", f"{url} does not answer like a web server. Check http or https, and the port (usually 8096).")
+    if res.is_redirect:
+        return no("address", f"{url} sends on to {res.headers.get('location', 'another address')[:120]}. Enter that address instead.")
+    try:
+        about = res.json() if res.is_success else None
+    except ValueError:
+        about = None
+    if not isinstance(about, dict) or not about.get("Version"):
+        return no("address", f"Something answers at {url}, but it is not a Jellyfin server. Check the port (usually 8096).")
+    server = f"{str(about.get('ServerName') or 'Jellyfin')[:60]} (Jellyfin {str(about['Version'])[:20]})"
+    if not key:
+        return no("key", f"Found {server}. An API key is missing: make one there, Dashboard, API Keys.")
+    try:
+        async with new_client(url, key) as client:
+            n = len(await players(client))
+    except JellyfinError as exc:
+        return no("key", f"Found {server}, but: {exc}")
+    now = "No player can be controlled now; open the Jellyfin app on one." if not n else f"{n} player{'' if n == 1 else 's'} can be controlled now."
+    return {"ok": True, "what": "", "text": f"Connected to {server}. The API key works. {now}"}
+
+
 def player_name(session: dict) -> tuple[str, bool]:
     """(the name for the results, whether it can delay its own sound)"""
     words = f"{session.get('Client') or ''} {session.get('DeviceName') or ''}".lower()

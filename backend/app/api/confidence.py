@@ -13,6 +13,7 @@ from app.output import watch
 from app.system import fir_stress, loop_tests, ptp_test
 from app.system.confidence import (
     DURATIONS,
+    USB_DURATIONS,
     AdatEcho,
     ConfidenceRunner,
     Echo,
@@ -35,7 +36,7 @@ peer_router = APIRouter(prefix="/api/confidence/peer", tags=["confidence"])
 
 
 class StartRequest(BaseModel):
-    test: Literal["aes67", "adat", "ptp", "dsp", "loop", "fir", "stress"]
+    test: Literal["aes67", "adat", "usb", "ptp", "dsp", "loop", "fir", "stress"]
     follower_uuid: str = ""
     address: str = ""  # ptp: the address of a unit found by the scan. dsp: another unit, "" is this one
     seconds: int = 30
@@ -87,6 +88,7 @@ async def get_confidence(request: Request) -> dict:
         "durations": list(DURATIONS),
         "fir_durations": list(fir_stress.FIR_DURATIONS),
         "stress_durations": list(fir_stress.STRESS_DURATIONS),
+        "usb_durations": list(USB_DURATIONS),
         "units": [{"name": u["name"], "ip": u["ip"]} for u in await _other_units(state, search=False)],
         # Reading the mixer while a test runs would get in its way.
         "adat": None if runner.running else await asyncio.to_thread(adat_ready),
@@ -162,6 +164,15 @@ async def start_confidence(body: StartRequest, request: Request) -> dict:
         if body.seconds not in fir_stress.FIR_DURATIONS:
             raise HTTPException(status_code=422, detail=f"seconds must be one of {fir_stress.FIR_DURATIONS}")
         return _start(state, "fir", _this_unit(cfg), body.seconds)
+    if body.test in ("stress", "usb"):
+        _not_busy(state)
+    if body.test == "usb":
+        if body.seconds not in USB_DURATIONS:
+            raise HTTPException(status_code=422, detail=f"seconds must be one of {USB_DURATIONS}")
+        ready = await asyncio.to_thread(adat_ready)
+        if ready["card"] is None:
+            raise HTTPException(status_code=409, detail=ready["reason"])
+        return _start(state, "usb", _this_unit(cfg), body.seconds)
     if body.test == "stress":
         if body.seconds not in fir_stress.STRESS_DURATIONS:
             raise HTTPException(status_code=422, detail=f"seconds must be one of {fir_stress.STRESS_DURATIONS}")
@@ -201,12 +212,16 @@ async def start_confidence(body: StartRequest, request: Request) -> dict:
     return _start(state, body.test, follower, body.seconds)
 
 
-async def _start_loop(state, cfg, tests: list[str]) -> dict:
+def _not_busy(state) -> None:
     if _runner(state).running:
         raise HTTPException(status_code=409, detail="A confidence test is already running.")
     latency, echo = getattr(state, "latency_test", None), getattr(state, "confidence_adat_echo", None)
     if (latency is not None and latency.running) or (echo is not None and echo.hold.held):
         raise HTTPException(status_code=409, detail="Another test is using this unit. Wait for it to finish.")
+
+
+async def _start_loop(state, cfg, tests: list[str]) -> dict:
+    _not_busy(state)
     offered = {t["id"]: t for t in (await asyncio.to_thread(loop_tests.offer, state))["tests"]}
     if not tests or any(t not in offered for t in tests):
         raise HTTPException(status_code=422, detail="Choose at least one test.")
@@ -311,6 +326,8 @@ async def follower_adat_ready() -> dict:
 
 @router.post("/follower/adat")
 async def follower_adat(body: FollowerRequest, request: Request) -> dict:
+    if _runner(request.app.state).running:
+        raise HTTPException(status_code=409, detail="A confidence test is running on that unit.")
     problem = await _adat_echo(request.app.state).start(body.seconds)
     if problem:
         raise HTTPException(status_code=409, detail=problem)

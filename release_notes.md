@@ -17,7 +17,7 @@ Each section lists the date of the first tagged release in that major series, th
 | **7.x** | `v7.0.0` | 2026-12-24 | `v7.6.2` (2026-12-25) | Self-configuring interfaces, Audio Setup page, Standard/Lite builds, and two 16i16s over ADAT |
 | **8.x** | `v8.0.0` | 2026-12-25 | `v8.8.6` (2026-12-29) | Subwoofer Tuning, MIMO-EQ, REW Sweeps, HDMI Status Screen, kept 16i16 settings, and expanded diagnostics |
 | **9.x** | `v9.0.0` | 2026-12-29 | `v9.12.4` (2027-01-01) | Audio Path Check, 16i16 loop tests, output checker, Weekly Health Digest, HA MQTT Discovery, FIR & Stress tests |
-| **10.x** | `v10.0.0` | 2027-01-01 | `v10.1.0` (2027-01-01) | Lip sync measured at the seat with an iPhone, and served to mpv |
+| **10.x** | `v10.0.0` | 2027-01-01 | `v10.2.0` (2027-01-01) | Lip sync measured at the seat with an iPhone, and served to mpv; a stress test that can be trusted |
 
 \* *No `v2.0.0` tag exists; the initial v2.0 commit (`e8aecbd`) and the first tagged release (`v2.0.1`) are both dated 2026-11-27.*
 
@@ -223,3 +223,12 @@ Each section lists the date of the first tagged release in that major series, th
 - **mpv asks for its delay (`v10.1.0`):** Hydra serves the measured lip-sync delay as JSON (`/api/lipsync/mpv`), and a Lua script for mpv, downloaded from the page, asks for it with every film, also when Jellyfin MPV Shim starts it. Only the same sound format at the same frame rate counts; anything else, or a box that is off, gives 0 ms. The Yamaha's present Lip Sync value is taken into account. Test clips play without a delay, unless **Check mode** is on.
 - **Cast the test clips (`v10.1.0`):** with a Jellyfin server's address and API key, the page finds the players that can be controlled, starts a clip on one 3 times in a row, fills in the form afterwards, and warns when Jellyfin converts the sound. The key is kept in `secrets.json` only.
 - **Watch an HDFury (`v10.1.0`):** with its IP address, Hydra notes what goes to the screen while a clip plays (resolution, frame rate, HDR, Dolby Vision, lost signals), keeps it with the result, and warns when the screen did not run at the clip's frame rate. Read only.
+- **A stress test that can be trusted (`v10.2.0`):**
+  - *Stop* ends every part at once. Before, the ADAT part went on until its time was up, with the speakers off. If one part broke, playback could come back while the ADAT part was still running; now it waits.
+  - *Honest results:* a USB or Pi error is no longer a pass (one under 1 ms in an hour is a warning, more is a failure). What could not be tested says "Not tested", a run that you end says "Stopped", and missing optical cables are not a failure.
+  - *Late packets count:* the AES67 loop now sends a stream like the one for the rear box (96 kHz, same priority mark), reports packets later than 32 ms, and says when this unit's own sender was held up. A large number of late packets is a failure.
+  - *Proof:* before it counts, the test sends a wrong bit, a missing, a damaged and a late packet on purpose, and must find them.
+  - *Each USB or Pi error explains itself:* time, length, what came instead, whether it happened while playing or recording (with the optical cables), and what the system reported. It is in the log and on the page.
+  - *All numbers are kept*, one file per run, in `confidence_runs` beside the settings (the last 50).
+- **USB test with the 16i16 (`v10.2.0`):** 5 minutes, 1 hour or 8 hours on any box with a 16i16, without a cable or a second unit. All its outputs, the optical one too, are off during the test.
+- **Test the connections (`v10.2.0`):** **Test connection** buttons for Jellyfin and the HDFury on the Lip Sync page try what you typed, before or after saving. For the HDFury it says whether it answers and which picture it sees. For Jellyfin it tries the address and the API key. It says "Success" with the server's name, version and number of players, or "Failed" with what is wrong: address, port, certificate or key.

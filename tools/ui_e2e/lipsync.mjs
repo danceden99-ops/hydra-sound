@@ -54,7 +54,8 @@ await page.route("**/api/lipsync**", async (route) => {
   }
   if (path === "/devices") state = { ...state, ...("mpv_check" in req.postDataJSON() ? req.postDataJSON() : {}), hdfury_ip: req.postDataJSON().hdfury_ip ?? state.hdfury_ip, jellyfin: { ...state.jellyfin, url: req.postDataJSON().jellyfin_url ?? state.jellyfin.url } };
   if (path === "/jellyfin-key") state = { ...state, jellyfin: { ...state.jellyfin, key_set: true } };
-  if (path === "/hdfury") return json({ signal: "4K23.975 422 BT709 12b SDR" });
+  if (path === "/jellyfin-test") return json(req.postDataJSON().key === "abc" ? { ok: true, what: "", text: "Connected to media (Jellyfin 10.11.2). The API key works. 2 players can be controlled now." } : { ok: false, what: "key", text: "Jellyfin refused the API key." });
+  if (path === "/hdfury-test") return json(req.postDataJSON().ip === "192.168.1.20" ? { ok: true, text: "Connected to the HDFury at 192.168.1.20. It sees: 4K23.975 422 BT709 12b SDR." } : { ok: false, text: "Nothing answers." });
   if (path === "/players") return json({ players: [{ id: "s2", device: "HTPC", app: "Jellyfin MPV Shim", player: "PC with mpv", own_delay: true, busy: false }, { id: "s1", device: "Roku Ultra", app: "JellyRock", player: "Roku", own_delay: false, busy: false }], clips: [clip.id] });
   if (path === "/cast") {
     polls = 0;
@@ -95,13 +96,27 @@ check(/Starts: 104 ms late, 124 ms late/.test((await page.textContent("#ls-part-
 check(!(await page.$("#ls-find")), "players can be searched without an address");
 await page.click("#ls-devices summary");
 await page.fill("#ls-jf-url", "http://192.168.1.10:8096");
+await page.fill("#ls-jf-key", "wrong");
+await page.click("#ls-jf-test");
+await page.waitForSelector("#ls-jf-result .note.bad >> text=Failed. Jellyfin refused", { timeout: 5000 }).catch(() => problems.push("a failed Jellyfin test is not shown"));
 await page.fill("#ls-jf-key", "abc");
+check((await page.textContent("#ls-jf-result")) === "", "the result of the old key stays when another is typed");
+await page.click("#ls-jf-test");
+await page.waitForSelector("#ls-jf-result .note.good >> text=Success. Connected to media", { timeout: 5000 }).catch(() => problems.push("a Jellyfin test that worked is not shown"));
+check(/Press Save/.test((await page.textContent("#ls-jf-result")) || "") && !asked.some(([p]) => p === "/jellyfin-key"), "the test saved something, or does not say that Save is still needed");
 await page.click("#ls-jf-save");
 await page.waitForSelector("#ls-find", { timeout: 5000 }).catch(() => problems.push("no search for players after saving"));
 check((await page.inputValue("#ls-jf-key")) === "", "the API key is still on the page");
+await page.fill("#ls-hd-ip", "192.168.1.99");
+await page.click("#ls-hd-test");
+await page.waitForSelector("#ls-hd-result .note.bad >> text=Failed. Nothing answers", { timeout: 5000 }).catch(() => problems.push("a failed HDFury test is not shown"));
 await page.fill("#ls-hd-ip", "192.168.1.20");
+await page.click("#ls-hd-test");
+await page.waitForSelector("#ls-hd-result .note.good >> text=It sees: 4K23.975", { timeout: 5000 }).catch(() => problems.push("the HDFury's answer is not shown"));
+check(/Press Save/.test((await page.textContent("#ls-hd-result")) || "") && !asked.some(([, b]) => b?.hdfury_ip), "the HDFury test saved something, or does not say that Save is still needed");
+if (process.env.SHOTS) await page.locator("#ls-devices").screenshot({ path: `${process.env.SHOTS}/hdfury-test.png` });
 await page.click("#ls-hd-save");
-await page.waitForSelector("text=The HDFury sees: 4K23.975", { timeout: 5000 }).catch(() => problems.push("the HDFury's answer is not shown"));
+await page.waitForFunction(() => !document.querySelector("#ls-hd-result")?.textContent, null, { timeout: 5000 }).catch(() => problems.push("the HDFury's address was not saved"));
 await page.click("#ls-find");
 await page.selectOption("#ls-target", "s2");
 await page.click("#ls-cast");

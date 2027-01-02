@@ -237,7 +237,7 @@ WATCH = Watch()
 def borrowed(state) -> bool:
     """A test or a measurement is using the unit. It looks at files, which are still there after a restart."""
     folder: Path = state.config_store.path.parent
-    return bool(getattr(state.orchestrator, "locked_by", "")) or any((folder / f).is_file() for f in BORROWED)
+    return bool(getattr(state.orchestrator, "locked_by", "")) or equipment.test_starting(state) or any((folder / f).is_file() for f in BORROWED)
 
 
 def gone() -> None:

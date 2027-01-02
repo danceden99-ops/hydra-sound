@@ -122,6 +122,27 @@ await p.click("#start-loop");
 await p.waitForTimeout(300);
 expect((await p.locator("#loop-warning").count()) === 0 && posts[3]?.tests?.[0] === "line", "a test in memory needs no warning");
 if (process.argv[3]) await p.screenshot({ path: process.argv[3] });
+
+// ---- USB test and a stress test with a part that was not tested
+expect(await p.locator("#start-usb").isEnabled(), "without an answer about the card the button stays usable");
+state.adat = { ok: false, card: null, reason: "No Scarlett 16i16 (4th Gen) is connected to this unit." };
+await p.waitForFunction(() => document.querySelector("#start-usb")?.disabled, null, { timeout: 8000 });
+expect(/No Scarlett 16i16/.test(await p.innerText("#block-confidence-usb")), "it says why the USB test is not possible");
+state.adat = { ok: false, card: 1, reason: "The optical port is set to S/PDIF, not ADAT." };
+await p.waitForFunction(() => !document.querySelector("#start-usb")?.disabled, null, { timeout: 8000 });
+expect(!/optical port/.test(await p.innerText("#block-confidence-usb")), "the USB test does not need the optical port");
+await p.selectOption("#usb-seconds", "28800");
+p.once("dialog", (d) => { asked = d.message(); d.accept(); });
+await p.click("#start-usb");
+await p.waitForTimeout(300);
+expect(/every output of the 16i16 is off/.test(asked) && posts.at(-1).test === "usb" && posts.at(-1).seconds === 28800, `the USB test starts after a question: ${JSON.stringify(posts.at(-1))}`);
+Object.assign(state, { test: "stress", seconds: 3600, result: { ok: true, grade: "stop", summary: "Stopped by you after 12 minutes of 1 hour.", test: "stress", follower: "closet", seconds: 3600, when: "2027-01-01T20:00:00-05:00", checks: [
+  { id: "usb", part: "16i16", name: "USB to the 16i16", grade: "warn", text: "1 error(s)", detail: "15:46:23: 10 wrong samples, 0.05 ms, on the way out to the 16i16 (playing)" },
+  { id: "adat", part: "16i16", name: "ADAT optical link", grade: "skip", text: "No signal arrives at Optical In." }] } });
+await p.waitForSelector("#confidence-checks >> text=Not tested", { timeout: 8000 });
+expect(/Stopped/.test(await p.innerText("#block-confidence-result header")), "a stopped run is not a pass");
+expect(/on the way out/.test(await p.innerText("#confidence-checks")) && !/undefined|NaN/.test(await p.innerText("#confidence-root")), "the details of an error are shown");
+if (process.argv[3]) { await p.locator("#block-confidence-stress").scrollIntoViewIfNeeded(); await p.screenshot({ path: process.argv[3].replace(".png", "-stress.png"), fullPage: true }); }
 await b.close();
 if (errs.length) bad.push(`page errors: ${errs.join("; ")}`);
 if (bad.length) { console.error("confidence: FAIL\n - " + bad.join("\n - ")); process.exit(1); }

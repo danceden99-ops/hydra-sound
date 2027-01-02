@@ -141,6 +141,30 @@ def put_jellyfin_key(body: ApiKey, request: Request) -> dict:
     return _view(request)
 
 
+class JellyfinAsk(BaseModel):
+    url: str = Field(max_length=200)
+    key: str = Field(default="", max_length=200)  # empty: the saved one
+
+
+@router.post("/jellyfin-test")
+async def test_jellyfin(body: JellyfinAsk, request: Request) -> dict:
+    """Try an address and a key before or after they are saved. Changes nothing."""
+    from app.config import LipSyncConfig
+
+    try:
+        url = LipSyncConfig(jellyfin_url=body.url).jellyfin_url
+    except ValidationError as exc:
+        return {"ok": False, "what": "address", "text": str(exc.errors()[0]["msg"]).removeprefix("Value error, ")}
+    if not url:
+        return {"ok": False, "what": "address", "text": "Enter the address of the server first, such as http://192.168.1.10:8096"}
+    key = body.key.strip()
+    if key and not key.isalnum():
+        return {"ok": False, "what": "key", "text": "This does not look like an API key from Jellyfin (letters and digits only)."}
+    got = await jellyfin.check(url, key or get_secret(_runner(request).results_folder, jellyfin.KEY) or "")
+    logger.log(logging.INFO if got["ok"] else logging.WARNING, "[lipsync] Jellyfin test: %s", got["text"])
+    return got
+
+
 @router.get("/live")
 async def get_live(request: Request) -> dict:
     return _live(_runner(request))
@@ -177,19 +201,24 @@ async def stop_cast(request: Request) -> dict:
     return _view(request)
 
 
-@router.post("/hdfury")
-async def test_hdfury(request: Request) -> dict:
-    """What the HDFury sees now. Read only."""
-    host = request.app.state.config_store.get().lipsync.hdfury_ip
-    if not host:
-        raise HTTPException(status_code=409, detail="Enter the HDFury's IP address first.")
+class HdfuryAsk(BaseModel):
+    ip: str = Field(max_length=80)
+
+
+@router.post("/hdfury-test")
+async def test_hdfury(body: HdfuryAsk, request: Request) -> dict:
+    """Try an address before or after it is saved. Read only."""
+    from app.config import LipSyncConfig
+
     try:
-        async with hdfury.new_client() as client:
-            return {"signal": await hdfury.read(host, client)}
-    except ValueError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except hdfury.httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"The HDFury does not answer at {host}.") from exc
+        host = LipSyncConfig(hdfury_ip=body.ip).hdfury_ip
+    except ValidationError as exc:
+        return {"ok": False, "text": str(exc.errors()[0]["msg"]).removeprefix("Value error, ")}
+    if not host:
+        return {"ok": False, "text": "Enter the HDFury's IP address first."}
+    got = await hdfury.check(host)
+    logger.log(logging.INFO if got["ok"] else logging.WARNING, "[lipsync] HDFury test: %s", got["text"])
+    return got
 
 
 @router.post("/watch")

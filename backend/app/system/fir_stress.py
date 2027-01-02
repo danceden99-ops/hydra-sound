@@ -133,6 +133,13 @@ class FirStats:
     def cpu_c_avg(self) -> float | None:
         return self.cpu_c_sum / self.cpu_c_samples if self.cpu_c_samples else None
 
+    def numbers(self) -> dict:
+        return {
+            "blocks": self.blocks, "blocks_per_s": round(self.blocks_per_s, 1), "cpu_avg_pct": round(self.cpu_avg, 1), "cpu_max_pct": self.cpu_max,
+            "cpu_avg_c": None if self.cpu_c_avg is None else round(self.cpu_c_avg, 1), "cpu_max_c": self.cpu_c_max, "rp1_max_c": self.rp1_c_max,
+            "fan_max_rpm": self.fan_rpm_max, "throttling": list(self.throttle_seen),
+        }  # fmt: skip
+
     def grade_and_summary(self) -> tuple[str, str]:
         grade = "pass"
         if self.throttle_seen or (self.cpu_c_max is not None and self.cpu_c_max >= FAIL_TEMP_C):

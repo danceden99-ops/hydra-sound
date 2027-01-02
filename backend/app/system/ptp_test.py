@@ -112,6 +112,16 @@ class Samples:
             f"{'hardware' if self.hardware else 'software'} timestamping"
         )
 
+    def numbers(self) -> dict:
+        return {
+            "samples": self.total, "unanswered": self.unanswered, "not_locked": self.unlocked, "hardware": self.hardware,
+            **({"median_us": round(statistics.median(self.offsets_us), 2), "p95_us": round(self.typical(), 2), "worst_us": round(max(self.offsets_us), 2)} if self.offsets_us else {}),
+        }  # fmt: skip
+
+    def grade(self) -> str:
+        ok, text = self.verdict()
+        return "fail" if not ok else "warn" if "caution" in text else "pass"
+
     def verdict(self) -> tuple[bool, str]:
         if not self.total or self.unanswered == self.total:
             return False, "FAIL: the other unit did not report its PTP clock."

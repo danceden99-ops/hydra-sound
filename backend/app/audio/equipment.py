@@ -44,6 +44,7 @@ _OUTPUT_RE = re.compile(r"^(?:(?:Analogue|Line)\s+Output\s+|Analogue\s+|S/PDIF\s
 # Exists while an ADAT confidence test has this unit's routing (app.system.confidence).
 FOLLOWER_RESTORE = "adat_echo_restore.json"
 LOOP_RESTORE = "loop_test_restore.json"  # and this one during the loop tests (app.system.loop_unit)
+SCRIPT_RESTORE = "adat_test_restore.json"  # and this one during the ADAT and USB tests on this box
 _NO_CLOCK = "No ADAT clock from the Master. Check that it is on and the optical cable."
 
 
@@ -340,9 +341,13 @@ def master_in_movies(state, now: float | None = None) -> bool:
 
 
 def test_running(state) -> bool:
-    """Looks at the file, not at the test's object: after a restart only the file is there."""
+    """Looks at the file: after a restart only the file is there. Also at the test, which takes the unit a moment before."""
     folder = state.config_store.path.parent
-    return any((folder / name).is_file() for name in (FOLLOWER_RESTORE, LOOP_RESTORE))
+    return test_starting(state) or any((folder / name).is_file() for name in (FOLLOWER_RESTORE, LOOP_RESTORE, SCRIPT_RESTORE))
+
+
+def test_starting(state) -> bool:
+    return bool(getattr(getattr(state, "confidence_runner", None), "has_16i16", False))
 
 
 async def run(state) -> None:

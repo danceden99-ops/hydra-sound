@@ -67,6 +67,23 @@ async def read(host: str, client: httpx.AsyncClient) -> str:
     return signal(info, hdr if isinstance(hdr, dict) else None)
 
 
+async def check(host: str) -> dict:
+    """Does an HDFury answer at this address? ``{"ok", "text"}``"""
+    try:
+        async with new_client() as client:
+            now = await read(host, client)
+    except httpx.TimeoutException:
+        text = f"No answer from {host} within 3 seconds. Check the IP address, and that the HDFury is on and connected to the network."
+    except httpx.ConnectError as exc:
+        unknown = "name" in str(exc).lower()
+        text = f"The name {host} is not known on this network. Use the HDFury's IP address." if unknown else f"Nothing answers at {host}. Check the IP address, and that the HDFury is on and connected to the network."
+    except (httpx.HTTPError, ValueError):
+        text = f"Something answers at {host}, but not like an HDFury. Check the IP address."
+    else:
+        return {"ok": True, "text": f"Connected to the HDFury at {host}. " + (f"It sees: {now}." if now else "It sees no picture now.")}
+    return {"ok": False, "text": text}
+
+
 def new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=3.0)
 

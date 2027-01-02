@@ -32,7 +32,8 @@ Full and Standard builds only. The page needs the free program ffmpeg. New insta
 Hydra can start a clip on a Jellyfin player, 3 times in a row, so you only hold the phone.
 
 1. Open **Connections**. Enter the address of your Jellyfin server, and an API key that you make there (Dashboard, API Keys).
-   The key stays on the box, is in no backup, and is never shown again.
+   The key stays on the box, is in no backup, and is never shown again. **Test connection** tries what you typed, saved or
+   not, and says what is wrong: the address or the key.
 2. Copy the clips into a Jellyfin library and let Jellyfin scan it. Hydra finds them by their size or file name.
 3. Open the Jellyfin app on the player. Press **Find players**, choose the player and the clip.
 4. Start recording, press **Cast the clip 3 times**, and lock the phone on the white picture.
@@ -44,7 +45,7 @@ measured.
 
 ## Watching an HDFury (from v10.1)
 
-Enter its IP address under **Connections**. While a clip is cast, or after **Watch the picture while I film**, Hydra reads what
+Enter its IP address under **Connections**. **Test connection** says whether it answers and which picture it sees. While a clip is cast, or after **Watch the picture while I film**, Hydra reads what
 goes to the screen once a second: resolution, frame rate, HDR and lost signals. It is kept with the result, and Hydra warns
 when the screen did not run at the clip's frame rate. Hydra never changes anything on the HDFury. Tried with a Vertex2.
 
